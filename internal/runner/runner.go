@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"crew/internal/adapter"
@@ -25,6 +26,7 @@ import (
 	"crew/internal/tools"
 
 	// Register backend adapters.
+	_ "crew/internal/adapter/antigravity"
 	_ "crew/internal/adapter/claudecode"
 	_ "crew/internal/adapter/codex"
 	_ "crew/internal/adapter/gemini"
@@ -70,6 +72,7 @@ type activeTurn struct {
 	backend  string
 	textSeen map[string]bool
 	done     chan struct{} // closed when the turn ends
+	bridged  atomic.Bool   // the agent connected to the crew MCP bridge
 }
 
 // Options configure a runner.
@@ -247,7 +250,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		started := r.schedule(ctx, run)
 		if r.OnIdle != nil {
-			if started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 {
+			if started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 && !r.C.RetryPending() {
 				if idleSince.IsZero() {
 					idleSince = time.Now()
 				} else if time.Since(idleSince) > 3*time.Second {

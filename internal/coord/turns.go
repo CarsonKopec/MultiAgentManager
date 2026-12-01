@@ -511,6 +511,21 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 	return out, nil
 }
 
+// RetryPending reports whether a queued task is only waiting out a retry
+// backoff, so the run is not idle.
+func (c *Coordinator) RetryPending() bool {
+	tasks, err := c.St.ListTasks(c.RunID)
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if t.State == model.TaskQueued && t.Attempts > 0 && strings.HasPrefix(t.StateReason, "retrying") {
+			return true
+		}
+	}
+	return false
+}
+
 // WaitingForHuman reports open human questions and pending approvals.
 func (c *Coordinator) WaitingForHuman() (questions, approvals int) {
 	qs, _ := c.St.ListQuestions(c.RunID, true)

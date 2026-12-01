@@ -100,6 +100,8 @@ func (h *host) SetPID(pid int) {
 
 func (h *host) Redact(s string) string { return h.r.Red.String(s) }
 
+func (h *host) BridgeUsed() bool { return h.at.bridged.Load() }
+
 func (h *host) AgentEnv(keep ...string) []string {
 	env := adapter.FilterEnv(keep...)
 	// Long-running crew tools (checks, approvals) must not time out in the

@@ -26,6 +26,9 @@ type Proc struct {
 	Stdin  string
 	OnPID  func(int)
 	OnLine func(line []byte) // called for each stdout line
+	// OnStderr is called with stderr output as it arrives, so callers can
+	// react to prompts (for example an interactive sign-in) without waiting.
+	OnStderr func(chunk []byte)
 }
 
 // Run starts the process, streams stdout lines, and kills the whole process
@@ -44,6 +47,7 @@ func Run(ctx context.Context, p Proc) (string, error) {
 	}
 	var stderr boundedBuf
 	stderr.max = 64 << 10
+	stderr.onWrite = p.OnStderr
 	cmd.Stderr = &stderr
 	if err := cmd.Start(); err != nil {
 		return "", err
@@ -79,12 +83,16 @@ func Run(ctx context.Context, p Proc) (string, error) {
 }
 
 type boundedBuf struct {
-	mu  sync.Mutex
-	b   bytes.Buffer
-	max int
+	mu      sync.Mutex
+	b       bytes.Buffer
+	max     int
+	onWrite func([]byte)
 }
 
 func (w *boundedBuf) Write(p []byte) (int, error) {
+	if w.onWrite != nil {
+		w.onWrite(append([]byte(nil), p...))
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if room := w.max - w.b.Len(); room > 0 {

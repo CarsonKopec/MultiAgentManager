@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"crew/internal/adapter"
+	"crew/internal/adapter/antigravity"
 	"crew/internal/adapter/claudecode"
 	"crew/internal/adapter/codex"
 	"crew/internal/adapter/gemini"
@@ -33,6 +34,9 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	case "gemini":
 		fakeGemini()
+		os.Exit(0)
+	case "agy":
+		fakeAgy()
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
@@ -160,6 +164,7 @@ func (h *host) Emit(e adapter.Event) {
 	h.mu.Unlock()
 }
 func (h *host) SetPID(int)                       {}
+func (h *host) BridgeUsed() bool                 { return true }
 func (h *host) Redact(s string) string           { return s }
 func (h *host) AgentEnv(keep ...string) []string { return os.Environ() }
 
@@ -259,5 +264,132 @@ func TestCodexAdapterContract(t *testing.T) {
 		if !found {
 			t.Fatalf("expected %s to be sent back to codex", want)
 		}
+	}
+}
+
+// fakeAgy follows the documented agy headless stream-json contract.
+func fakeAgy() {
+	args := strings.Join(os.Args[1:], " ")
+	in, _ := bufioReadAll()
+	var user struct {
+		Event   string `json:"event"`
+		Message struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	_ = json.Unmarshal([]byte(firstLine(in)), &user)
+	cwd, _ := os.Getwd()
+	mcp, errM := os.ReadFile(cwd + "/.agents/mcp_config.json")
+	hooks, errH := os.ReadFile(cwd + "/.agents/hooks.json")
+	problem := ""
+	switch {
+	case user.Event != "user" || !strings.Contains(user.Message.Content, "crew-role-instructions"):
+		problem = "bad stdin event"
+	case !strings.Contains(args, "--input-format stream-json") || !strings.Contains(args, "--output-format stream-json") || !strings.Contains(args, "--add-dir"):
+		problem = "missing flags: " + args
+	case errM != nil || !strings.Contains(string(mcp), "\"crew\"") || !strings.Contains(string(mcp), "mcp-bridge"):
+		problem = "missing crew MCP server config"
+	case errH != nil || !strings.Contains(string(hooks), "agy-hook") || !strings.Contains(string(hooks), "PreToolUse"):
+		problem = "missing policy hook"
+	case os.Getenv("CREW_BRIDGE_TOKEN") == "":
+		problem = "bridge env not passed"
+	}
+	if os.Getenv("CREW_FAKE_MODE") == "auth" {
+		emit(map[string]any{"event": "result", "result": map[string]any{"conversation_id": "c-1", "status": "ERROR", "error": "authentication required: sign in with agy"}})
+		return
+	}
+	if os.Getenv("CREW_FAKE_MODE") == "login" {
+		// agy 1.5.20 behaviour: wait for an interactive sign-in.
+		fmt.Fprintln(os.Stderr, "Authentication required. Please visit the URL to log in:")
+		fmt.Fprintln(os.Stderr, "Waiting for authentication (timeout 60s)...")
+		time.Sleep(60 * time.Second)
+		return
+	}
+	if problem != "" {
+		emit(map[string]any{"event": "result", "result": map[string]any{"conversation_id": "c-1", "status": "ERROR", "error": problem}})
+		return
+	}
+	emit(map[string]any{"event": "init", "conversation_id": "conv-agy-1", "init": map[string]any{"cwd": cwd, "tools": []string{"run_command", "write_to_file"}, "permission_mode": "request-review"}})
+	step := func(m map[string]any) {
+		m["conversation_id"] = "conv-agy-1"
+		emit(map[string]any{"event": "step_update", "step_update": m})
+	}
+	step(map[string]any{"step_index": 1, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Implementing "})
+	step(map[string]any{"step_index": 1, "state": "DONE", "step_type": "agent_response", "text_delta": "the change."})
+	step(map[string]any{"step_index": 2, "state": "ACTIVE", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": map[string]any{"name": "call_mcp_tool", "parameters": map[string]any{"ServerName": "crew", "ToolName": "submit_for_review"}}})
+	step(map[string]any{"step_index": 2, "state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool", "tool_info": map[string]any{"name": "call_mcp_tool", "output": "Candidate recorded"}})
+	emit(map[string]any{"event": "result", "result": map[string]any{"conversation_id": "conv-agy-1", "status": "SUCCESS", "response": "Done.", "num_turns": 1,
+		"usage": map[string]any{"input_tokens": 100, "output_tokens": 20, "thinking_tokens": 5, "cache_read_tokens": 50, "total_tokens": 175}}})
+}
+
+func TestAntigravityAdapterContract(t *testing.T) {
+	useFake(t, "agy", "CREW_AGY_BIN")
+	h := &host{}
+	req := request(t, h, "antigravity")
+	req.Purpose = "owner"
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	res, err := (&antigravity.Antigravity{}).RunTurn(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.NativeSession != "conv-agy-1" || res.InputTokens != 150 || res.OutputTokens != 25 || res.CostKnown || res.FinalText != "Done." {
+		t.Fatalf("result: %+v", res)
+	}
+	k := h.kinds()
+	if k[adapter.EvText] != 1 || k[adapter.EvToolCall] != 1 || k[adapter.EvToolDone] != 1 {
+		t.Fatalf("events: %v", k)
+	}
+	for _, e := range h.events {
+		if e.Kind == adapter.EvText && e.Text != "Implementing the change." {
+			t.Fatalf("text deltas must be assembled per step: %q", e.Text)
+		}
+	}
+	// The token-bearing workspace config is removed after the turn, and
+	// nothing is written into the repository workspace.
+	if _, err := os.Stat(req.ScratchDir + "/agy/a/.agents/mcp_config.json"); err == nil {
+		t.Fatal("mcp_config.json with the turn token must be removed")
+	}
+	if entries, _ := os.ReadDir(req.Workdir); len(entries) != 0 {
+		t.Fatalf("agy config leaked into the repository workspace: %v", entries)
+	}
+	// Resume passes the conversation id back.
+	req2 := request(t, &host{}, "antigravity")
+	req2.NativeSession = "conv-agy-1"
+	if _, err := (&antigravity.Antigravity{}).RunTurn(ctx, req2); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CREW_FAKE_MODE", "auth")
+	_, err = (&antigravity.Antigravity{}).RunTurn(ctx, request(t, &host{}, "antigravity"))
+	if adapter.KindOf(err) != "auth" {
+		t.Fatalf("authentication required must map to auth, got %v", err)
+	}
+}
+
+func TestAntigravityFailsFastOnSignInPrompt(t *testing.T) {
+	useFake(t, "agy", "CREW_AGY_BIN")
+	t.Setenv("CREW_FAKE_MODE", "login")
+	began := time.Now()
+	_, err := (&antigravity.Antigravity{}).RunTurn(context.Background(), request(t, &host{}, "antigravity"))
+	if adapter.KindOf(err) != "auth" || !strings.Contains(err.Error(), "GEMINI_API_KEY") {
+		t.Fatalf("expected an actionable auth failure, got %v", err)
+	}
+	if d := time.Since(began); d > 10*time.Second {
+		t.Fatalf("turn hung for %s waiting for an interactive sign-in", d)
+	}
+}
+
+// TestAntigravityLiveUnauthenticated runs the real agy binary when
+// CREW_LIVE_AGY=1 and no credentials are configured.
+func TestAntigravityLiveUnauthenticated(t *testing.T) {
+	if os.Getenv("CREW_LIVE_AGY") != "1" {
+		t.Skip("set CREW_LIVE_AGY=1 to run against the installed agy")
+	}
+	t.Setenv("GEMINI_API_KEY", "")
+	began := time.Now()
+	_, err := (&antigravity.Antigravity{}).RunTurn(context.Background(), request(t, &host{}, "antigravity"))
+	t.Logf("real agy: %v (after %s)", err, time.Since(began).Round(time.Millisecond))
+	if adapter.KindOf(err) != "auth" {
+		t.Fatalf("expected auth failure, got %v", err)
 	}
 }

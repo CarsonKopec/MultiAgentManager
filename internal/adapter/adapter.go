@@ -76,6 +76,9 @@ type Host interface {
 	Emit(Event)
 	SetPID(pid int)
 	Redact(s string) string
+	// BridgeUsed reports whether the backend connected to the crew MCP
+	// bridge during this turn.
+	BridgeUsed() bool
 	// AgentEnv returns the environment for backend processes with secrets
 	// the backend does not need removed.
 	AgentEnv(keep ...string) []string
@@ -156,7 +159,8 @@ func Classify(s string) string {
 		return false
 	}
 	switch {
-	case has("401", "403", "unauthorized", "invalid api key", "invalid x-api-key", "authentication", "not logged in", "please run /login", "login required", "api key not valid", "permission_denied", "forbidden"):
+	case has("401", "403", "unauthorized", "invalid api key", "invalid x-api-key", "authentication", "not logged in", "please run /login", "login required", "api key not valid", "permission_denied", "forbidden",
+		"not eligible", "must be 18", "verify your age", "account is not eligible"):
 		return "auth"
 	case has("429", "rate limit", "rate_limit", "quota", "usage limit", "insufficient_quota", "credit balance", "overloaded", "resource_exhausted", "too many requests"):
 		return "quota"
@@ -186,6 +190,7 @@ type Probe struct {
 	Location string   `json:"location,omitempty"`
 	Detail   string   `json:"detail,omitempty"`
 	Problems []string `json:"problems,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
 	Verified bool     `json:"verified"` // live-qualified on this machine
 }
 

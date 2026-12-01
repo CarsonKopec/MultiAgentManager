@@ -33,9 +33,11 @@ const (
 	BackendGrok   = "grok"
 	BackendOllama = "ollama"
 	BackendMock   = "mock"
+	// BackendAntigravity is Google Antigravity CLI (agy) in headless stream-json mode.
+	BackendAntigravity = "antigravity"
 )
 
-var Backends = []string{BackendClaude, BackendCodex, BackendGemini, BackendGrok, BackendOllama, BackendMock}
+var Backends = []string{BackendClaude, BackendCodex, BackendGemini, BackendAntigravity, BackendGrok, BackendOllama, BackendMock}
 
 // Roles and permission profiles.
 const (

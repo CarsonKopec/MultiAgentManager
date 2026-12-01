@@ -120,12 +120,13 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 			{"", config.Agent{Backend: config.BackendClaude}},
 			{"", config.Agent{Backend: config.BackendCodex}},
 			{"", config.Agent{Backend: config.BackendGemini}},
+			{"", config.Agent{Backend: config.BackendAntigravity}},
 			{"", config.Agent{Backend: config.BackendGrok, APIKeyEnv: "XAI_API_KEY", Endpoint: config.DefaultGrokEndpoint}},
 			{"", config.Agent{Backend: config.BackendOllama, Endpoint: config.DefaultOllamaEndpoint}},
 			{"", config.Agent{Backend: config.BackendMock}},
 		}
 	}
-	seen := map[string]bool{}
+	seen := map[string]string{} // probe key -> status of the first probe
 	for _, t := range targets {
 		key := t.agent.Backend + "|" + t.agent.Model + "|" + t.agent.Endpoint
 		label := t.agent.Backend
@@ -137,11 +138,10 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 			r.add("backend", label, "fail", "%v", err)
 			continue
 		}
-		if seen[key] && t.name != "" {
-			r.add("backend", label, "ok", "same backend and model as above")
+		if st, ok := seen[key]; ok && t.name != "" {
+			r.add("backend", label, st, "same backend and model as above")
 			continue
 		}
-		seen[key] = true
 		pctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 		var p adapter.Probe
 		if t.agent.Backend == config.BackendOllama && t.agent.Model == "" {
@@ -185,7 +185,11 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 			}
 			detail = append(detail, p.Problems...)
 		}
+		seen[key] = status
 		r.add("backend", label, status, "%s", strings.Join(detail, "; "))
+		for _, w := range p.Warnings {
+			r.add("backend", label, "warn", "%s", w)
+		}
 	}
 
 	if team != nil {

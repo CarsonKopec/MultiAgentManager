@@ -26,7 +26,8 @@ func (r *Runner) Authenticate(token string) (string, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.tokens[token]; ok {
+	if at, ok := r.tokens[token]; ok {
+		at.bridged.Store(true)
 		return "agent", nil
 	}
 	return "", errors.New("unauthorized")
@@ -187,8 +188,19 @@ func (r *Runner) serveAgent(ctx context.Context, s *rpc.Session, method string, 
 		}()
 		res := r.C.CallTool(tctx, at.caller, p.Name, p.Arguments)
 		return res, nil
+	case "policy/decide":
+		// Native tool decisions requested by a backend hook (Antigravity PreToolUse).
+		var p struct {
+			Tool string          `json:"tool"`
+			Args json.RawMessage `json:"args"`
+		}
+		if err := json.Unmarshal(params, &p); err != nil {
+			return nil, err
+		}
+		d := r.C.DecideAntigravity(ctx, at.caller, p.Tool, p.Args)
+		return map[string]any{"allow": d.Allow, "reason": d.Reason}, nil
 	}
-	return nil, fmt.Errorf("agents may only call tools/list and tools/call")
+	return nil, fmt.Errorf("agents may only call tools/list, tools/call and policy/decide")
 }
 
 // subscribe replays events after the cursor and then streams live events.

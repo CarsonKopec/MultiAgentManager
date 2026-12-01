@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -284,4 +285,121 @@ func (c *Coordinator) permissionPrompt(ctx context.Context, caller Caller, raw j
 	}
 	b, _ := json.Marshal(resp)
 	return tools.Result{Text: string(b)}
+}
+
+// Antigravity (agy) native tool names grouped by the crew policy class that
+// governs them. Names follow the Antigravity hooks documentation plus the
+// aliases observed in its tool list.
+var (
+	agyRead  = map[string]bool{"read_file": true, "view_file": true, "list_dir": true, "list_directory": true, "grep_search": true, "find_by_name": true, "codebase_search": true, "view_code_item": true, "view_file_outline": true, "list_resources": true, "read_resource": true}
+	agyWrite = map[string]bool{"write_file": true, "write_to_file": true, "edit_file": true, "replace_file_content": true, "multi_replace_file_content": true, "delete_file": true}
+	agyShell = map[string]bool{"run_command": true, "send_command_input": true, "command_status": true, "read_terminal": true}
+	agyWeb   = map[string]bool{"search_web": true, "read_url": true, "read_url_content": true, "view_web_document": true, "view_content_chunk": true, "browser_subagent": true}
+	agyFree  = map[string]bool{"manage_task": true, "invoke_subagent": true, "define_subagent": true, "manage_subagents": true, "send_message": true, "ask_permission": true}
+)
+
+// ForeignPaths extracts file paths from a native tool's arguments.
+func ForeignPaths(args json.RawMessage) []string {
+	var m map[string]any
+	if json.Unmarshal(args, &m) != nil {
+		return nil
+	}
+	var out []string
+	var walk func(k string, v any)
+	walk = func(k string, v any) {
+		switch x := v.(type) {
+		case string:
+			lk := strings.ToLower(k)
+			if strings.Contains(lk, "path") || strings.Contains(lk, "file") || strings.Contains(lk, "uri") || strings.Contains(lk, "dir") || lk == "target" {
+				p := strings.TrimPrefix(x, "file:///")
+				p = strings.TrimPrefix(p, "file://")
+				if p != "" && !strings.HasPrefix(p, "http") {
+					out = append(out, p)
+				}
+			}
+		case []any:
+			for _, e := range x {
+				walk(k, e)
+			}
+		case map[string]any:
+			for kk, vv := range x {
+				walk(kk, vv)
+			}
+		}
+	}
+	for k, v := range m {
+		walk(k, v)
+	}
+	return out
+}
+
+// DecideAntigravity applies crew policy to an agy PreToolUse hook request by
+// mapping the agy tool to the matching crew policy class.
+func (c *Coordinator) DecideAntigravity(ctx context.Context, caller Caller, tool string, args json.RawMessage) NativeDecision {
+	detail := string(args)
+	if len(detail) > 500 {
+		detail = detail[:500] + "…"
+	}
+	paths := ForeignPaths(args)
+	lt := strings.ToLower(tool)
+	switch {
+	case lt == "call_mcp_tool" || strings.HasPrefix(lt, "mcp_") || strings.HasPrefix(lt, "mcp__"):
+		var m map[string]any
+		_ = json.Unmarshal(args, &m)
+		for k, v := range m {
+			if s, ok := v.(string); ok && strings.Contains(strings.ToLower(k), "server") && s == "crew" {
+				return NativeDecision{Allow: true}
+			}
+		}
+		if strings.HasPrefix(lt, "mcp_crew_") || strings.HasPrefix(lt, "mcp__crew__") {
+			return NativeDecision{Allow: true}
+		}
+		return c.DecideNative(ctx, caller, "mcp:"+tool, nil, detail, args)
+	case agyRead[lt]:
+		// agy reads the tool schemas it cached for the crew MCP server before
+		// calling those tools; allow that one directory and nothing else.
+		if len(paths) > 0 && allWithin(agySchemaCache(), paths) {
+			return NativeDecision{Allow: true}
+		}
+		return c.DecideNative(ctx, caller, "Read", paths, detail, args)
+	case agyWrite[lt]:
+		return c.DecideNative(ctx, caller, "Edit", paths, detail, args)
+	case agyShell[lt]:
+		return c.DecideNative(ctx, caller, "Bash", nil, detail, args)
+	case agyWeb[lt]:
+		return c.DecideNative(ctx, caller, "WebFetch", nil, detail, args)
+	case agyFree[lt]:
+		return NativeDecision{Allow: true}
+	case lt == "ask_question":
+		return c.deny2(caller, tool, args, "ask the human with the mcp crew ask tool so the question is recorded and routed")
+	case lt == "schedule":
+		return c.deny2(caller, tool, args, "scheduling background work outside the run is not permitted")
+	}
+	return c.DecideNative(ctx, caller, tool, paths, detail, args)
+}
+
+func (c *Coordinator) deny2(caller Caller, tool string, args json.RawMessage, reason string) NativeDecision {
+	c.deny(caller, tool, args, reason)
+	return NativeDecision{Allow: false, Reason: reason}
+}
+
+// agySchemaCache is where agy caches the crew MCP server's tool schemas.
+func agySchemaCache() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli", "mcp", "crew")
+}
+
+func allWithin(root string, paths []string) bool {
+	if root == "" {
+		return false
+	}
+	for _, p := range paths {
+		if !filepath.IsAbs(p) || !workspace.Within(root, p) {
+			return false
+		}
+	}
+	return true
 }

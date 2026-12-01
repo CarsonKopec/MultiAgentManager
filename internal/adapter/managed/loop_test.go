@@ -67,6 +67,7 @@ func (h *fakeHost) UnfinishedToolCalls() []*model.ToolCall {
 }
 func (h *fakeHost) Emit(adapter.Event)               {}
 func (h *fakeHost) SetPID(int)                       {}
+func (h *fakeHost) BridgeUsed() bool                 { return false }
 func (h *fakeHost) Redact(s string) string           { return s }
 func (h *fakeHost) AgentEnv(keep ...string) []string { return nil }
 

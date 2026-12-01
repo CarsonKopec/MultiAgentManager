@@ -125,6 +125,27 @@ execution:
 inference:
   max_concurrent_requests_per_ollama_endpoint: 1
 `,
+	"antigravity": `# Google Antigravity CLI (agy) in every role. Authenticate agy with a Gemini
+# API key (modelProvider: gemini in ~/.gemini/antigravity-cli/settings.json
+# plus GEMINI_API_KEY) or Google Cloud ADC (AGY_ADC_AUTH=true): Google says
+# wrapping agy in third-party apps is not supported under consumer plans.
+schema_version: 1
+
+agents:
+  planner:
+    backend: antigravity
+  developer:
+    backend: antigravity
+  reviewer:
+    backend: antigravity
+
+workflow:
+  approve_plan: true
+  # checks: ["go test ./..."]
+
+execution:
+  mode: local
+`,
 	"mock": `# Deterministic scripted agents: exercise the whole workflow without
 # credentials. Scripts: default, ask-human, changes-once, fail-auth, slow.
 schema_version: 1

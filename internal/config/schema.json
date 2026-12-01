@@ -79,7 +79,7 @@
       "required": ["backend"],
       "properties": {
         "role": { "enum": ["planner", "developer", "reviewer"] },
-        "backend": { "enum": ["claude-code", "codex", "gemini-cli", "grok", "ollama", "mock"] },
+        "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "mock"] },
         "model": { "type": "string" },
         "endpoint": { "type": "string", "format": "uri" },
         "api_key_env": { "type": "string", "description": "Secret reference. Never a key value." },

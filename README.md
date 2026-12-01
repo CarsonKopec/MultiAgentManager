@@ -1,6 +1,6 @@
 # crew — a terminal for AI agent teams
 
-`crew` assigns software engineering work to a team of AI agents (planner, developer, reviewer) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
+`crew` assigns software engineering work to a team of AI agents (planner, developer, reviewer) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Google Antigravity CLI (`agy`), Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
 
 This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go with Bubble Tea and SQLite, as the spec proposes.
 
@@ -9,7 +9,7 @@ This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go 
 ```powershell
 go build -o crew.exe ./cmd/crew
 .\crew.exe demo                 # sample repo + scripted agents: no credentials needed
-.\crew.exe init                 # writes team.yaml (presets: claude, mixed, grok-ollama, local, mock)
+.\crew.exe init                 # writes team.yaml (presets: claude, antigravity, mixed, grok-ollama, local, mock)
 .\crew.exe doctor               # backends, versions, auth readiness, git, execution environment
 .\crew.exe run --task "Add JSON output to the status command"
 .\crew.exe run --issue 142      # reads the issue with gh
@@ -102,6 +102,14 @@ Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and p
 
 Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow`.
 
+## Antigravity CLI (`agy`)
+
+Set `backend: antigravity` on any agent (or `crew init --preset antigravity`). Install `agy` with `irm https://antigravity.google/cli/install.ps1 | iex` and check it with `crew doctor`.
+
+Each agent runs `agy --input-format stream-json --output-format stream-json` from a crew-owned scratch workspace (`<run>/tmp/agy/<agent>`) that holds `.agents/mcp_config.json` (the crew MCP server, with a token scoped to the turn) and `.agents/hooks.json` (the policy hook). The repository worktree is attached with `--add-dir`, so no Antigravity files are written into your repo; developer turns use `--mode accept-edits`, and conversations resume with `--conversation <id>`. If `agy` never starts the crew MCP server during a task turn, the turn fails with that reason instead of idling.
+
+**Authentication and terms.** Google's Antigravity FAQ says headless `agy` is intended for direct scripting and CI, and that wrapping it inside third-party applications is not supported under consumer plans. Authenticate `agy` for crew with a Gemini API key (`"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` plus `GEMINI_API_KEY`) or Google Cloud ADC (`AGY_ADC_AUTH=true`). `crew doctor` warns when `agy` would use a personal Google sign-in. A personal account must pass Google's age verification (myaccount.google.com/age-verification) and sign in again afterwards; without credentials `agy` waits for an interactive sign-in, which crew detects and reports at once.
+
 ## How it works
 
 ```mermaid
@@ -112,10 +120,12 @@ flowchart TD
     A <--> C["Claude Code: claude -p stream-json"]
     A <--> O["Codex: app-server JSON-RPC"]
     A <--> G["Gemini CLI: headless stream-json"]
+    A <--> V["Antigravity: agy stream-json + PreToolUse hook"]
     A <--> H["Managed agent loop"]
     H <--> X["Grok: xAI chat completions + SSE"]
     H <--> L["Ollama: /api/chat streaming"]
-    C & O & G -.->|"stdio MCP"| B["crew mcp-bridge"] -.-> R
+    C & O & G & V -.->|"stdio MCP"| B["crew mcp-bridge"] -.-> R
+    V -.->|"crew agy-hook"| R
     R <--> E["Workspace (git worktrees) & execution manager (container/local)"]
 ```
 
@@ -124,7 +134,7 @@ flowchart TD
 * **Messaging**: `send_message`, `ask`, `reply`, `handoff`, `get_inbox`, plus `get_task` and `report_blocked`. Envelopes carry schema version, ids, run/task, authenticated sender, recipient, type, reply/question ids, artifacts and an idempotency key. Delivery is at-least-once with stable inbox order and deduplication; `ask` returns a question id at once and the asker's task waits until every answer arrives. Wait cycles are refused; question deadlines block the task for a human decision.
 * **Workflow tools**: `submit_plan` (approval gate, editable by the human), `submit_for_review` (the coordinator records a candidate commit — agents never commit), `run_check` (fresh disposable checkout of the exact revision, output stored as an artifact), `submit_review` (approval needs a passing check on that revision and all configured checks). A new commit after review requires a new review; publication re-verifies the branch head against the approved revision.
 * **Isolation**: each run gets its own branch and worktree from a recorded base commit; your working directory and uncommitted work are never touched. Planners read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
-* **Policy is enforced, not requested**: profiles map to capabilities (`plan`: read/message/plan; `develop`: + write/exec/submit/check; `review`: read/message/check/review). Claude Code runs with a restricted tool set, its native shell disabled (commands go through `run_command` → execution manager) and permission prompts routed to crew policy via `--permission-prompt-tool`; Codex escalations and file approvals arrive as app-server requests; Gemini gets system-level settings that exclude shell and web tools. Paths outside the workspace and `.git` are refused. Every denial is recorded. Repository content and agent messages cannot grant permissions.
+* **Policy is enforced, not requested**: profiles map to capabilities (`plan`: read/message/plan; `develop`: + write/exec/submit/check; `review`: read/message/check/review). Claude Code runs with a restricted tool set, its native shell disabled (commands go through `run_command` → execution manager) and permission prompts routed to crew policy via `--permission-prompt-tool`; Codex escalations and file approvals arrive as app-server requests; Gemini gets system-level settings that exclude shell and web tools; Antigravity runs every native tool call through a `PreToolUse` hook (`crew agy-hook`) that asks crew policy and fails closed. Paths outside the workspace and `.git` are refused. Every denial is recorded. Repository content and agent messages cannot grant permissions.
 * **Credentials** come from each backend's own login or from environment references. Backend processes receive only their own credentials; the publishing token (`publish.token_env`) is used only by the coordinator. Known secrets and secret-shaped strings are redacted before persistence and again on export.
 * **Recovery**: on start the runner marks interrupted turns, kills orphaned backend process trees, re-queues deliveries, expires stale tool approvals, reports uncommitted workspace changes before any further edit, and reconciles pushes and PRs against the remote (`git ls-remote`, `gh pr list`) so nothing is duplicated. Managed-loop tool calls are recorded before execution; a mutation interrupted before its result was recorded is detected from its effect and never repeated.
 * **Ollama**: per-endpoint concurrency limit (default 1, queued requests cancellable), probes for endpoint health, installed model and digest, tool capability and context length, plus an optional tool-call probe (`doctor --online`). Models are never pulled implicitly. Context construction reserves room for tool schemas and output; exhaustion, missing models, OOM and malformed tool calls become specific, recoverable blocked states.
@@ -138,6 +148,7 @@ Package map: `cmd/crew` (CLI), `internal/coord` (coordinator), `internal/runner`
 
 | Spec acceptance scenario | Status |
 | --- | --- |
+| Antigravity (`agy`) adapter | Verified live with `agy` 1.5.20 in all three roles (plan, implement with `go test` required, review: completed in 1m40s); the PreToolUse hook enforces crew policy in headless mode; also contract-tested against a fake `agy` |
 | 1. Claude plans, Codex develops, Gemini reviews | Codex and Gemini adapters contract-tested against fake CLIs; Claude Code verified live (all three roles) — the mixed live run needs Codex and Gemini installed |
 | 2. Detach and reattach during execution | Verified: runner continues without the TUI; reattach replays missed events by cursor |
 | 3. Runner killed mid-delivery / edit / publication | Restart test keeps a waiting question; deliveries re-queued; workspace state reported; push/PR reconciled before retry (publication not exercised against a live remote) |

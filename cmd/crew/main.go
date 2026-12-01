@@ -84,6 +84,8 @@ func run(args []string) int {
 		err = cmdRunner(rest)
 	case "mcp-bridge":
 		err = mcpbridge.Run(os.Stdin, os.Stdout)
+	case "agy-hook":
+		err = mcpbridge.RunAgyHook(os.Stdin, os.Stdout)
 	case "version", "--version", "-v":
 		fmt.Printf("crew %s (adapter interface v1, team schema v%d)\n", version, config.CurrentSchema)
 	case "help", "--help", "-h":
@@ -116,7 +118,7 @@ func printHelp() {
 	fmt.Print(`crew — run a team of AI agents on software engineering tasks
 
 Usage:
-  crew init [--preset claude|mixed|grok-ollama|local|mock] [--file team.yaml]
+  crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json]
   crew run --task "description" | --issue N  [--team team.yaml] [--repo DIR] [--base REF]
            [--headless] [--detach] [--json] [--set key=value]

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crew.local/schema/team/v1.json",
+  "title": "crew team configuration",
+  "description": "Version 1 of the crew team configuration. Unknown fields are rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "agents"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "data_policy": { "enum": ["mixed", "local_only"], "default": "mixed" },
+    "agents": {
+      "type": "object",
+      "minProperties": 3,
+      "additionalProperties": { "$ref": "#/$defs/agent" }
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approve_plan": { "type": "boolean", "default": true },
+        "draft_pull_request": { "type": "boolean", "default": false },
+        "approve_publication": { "type": "boolean", "default": true },
+        "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
+        "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["container", "local"], "default": "container" },
+        "image": { "type": "string", "default": "debian:bookworm-slim" },
+        "network": { "enum": ["none", "bridge"] },
+        "max_concurrent_turns": { "type": "integer", "minimum": 1, "maximum": 16, "default": 2 },
+        "max_writers_per_run": { "const": 1, "default": 1 },
+        "command_timeout_seconds": { "type": "integer", "minimum": 1, "default": 600 },
+        "max_output_kb": { "type": "integer", "minimum": 1, "default": 256 },
+        "cpus": { "type": "string" },
+        "memory": { "type": "string" }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_total_turns": { "type": "integer", "minimum": 1, "default": 60 },
+        "max_review_revisions": { "type": "integer", "minimum": 1, "default": 3 },
+        "max_run_minutes": { "type": "integer", "minimum": 1, "default": 60 },
+        "question_timeout_minutes": { "type": "integer", "minimum": 1, "default": 30 },
+        "max_turn_minutes": { "type": "integer", "minimum": 1, "default": 20 },
+        "max_steps_per_turn": { "type": "integer", "minimum": 1, "default": 40 },
+        "max_idle_turns": { "type": "integer", "minimum": 1, "default": 3 },
+        "max_cost_usd": { "type": "number", "minimum": 0 }
+      }
+    },
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_concurrent_requests_per_ollama_endpoint": { "type": "integer", "minimum": 1, "default": 1 },
+        "approved_local_endpoints": { "type": "array", "items": { "type": "string", "format": "uri" } }
+      }
+    },
+    "publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "remote": { "type": "string", "default": "origin" },
+        "base": { "type": "string" },
+        "token_env": { "type": "string", "description": "Name of the environment variable holding a narrowly scoped publishing token." }
+      }
+    }
+  },
+  "$defs": {
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend"],
+      "properties": {
+        "role": { "enum": ["planner", "developer", "reviewer"] },
+        "backend": { "enum": ["claude-code", "codex", "gemini-cli", "grok", "ollama", "mock"] },
+        "model": { "type": "string" },
+        "endpoint": { "type": "string", "format": "uri" },
+        "api_key_env": { "type": "string", "description": "Secret reference. Never a key value." },
+        "permissions": { "enum": ["plan", "develop", "review"] },
+        "instructions": { "type": "string" },
+        "options": { "type": "object" },
+        "context_tokens": { "type": "integer", "minimum": 2048 },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow"] }
+      }
+    }
+  }
+}

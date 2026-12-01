@@ -1,0 +1,118 @@
+package coord
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"crew/internal/execm"
+	"crew/internal/model"
+)
+
+// Reconcile repairs state left by a runner that stopped unexpectedly:
+// interrupted turns, expired leases, undelivered messages, orphaned
+// processes, running checks, pending tool approvals and the workspace.
+// It reports what it found before any further scheduling.
+func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
+	var notes []string
+	turns, err := c.St.ListTurns(c.RunID, "running")
+	if err != nil {
+		return nil, err
+	}
+	dirty, status := c.WS.Dirty(ctx)
+	head, _ := c.WS.Head(ctx)
+	err = c.Update(func(t *Txn) error {
+		for _, turn := range turns {
+			if turn.PID > 0 && execm.Alive(turn.PID) {
+				execm.KillTree(turn.PID)
+				notes = append(notes, fmt.Sprintf("terminated orphaned backend process %d from turn %s", turn.PID, turn.ID))
+			}
+			now := time.Now().UTC()
+			turn.Status = "interrupted"
+			turn.EndedAt = &now
+			turn.Error = "runner stopped during the turn"
+			turn.FailureKind = "interrupted"
+			if err := t.FinishTurn(turn); err != nil {
+				return err
+			}
+			if n, _ := t.RequeueDeliveries(c.RunID, turn.ID); n > 0 {
+				notes = append(notes, fmt.Sprintf("re-queued %d message delivery(ies) from interrupted turn %s", n, turn.ID))
+			}
+		}
+		tasks, err := t.ListTasks(c.RunID)
+		if err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if task.State != model.TaskRunning {
+				continue
+			}
+			if strings.HasPrefix(task.LeaseOwner, c.Instance+"/") {
+				continue
+			}
+			reason := "previous turn interrupted by runner restart"
+			if task.Kind == model.KindImplement {
+				if dirty {
+					reason += "; workspace has uncommitted changes"
+					t.Emit(model.EvWorkspace, task.ID, "", "coordinator",
+						fmt.Sprintf("interrupted turn left uncommitted changes at %s", short(head)),
+						map[string]any{"head": head, "status": limit(status, 8000)})
+					notes = append(notes, fmt.Sprintf("task #%d: workspace at %s has uncommitted changes from the interrupted turn:\n%s", task.Seq, short(head), limit(status, 2000)))
+				} else {
+					notes = append(notes, fmt.Sprintf("task #%d: workspace clean at %s", task.Seq, short(head)))
+				}
+			}
+			if task.Attempts > 0 {
+				task.Attempts--
+			}
+			if err := t.Transition(task, model.TaskQueued, reason, "coordinator"); err != nil {
+				return err
+			}
+		}
+		agents, _ := t.ListAgents(c.RunID)
+		for _, a := range agents {
+			if a.State == model.AgentRunning || a.State == model.AgentWaitingApproval {
+				_ = t.SetAgentState(a, model.AgentIdle, "reconciled after restart", "")
+			}
+		}
+		if n, _ := t.MarkRunningChecks(c.RunID, model.CheckError, "interrupted by runner restart"); n > 0 {
+			notes = append(notes, fmt.Sprintf("%d running check(s) marked as interrupted; their results are unknown", n))
+		}
+		aps, _ := t.ListApprovals(c.RunID, true)
+		for _, a := range aps {
+			if a.Kind == model.ApproveTool {
+				_ = t.Tx.DecideApproval(a.ID, model.ApprovalExpired, "coordinator", "requesting tool call ended with the runner", "")
+			}
+		}
+		ext, _ := t.ListExternal(c.RunID)
+		for _, x := range ext {
+			if x.Status == "in_progress" || x.Status == "pending" {
+				notes = append(notes, fmt.Sprintf("external action %s (%s) was %s; it will be reconciled against the remote before any retry", x.ID, x.Kind, x.Status))
+			}
+		}
+		if len(notes) > 0 {
+			t.Emit(model.EvRunReconciled, "", "", "coordinator", "recovered after restart: "+fmt.Sprint(len(notes))+" item(s)", map[string]any{"notes": notes})
+		}
+		return nil
+	})
+	return notes, err
+}
+
+// PendingExternal returns the approval id of a publication that was in
+// flight when the runner stopped, if any.
+func (c *Coordinator) PendingExternal() string {
+	ext, _ := c.St.ListExternal(c.RunID)
+	for _, x := range ext {
+		if x.Status == "in_progress" || x.Status == "pending" || x.Status == "uncertain" {
+			var req struct {
+				Approval string `json:"approval_id"`
+			}
+			_ = jsonUnmarshal(x.Request, &req)
+			if req.Approval != "" {
+				return req.Approval
+			}
+		}
+	}
+	return ""
+}

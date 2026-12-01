@@ -1,0 +1,6 @@
+/crew
+/crew.exe
+/dist/
+*.test
+*.out
+.crew/

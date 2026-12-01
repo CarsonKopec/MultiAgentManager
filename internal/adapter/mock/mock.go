@@ -1,0 +1,177 @@
+// Package mock is a deterministic backend that drives the full crew
+// protocol through the same coordinator handlers as real backends. It is
+// used for demos, CI and end-to-end tests without credentials.
+package mock
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+
+	"crew/internal/adapter"
+	"crew/internal/config"
+	"crew/internal/model"
+)
+
+func init() { adapter.Register(&Mock{}) }
+
+// Mock implements adapter.Adapter.
+type Mock struct{}
+
+func (m *Mock) Name() string { return config.BackendMock }
+
+func (m *Mock) Capabilities() adapter.Capabilities {
+	return adapter.Capabilities{SessionResume: true, Usage: true, Streaming: true, ToolInterface: "in-process", Location: "local"}
+}
+
+func (m *Mock) Probe(ctx context.Context, a config.Agent, online bool) adapter.Probe {
+	return adapter.Probe{Backend: m.Name(), OK: true, Version: "builtin", Auth: "not required", Location: "local", Verified: true,
+		Detail: "deterministic scripted agent (script: " + scriptName(a) + ")"}
+}
+
+func scriptName(a config.Agent) string {
+	if a.Script == "" {
+		return "default"
+	}
+	return a.Script
+}
+
+var (
+	reQuestion = regexp.MustCompile(`QUESTION (q-[a-z0-9]+) from`)
+	reGoal     = regexp.MustCompile(`(?s)## Goal\n(.*?)\n\n`)
+	reRevision = regexp.MustCompile(`Changes were requested on revision (\d+)`)
+	reReply    = regexp.MustCompile(`REPLY to q-[a-z0-9]+ from [^:]+: (.*)`)
+)
+
+type turn struct {
+	ctx context.Context
+	req adapter.TurnRequest
+	h   adapter.Host
+	out []string
+}
+
+func (t *turn) say(format string, args ...any) {
+	s := fmt.Sprintf(format, args...)
+	t.out = append(t.out, s)
+	t.h.Emit(adapter.Event{Kind: adapter.EvText, Text: s})
+}
+
+func (t *turn) call(name string, args map[string]any) (string, bool) {
+	raw, _ := json.Marshal(args)
+	t.h.Emit(adapter.Event{Kind: adapter.EvToolCall, Tool: &model.TurnToolPayload{Name: name, Input: string(raw)}})
+	res := t.h.CallTool(t.ctx, name, raw)
+	status := "ok"
+	if res.IsError {
+		status = "error"
+	}
+	t.h.Emit(adapter.Event{Kind: adapter.EvToolDone, Tool: &model.TurnToolPayload{Name: name, Output: adapter.Truncate(res.Text, 2000), Status: status}})
+	return res.Text, !res.IsError
+}
+
+// RunTurn plays the role's script.
+func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.TurnResult, error) {
+	t := &turn{ctx: ctx, req: req, h: req.Host}
+	script := scriptName(req.Agent)
+	session := req.NativeSession
+	if session == "" {
+		session = "mock-" + req.AgentName
+	}
+	res := adapter.TurnResult{NativeSession: session, InputTokens: int64(len(req.Prompt) / 4), OutputTokens: 50}
+	if script == "fail-auth" {
+		return res, adapter.Fail("auth", "mock backend: credentials rejected (401 unauthorized)")
+	}
+	if script == "slow" {
+		t.say("working slowly…")
+		if req.Writable {
+			t.call("run_command", map[string]any{"command": "sleep 30", "timeout_seconds": 120})
+		}
+		select {
+		case <-ctx.Done():
+			return res, ctx.Err()
+		case <-time.After(30 * time.Second):
+		}
+	}
+	// Answer questions in the inbox first.
+	for _, mm := range reQuestion.FindAllStringSubmatch(req.Prompt, -1) {
+		t.call("reply", map[string]any{"question_id": mm[1], "text": fmt.Sprintf("%s here: proceed with the simplest approach that satisfies the acceptance criteria.", req.AgentName)})
+	}
+	if req.Purpose == "inbox" {
+		t.say("Processed my inbox.")
+		res.FinalText = strings.Join(t.out, "\n")
+		return res, ctx.Err()
+	}
+	goal := "the requested change"
+	if g := reGoal.FindStringSubmatch(req.Prompt); g != nil {
+		goal = strings.TrimSpace(g[1])
+	}
+	switch req.Role {
+	case "planner":
+		t.say("Reviewing the repository layout before planning.")
+		t.call("list_files", map[string]any{"max": 50})
+		_, ok := t.call("submit_plan", map[string]any{
+			"summary": "Record the requested change in CREW_MOCK.md and verify it.",
+			"plan":    fmt.Sprintf("1. Create or update CREW_MOCK.md describing: %s\n2. Verify the file is tracked with a check.\n3. Submit for review.", goal),
+			"acceptance_criteria": []string{
+				"CREW_MOCK.md exists at the repository root",
+				"CREW_MOCK.md describes the goal",
+				"a check passes on the candidate revision",
+			},
+		})
+		if ok {
+			t.say("Plan submitted.")
+		}
+	case "developer":
+		answer := ""
+		if r := reReply.FindStringSubmatch(req.Prompt); r != nil {
+			answer = strings.TrimSpace(r[1])
+		} else if script == "ask-human" {
+			// Recall an earlier answer from the durable inbox.
+			if inbox, ok := t.call("get_inbox", map[string]any{"cursor": 0}); ok {
+				if r := reReply.FindStringSubmatch(inbox); r != nil {
+					answer = strings.TrimSpace(r[1])
+				}
+			}
+			if answer == "" {
+				t.call("ask", map[string]any{"to": "human", "question": "Which heading should CREW_MOCK.md use?"})
+				t.say("Waiting for the human's answer before writing the file.")
+				break
+			}
+		}
+		rev := 0
+		if r := reRevision.FindStringSubmatch(req.Prompt); r != nil {
+			fmt.Sscanf(r[1], "%d", &rev)
+		}
+		heading := "# Crew change"
+		if answer != "" {
+			heading = "# " + answer
+		}
+		content := fmt.Sprintf("%s\n\nGoal: %s\n\nRevision: %d\n", heading, goal, rev+1)
+		t.call("write_file", map[string]any{"path": "CREW_MOCK.md", "content": content})
+		t.call("run_check", map[string]any{"command": "git status --short"})
+		if _, ok := t.call("submit_for_review", map[string]any{"summary": "Added CREW_MOCK.md with the goal; criteria 1-3 satisfied."}); ok {
+			t.say("Submitted revision %d for review.", rev+1)
+		}
+	case "reviewer":
+		t.call("run_check", map[string]any{"command": "git show --stat --oneline HEAD"})
+		verdict := "approve"
+		var findings []map[string]any
+		if script == "changes-once" && !strings.Contains(req.Prompt, "changes_requested on") {
+			verdict = "changes_requested"
+			findings = []map[string]any{{"severity": "minor", "file": "CREW_MOCK.md", "line": 1, "text": "Mention the revision in the heading area."}}
+		}
+		args := map[string]any{"verdict": verdict, "summary": "Checked the candidate against the acceptance criteria."}
+		if findings != nil {
+			args["findings"] = findings
+		}
+		if out, ok := t.call("submit_review", args); ok {
+			t.say("Review submitted: %s.", verdict)
+		} else {
+			t.say("Review not accepted: %s", out)
+		}
+	}
+	res.FinalText = strings.Join(t.out, "\n")
+	return res, ctx.Err()
+}

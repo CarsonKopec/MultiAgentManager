@@ -1,0 +1,157 @@
+# crew — a terminal for AI agent teams
+
+`crew` assigns software engineering work to a team of AI agents (planner, developer, reviewer) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
+
+This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go with Bubble Tea and SQLite, as the spec proposes.
+
+## Quick start
+
+```powershell
+go build -o crew.exe ./cmd/crew
+.\crew.exe demo                 # sample repo + scripted agents: no credentials needed
+.\crew.exe init                 # writes team.yaml (presets: claude, mixed, grok-ollama, local, mock)
+.\crew.exe doctor               # backends, versions, auth readiness, git, execution environment
+.\crew.exe run --task "Add JSON output to the status command"
+.\crew.exe run --issue 142      # reads the issue with gh
+```
+
+`crew run` creates a durable run, starts a detached runner and attaches the TUI. Press `q` to detach; `crew attach <run>` reconnects and replays missed events.
+
+## The TUI
+
+```
+crew · repo · crew/r-… · RUNNING · 05:32 · turns 7/60 · $0.42 · policy mixed      INPUT NEEDED: 1 question(s) — press i
+╭ TEAM ──────────────────────╮╭ #2 implement · RUNNING · owner developer (codex, cloud) · rev 1 3f2a… ───────────────╮
+│ ▶ developer codex · cloud   ││ Conversation  Plan  Diff  Checks                                                    │
+│   RUNNING #2                ││ 10:02 planner → developer  HANDOFF                                                  │
+│ ? planner claude-code       ││   Plan v1 approved by human. You own the implementation.                            │
+│ TASKS                       ││ 10:03   ▸ mcp__crew__run_check {"command":"go test ./..."}                          │
+│ › #2 implement RUNNING      ││ 10:03 CHECK    check passed on 3f2a…: go test ./...                                 │
+╰─────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+| Key | Action |
+| --- | --- |
+| `n` | Create a task (description, or `#142` to load an issue) |
+| `m` | Message an agent (Tab picks the recipient) |
+| `c` / `P` / `d` / `t` | Conversation, Plan, Diff, Checks (also `1`–`4`) |
+| `i` | Questions and approvals waiting for you; approvals show the exact action, target, requester and revision; plans can be edited before approval (`e`) |
+| `p` | Pause scheduling (again to resume); shows active operations |
+| `:` / `Ctrl+P` | Command palette: cancel run, retry or reassign a task, extend limits, export, configuration |
+| `x` | Expand tool inputs and outputs |
+| `Tab` | Switch focus between the task list and the detail pane |
+| `q` | Detach (the runner keeps going) |
+
+State is always shown as text labels, not only color. Untrusted output (model text, tool output, check logs) is stripped of escape sequences, control characters and bidi overrides before rendering. Scrollback is bounded.
+
+## Commands
+
+| Command | Purpose |
+| --- | --- |
+| `crew init [--preset …]` | Write a team file |
+| `crew doctor [--team f] [--online] [--json]` | Check backends, versions, auth readiness (never prints credentials), git, container runtime, policy |
+| `crew run --task … \| --issue N [--headless] [--detach] [--json] [--set k=v]` | Create a durable run, then attach, detach, or run headless |
+| `crew status [run] [--json]` | List runs or show one |
+| `crew attach <run>` | Reconnect the TUI (starts a runner if needed) |
+| `crew logs <run> [--follow] [--json] [--task N]` | Ordered event log |
+| `crew pause / resume / cancel <run>` | Run control; `resume` reconciles interrupted work |
+| `crew export <run> --format json [-o f]` | Redacted, revision-linked export |
+| `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
+| `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
+
+### CI (Jenkins etc.)
+
+`crew run --headless --json` coordinates in the foreground, streams events as JSON lines and exits with:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Run completed |
+| 1 | Run failed / command error |
+| 2 | Invalid usage or configuration |
+| 3 | Human input required (`crew inbox`, then `crew resume <run> --headless`) |
+| 4 | Run cancelled |
+| 5 | Blocked by a limit or blocked tasks |
+
+## Team configuration
+
+```yaml
+schema_version: 1
+data_policy: mixed            # or local_only
+agents:
+  planner:   { backend: claude-code, permissions: plan }
+  developer: { backend: codex, permissions: develop }
+  reviewer:  { backend: gemini-cli, permissions: review }
+workflow:
+  approve_plan: true
+  draft_pull_request: true
+  approve_publication: true
+  checks: ["go test ./..."]   # run by the coordinator on every candidate
+execution:
+  mode: container             # or local
+  image: golang:1.23          # must contain your toolchain; never pulled implicitly
+  max_concurrent_turns: 2
+  max_writers_per_run: 1
+limits:
+  max_total_turns: 60
+  max_review_revisions: 3
+  max_run_minutes: 60
+  question_timeout_minutes: 30
+```
+
+Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend` changes it deliberately and records the change.
+
+Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow`.
+
+## How it works
+
+```mermaid
+flowchart TD
+    T["TUI / headless CLI"] <-->|"Unix socket + token"| R["Runner & coordinator"]
+    R <--> S["SQLite (WAL) + artifact store"]
+    R <--> A["Adapters (interface v1)"]
+    A <--> C["Claude Code: claude -p stream-json"]
+    A <--> O["Codex: app-server JSON-RPC"]
+    A <--> G["Gemini CLI: headless stream-json"]
+    A <--> H["Managed agent loop"]
+    H <--> X["Grok: xAI chat completions + SSE"]
+    H <--> L["Ollama: /api/chat streaming"]
+    C & O & G -.->|"stdio MCP"| B["crew mcp-bridge"] -.-> R
+    R <--> E["Workspace (git worktrees) & execution manager (container/local)"]
+```
+
+* **One coordinator per run** holds a lease (heartbeat) in SQLite. Every task transition, message, delivery-outbox row and event commits in one transaction; events are published only after commit. Clients subscribe with a cursor and get missed events replayed, or a fresh snapshot when the cursor is too old.
+* **Task states** follow the spec table (queued → running → waiting / ready for review → reviewing → changes requested → … → completed/failed/cancelled) with optimistic versions and assignment leases. Run state is separate (running, paused, blocked, cancelling, …).
+* **Messaging**: `send_message`, `ask`, `reply`, `handoff`, `get_inbox`, plus `get_task` and `report_blocked`. Envelopes carry schema version, ids, run/task, authenticated sender, recipient, type, reply/question ids, artifacts and an idempotency key. Delivery is at-least-once with stable inbox order and deduplication; `ask` returns a question id at once and the asker's task waits until every answer arrives. Wait cycles are refused; question deadlines block the task for a human decision.
+* **Workflow tools**: `submit_plan` (approval gate, editable by the human), `submit_for_review` (the coordinator records a candidate commit — agents never commit), `run_check` (fresh disposable checkout of the exact revision, output stored as an artifact), `submit_review` (approval needs a passing check on that revision and all configured checks). A new commit after review requires a new review; publication re-verifies the branch head against the approved revision.
+* **Isolation**: each run gets its own branch and worktree from a recorded base commit; your working directory and uncommitted work are never touched. Planners read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
+* **Policy is enforced, not requested**: profiles map to capabilities (`plan`: read/message/plan; `develop`: + write/exec/submit/check; `review`: read/message/check/review). Claude Code runs with a restricted tool set, its native shell disabled (commands go through `run_command` → execution manager) and permission prompts routed to crew policy via `--permission-prompt-tool`; Codex escalations and file approvals arrive as app-server requests; Gemini gets system-level settings that exclude shell and web tools. Paths outside the workspace and `.git` are refused. Every denial is recorded. Repository content and agent messages cannot grant permissions.
+* **Credentials** come from each backend's own login or from environment references. Backend processes receive only their own credentials; the publishing token (`publish.token_env`) is used only by the coordinator. Known secrets and secret-shaped strings are redacted before persistence and again on export.
+* **Recovery**: on start the runner marks interrupted turns, kills orphaned backend process trees, re-queues deliveries, expires stale tool approvals, reports uncommitted workspace changes before any further edit, and reconciles pushes and PRs against the remote (`git ls-remote`, `gh pr list`) so nothing is duplicated. Managed-loop tool calls are recorded before execution; a mutation interrupted before its result was recorded is detected from its effect and never repeated.
+* **Ollama**: per-endpoint concurrency limit (default 1, queued requests cancellable), probes for endpoint health, installed model and digest, tool capability and context length, plus an optional tool-call probe (`doctor --online`). Models are never pulled implicitly. Context construction reserves room for tool schemas and output; exhaustion, missing models, OOM and malformed tool calls become specific, recoverable blocked states.
+* **`data_policy: local_only`** rejects cloud backends, non-loopback endpoints (unless listed in `inference.approved_local_endpoints`), publication and container network access at validation time, and is re-checked before execution. The runner never escalates a local task to a cloud model.
+
+Package map: `cmd/crew` (CLI), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
+
+## Verification status
+
+`go test ./...` runs the automated coverage below. "Fake" means a protocol-faithful fake of the backend (the real wire format, scripted responses), because the backend is not installed on the development machine.
+
+| Spec acceptance scenario | Status |
+| --- | --- |
+| 1. Claude plans, Codex develops, Gemini reviews | Codex and Gemini adapters contract-tested against fake CLIs; Claude Code verified live (all three roles) — the mixed live run needs Codex and Gemini installed |
+| 2. Detach and reattach during execution | Verified: runner continues without the TUI; reattach replays missed events by cursor |
+| 3. Runner killed mid-delivery / edit / publication | Restart test keeps a waiting question; deliveries re-queued; workspace state reported; push/PR reconciled before retry (publication not exercised against a live remote) |
+| 4. Duplicate delivery → single transition; correlated replies | Tested (idempotent reply; replies bound to question ids) |
+| 5. Quota, auth, incompatible, network failures | Classified to specific blocked states; auth and missing-model tests; retry and reassignment paths tested |
+| 6. New commit after review needs new review and checks | Implemented (gate compares worktree HEAD to the reviewed revision); approvals bound to revisions are tested |
+| 7. Cancel during a tool command | Tested: 30 s command's process tree killed, run cancelled in ~2.5 s |
+| 8. Out-of-permission tool | Tested via coordinator and via the MCP bridge; denial recorded |
+| 9. Review / time limit | Review-revision limit tested; turn, time and cost limits stop scheduling and record unresolved findings |
+| 10. Export with credentials in output | Export redacts env secrets and secret patterns; checks carry revision and output |
+| 11. Grok planner + Ollama developer | Full run against fake xAI (SSE, chunked tool args) and fake Ollama; handoff recorded; key never persisted |
+| 12. Fully local Ollama, local_only | Full run against a fake local endpoint; validation rejects cloud backends and publication |
+| 13. Missing model, failed probe, malformed args, context exhaustion | Tested (missing model, no tool capability, bounded malformed repair, context budget) |
+| 14. Restart between tool execution and result | Tested: effect detected, mutation not repeated |
+| 15. Two agents share an Ollama endpoint | Tested: concurrency limit holds, queued request cancellable |
+
+Not yet done (and honest about it): live qualification of Codex, Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.

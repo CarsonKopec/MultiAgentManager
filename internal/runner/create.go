@@ -1,0 +1,113 @@
+package runner
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"crew/internal/config"
+	"crew/internal/ids"
+	"crew/internal/model"
+	"crew/internal/store"
+	"crew/internal/workspace"
+)
+
+// CreateOptions describe a new run.
+type CreateOptions struct {
+	Repo     string
+	Goal     string
+	IssueRef string
+	BaseRef  string
+	Team     *config.Team
+}
+
+// Created is the result of CreateRun.
+type Created struct {
+	Run      *model.Run
+	Warnings []string
+}
+
+// CreateRun validates inputs, prepares the worktree and records a durable
+// run with its agents and root planning task before any work is dispatched.
+func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOptions) (*Created, error) {
+	if strings.TrimSpace(opt.Goal) == "" {
+		return nil, fmt.Errorf("a task description or issue is required")
+	}
+	if err := opt.Team.Validate(); err != nil {
+		return nil, err
+	}
+	runID := ids.Run()
+	dir := RunDir(home, runID)
+	prep, err := workspace.Prepare(ctx, opt.Repo, runID, dir, opt.BaseRef)
+	if err != nil {
+		return nil, err
+	}
+	snap, hash, err := opt.Team.Snapshot()
+	if err != nil {
+		return nil, err
+	}
+	run := &model.Run{ID: runID, Status: model.RunCreated, Goal: opt.Goal, IssueRef: opt.IssueRef, RepoPath: prep.Repo,
+		BaseCommit: prep.Base, Branch: prep.Branch, WorktreePath: prep.Worktree, DataPolicy: opt.Team.DataPolicy,
+		ConfigJSON: snap, ConfigHash: hash, CreatedAt: time.Now().UTC()}
+	err = st.Tx(func(tx *store.Tx) error {
+		if err := tx.InsertRun(run); err != nil {
+			return err
+		}
+		var planner *model.Agent
+		for _, name := range opt.Team.AgentOrder {
+			a := opt.Team.Agents[name]
+			ag := &model.Agent{ID: ids.New("ag"), RunID: runID, Name: name, Role: a.Role, Backend: a.Backend, Model: a.Model,
+				Endpoint: a.Endpoint, Location: opt.Team.AgentLocation(name), Permissions: a.Permissions, State: model.AgentIdle}
+			if err := tx.InsertAgent(ag); err != nil {
+				return err
+			}
+			if a.Role == config.RolePlanner && planner == nil {
+				planner = ag
+			}
+		}
+		task := &model.Task{ID: ids.New("t"), RunID: runID, Seq: 1, Kind: model.KindPlan, Title: "Plan: " + firstLine(opt.Goal, 80),
+			Description: opt.Goal, State: model.TaskQueued, OwnerAgentID: planner.ID}
+		if err := tx.InsertTask(task); err != nil {
+			return err
+		}
+		if err := tx.InsertAssignment(ids.New("asg"), runID, task.ID, planner.ID, "run created", "human"); err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		for _, ev := range []*model.Event{
+			{RunID: runID, Type: model.EvRunCreated, Actor: "human", Summary: fmt.Sprintf("run created on %s from %s", prep.Branch, prep.Base[:10]), CreatedAt: now},
+			{RunID: runID, Type: model.EvTaskCreated, TaskID: task.ID, AgentID: planner.ID, Actor: "human", Summary: fmt.Sprintf("#1 plan created for %s", planner.Name), CreatedAt: now},
+		} {
+			if err := tx.InsertEvent(ev); err != nil {
+				return err
+			}
+		}
+		for _, w := range prep.Warnings {
+			if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvWorkspace, Actor: "coordinator", Summary: w, CreatedAt: now}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		workspace.New(prep.Repo, dir, prep.Branch, prep.Worktree, prep.Base).Remove(ctx, prep.Worktree)
+		_, _ = workspace.Git(ctx, prep.Repo, "branch", "-D", prep.Branch)
+		return nil, err
+	}
+	if _, err := ClientToken(dir); err != nil {
+		return nil, err
+	}
+	return &Created{Run: run, Warnings: prep.Warnings}, nil
+}
+
+func firstLine(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if i := strings.IndexByte(s, '\n'); i >= 0 {
+		s = s[:i]
+	}
+	if len([]rune(s)) > n {
+		s = string([]rune(s)[:n-1]) + "…"
+	}
+	return s
+}

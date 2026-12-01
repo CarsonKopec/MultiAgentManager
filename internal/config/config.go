@@ -1,0 +1,707 @@
+// Package config loads, validates and resolves team configuration files.
+package config
+
+import (
+	"bytes"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
+
+// CurrentSchema is the only accepted team schema version.
+const CurrentSchema = 1
+
+//go:embed schema.json
+var JSONSchema []byte
+
+// Backends supported by this build.
+const (
+	BackendClaude = "claude-code"
+	BackendCodex  = "codex"
+	BackendGemini = "gemini-cli"
+	BackendGrok   = "grok"
+	BackendOllama = "ollama"
+	BackendMock   = "mock"
+)
+
+var Backends = []string{BackendClaude, BackendCodex, BackendGemini, BackendGrok, BackendOllama, BackendMock}
+
+// Roles and permission profiles.
+const (
+	RolePlanner   = "planner"
+	RoleDeveloper = "developer"
+	RoleReviewer  = "reviewer"
+
+	PermPlan    = "plan"
+	PermDevelop = "develop"
+	PermReview  = "review"
+)
+
+const (
+	PolicyMixed     = "mixed"
+	PolicyLocalOnly = "local_only"
+
+	DefaultOllamaEndpoint = "http://127.0.0.1:11434"
+	DefaultGrokEndpoint   = "https://api.x.ai/v1"
+	DefaultImage          = "debian:bookworm-slim"
+)
+
+type Team struct {
+	SchemaVersion int               `yaml:"schema_version" json:"schema_version"`
+	DataPolicy    string            `yaml:"data_policy,omitempty" json:"data_policy"`
+	Agents        map[string]*Agent `yaml:"agents" json:"agents"`
+	Workflow      Workflow          `yaml:"workflow,omitempty" json:"workflow"`
+	Execution     Execution         `yaml:"execution,omitempty" json:"execution"`
+	Limits        Limits            `yaml:"limits,omitempty" json:"limits"`
+	Inference     Inference         `yaml:"inference,omitempty" json:"inference"`
+	Publish       Publish           `yaml:"publish,omitempty" json:"publish"`
+
+	// AgentOrder keeps the file order of agents for stable display.
+	AgentOrder []string `yaml:"-" json:"agent_order"`
+	// Sources records where each effective value came from.
+	Sources map[string]string `yaml:"-" json:"sources,omitempty"`
+}
+
+type Agent struct {
+	Role         string         `yaml:"role,omitempty" json:"role"`
+	Backend      string         `yaml:"backend" json:"backend"`
+	Model        string         `yaml:"model,omitempty" json:"model,omitempty"`
+	Endpoint     string         `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	APIKeyEnv    string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	Permissions  string         `yaml:"permissions,omitempty" json:"permissions"`
+	Instructions string         `yaml:"instructions,omitempty" json:"instructions,omitempty"`
+	Options      map[string]any `yaml:"options,omitempty" json:"options,omitempty"`
+	ContextSize  int            `yaml:"context_tokens,omitempty" json:"context_tokens,omitempty"`
+	Script       string         `yaml:"script,omitempty" json:"script,omitempty"` // mock backend scenario
+}
+
+type Workflow struct {
+	ApprovePlan        *bool    `yaml:"approve_plan,omitempty" json:"approve_plan"`
+	DraftPullRequest   bool     `yaml:"draft_pull_request,omitempty" json:"draft_pull_request"`
+	ApprovePublication *bool    `yaml:"approve_publication,omitempty" json:"approve_publication"`
+	Checks             []string `yaml:"checks,omitempty" json:"checks,omitempty"`
+	RequireChecks      *bool    `yaml:"require_checks,omitempty" json:"require_checks"`
+}
+
+type Execution struct {
+	Mode                  string `yaml:"mode,omitempty" json:"mode"`
+	Image                 string `yaml:"image,omitempty" json:"image,omitempty"`
+	Network               string `yaml:"network,omitempty" json:"network"`
+	MaxConcurrentTurns    int    `yaml:"max_concurrent_turns,omitempty" json:"max_concurrent_turns"`
+	MaxWritersPerRun      int    `yaml:"max_writers_per_run,omitempty" json:"max_writers_per_run"`
+	CommandTimeoutSeconds int    `yaml:"command_timeout_seconds,omitempty" json:"command_timeout_seconds"`
+	MaxOutputKB           int    `yaml:"max_output_kb,omitempty" json:"max_output_kb"`
+	CPUs                  string `yaml:"cpus,omitempty" json:"cpus,omitempty"`
+	Memory                string `yaml:"memory,omitempty" json:"memory,omitempty"`
+}
+
+type Limits struct {
+	MaxTotalTurns          int     `yaml:"max_total_turns,omitempty" json:"max_total_turns"`
+	MaxReviewRevisions     int     `yaml:"max_review_revisions,omitempty" json:"max_review_revisions"`
+	MaxRunMinutes          int     `yaml:"max_run_minutes,omitempty" json:"max_run_minutes"`
+	QuestionTimeoutMinutes int     `yaml:"question_timeout_minutes,omitempty" json:"question_timeout_minutes"`
+	MaxTurnMinutes         int     `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes"`
+	MaxStepsPerTurn        int     `yaml:"max_steps_per_turn,omitempty" json:"max_steps_per_turn"`
+	MaxIdleTurns           int     `yaml:"max_idle_turns,omitempty" json:"max_idle_turns"`
+	MaxCostUSD             float64 `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
+}
+
+type Inference struct {
+	MaxConcurrentPerOllama int      `yaml:"max_concurrent_requests_per_ollama_endpoint,omitempty" json:"max_concurrent_requests_per_ollama_endpoint"`
+	ApprovedLocalEndpoints []string `yaml:"approved_local_endpoints,omitempty" json:"approved_local_endpoints,omitempty"`
+}
+
+type Publish struct {
+	Remote   string `yaml:"remote,omitempty" json:"remote"`
+	Base     string `yaml:"base,omitempty" json:"base,omitempty"`
+	TokenEnv string `yaml:"token_env,omitempty" json:"token_env,omitempty"`
+}
+
+// Error collects every validation problem so operators can fix them at once.
+type Error struct{ Problems []string }
+
+func (e *Error) Error() string {
+	return "invalid team configuration:\n  - " + strings.Join(e.Problems, "\n  - ")
+}
+
+// Load reads, strictly decodes, defaults, and validates a team file.
+func Load(path string) (*Team, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(data, path)
+}
+
+// Parse decodes YAML with unknown fields rejected.
+func Parse(data []byte, source string) (*Team, error) {
+	var t Team
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&t); err != nil {
+		return nil, &Error{Problems: []string{fmt.Sprintf("%s: %s", source, cleanYAMLError(err))}}
+	}
+	// Recover agent order from the document.
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err == nil && len(doc.Content) > 0 {
+		root := doc.Content[0]
+		for i := 0; i+1 < len(root.Content); i += 2 {
+			if root.Content[i].Value == "agents" {
+				m := root.Content[i+1]
+				for j := 0; j+1 < len(m.Content); j += 2 {
+					t.AgentOrder = append(t.AgentOrder, m.Content[j].Value)
+				}
+			}
+		}
+	}
+	t.Sources = map[string]string{}
+	t.markSources("file:"+source, data)
+	t.ApplyDefaults()
+	t.ApplyEnv()
+	if err := t.Validate(); err != nil {
+		return &t, err
+	}
+	return &t, nil
+}
+
+func cleanYAMLError(err error) string {
+	s := err.Error()
+	s = strings.TrimPrefix(s, "yaml: ")
+	s = strings.ReplaceAll(s, "unmarshal errors:\n  ", "")
+	s = strings.ReplaceAll(s, "in type config.", "in ")
+	return s
+}
+
+// markSources records which top-level keys came from the file.
+func (t *Team) markSources(src string, data []byte) {
+	var raw map[string]any
+	if yaml.Unmarshal(data, &raw) != nil {
+		return
+	}
+	var walk func(prefix string, v any)
+	walk = func(prefix string, v any) {
+		if m, ok := v.(map[string]any); ok {
+			for k, vv := range m {
+				walk(join(prefix, k), vv)
+			}
+			return
+		}
+		t.Sources[prefix] = src
+	}
+	walk("", raw)
+}
+
+func join(a, b string) string {
+	if a == "" {
+		return b
+	}
+	return a + "." + b
+}
+
+func (t *Team) setDefault(key string) {
+	if _, ok := t.Sources[key]; !ok {
+		t.Sources[key] = "default"
+	}
+}
+
+func boolp(b bool) *bool { return &b }
+
+// ApplyDefaults fills unset values with the proposed pilot defaults.
+func (t *Team) ApplyDefaults() {
+	if t.Sources == nil {
+		t.Sources = map[string]string{}
+	}
+	if t.DataPolicy == "" {
+		t.DataPolicy = PolicyMixed
+		t.setDefault("data_policy")
+	}
+	if t.Workflow.ApprovePlan == nil {
+		t.Workflow.ApprovePlan = boolp(true)
+		t.setDefault("workflow.approve_plan")
+	}
+	if t.Workflow.ApprovePublication == nil {
+		t.Workflow.ApprovePublication = boolp(true)
+		t.setDefault("workflow.approve_publication")
+	}
+	if t.Workflow.RequireChecks == nil {
+		t.Workflow.RequireChecks = boolp(true)
+		t.setDefault("workflow.require_checks")
+	}
+	e := &t.Execution
+	if e.Mode == "" {
+		e.Mode = "container"
+		t.setDefault("execution.mode")
+	}
+	if e.Image == "" {
+		e.Image = DefaultImage
+		t.setDefault("execution.image")
+	}
+	if e.Network == "" {
+		if t.DataPolicy == PolicyLocalOnly {
+			e.Network = "none"
+		} else {
+			e.Network = "bridge"
+		}
+		t.setDefault("execution.network")
+	}
+	if e.MaxConcurrentTurns == 0 {
+		e.MaxConcurrentTurns = 2
+		t.setDefault("execution.max_concurrent_turns")
+	}
+	if e.MaxWritersPerRun == 0 {
+		e.MaxWritersPerRun = 1
+		t.setDefault("execution.max_writers_per_run")
+	}
+	if e.CommandTimeoutSeconds == 0 {
+		e.CommandTimeoutSeconds = 600
+		t.setDefault("execution.command_timeout_seconds")
+	}
+	if e.MaxOutputKB == 0 {
+		e.MaxOutputKB = 256
+		t.setDefault("execution.max_output_kb")
+	}
+	l := &t.Limits
+	defInt := func(p *int, v int, key string) {
+		if *p == 0 {
+			*p = v
+			t.setDefault(key)
+		}
+	}
+	defInt(&l.MaxTotalTurns, 60, "limits.max_total_turns")
+	defInt(&l.MaxReviewRevisions, 3, "limits.max_review_revisions")
+	defInt(&l.MaxRunMinutes, 60, "limits.max_run_minutes")
+	defInt(&l.QuestionTimeoutMinutes, 30, "limits.question_timeout_minutes")
+	defInt(&l.MaxTurnMinutes, 20, "limits.max_turn_minutes")
+	defInt(&l.MaxStepsPerTurn, 40, "limits.max_steps_per_turn")
+	defInt(&l.MaxIdleTurns, 3, "limits.max_idle_turns")
+	defInt(&t.Inference.MaxConcurrentPerOllama, 1, "inference.max_concurrent_requests_per_ollama_endpoint")
+	if t.Publish.Remote == "" {
+		t.Publish.Remote = "origin"
+		t.setDefault("publish.remote")
+	}
+	for name, a := range t.Agents {
+		if a == nil {
+			continue
+		}
+		if a.Role == "" {
+			switch name {
+			case RolePlanner, RoleDeveloper, RoleReviewer:
+				a.Role = name
+				t.setDefault("agents." + name + ".role")
+			}
+		}
+		if a.Permissions == "" {
+			switch a.Role {
+			case RolePlanner:
+				a.Permissions = PermPlan
+			case RoleDeveloper:
+				a.Permissions = PermDevelop
+			case RoleReviewer:
+				a.Permissions = PermReview
+			}
+			t.setDefault("agents." + name + ".permissions")
+		}
+		if a.Backend == BackendOllama && a.Endpoint == "" {
+			a.Endpoint = DefaultOllamaEndpoint
+			t.setDefault("agents." + name + ".endpoint")
+		}
+		if a.Backend == BackendGrok {
+			if a.Endpoint == "" {
+				a.Endpoint = DefaultGrokEndpoint
+				t.setDefault("agents." + name + ".endpoint")
+			}
+			if a.APIKeyEnv == "" {
+				a.APIKeyEnv = "XAI_API_KEY"
+				t.setDefault("agents." + name + ".api_key_env")
+			}
+		}
+	}
+	if len(t.AgentOrder) != len(t.Agents) {
+		t.AgentOrder = t.AgentOrder[:0]
+		for _, r := range []string{RolePlanner, RoleDeveloper, RoleReviewer} {
+			for _, n := range sortedKeys(t.Agents) {
+				if a := t.Agents[n]; a != nil && a.Role == r {
+					t.AgentOrder = append(t.AgentOrder, n)
+				}
+			}
+		}
+		for _, n := range sortedKeys(t.Agents) {
+			if !contains(t.AgentOrder, n) {
+				t.AgentOrder = append(t.AgentOrder, n)
+			}
+		}
+	}
+}
+
+// ApplyEnv applies operator overrides from the environment, which take
+// precedence over the file.
+func (t *Team) ApplyEnv() {
+	if v := os.Getenv("CREW_EXECUTION_MODE"); v != "" {
+		t.Execution.Mode = v
+		t.Sources["execution.mode"] = "env:CREW_EXECUTION_MODE"
+	}
+	if v := os.Getenv("CREW_MAX_TOTAL_TURNS"); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			t.Limits.MaxTotalTurns = n
+			t.Sources["limits.max_total_turns"] = "env:CREW_MAX_TOTAL_TURNS"
+		}
+	}
+}
+
+// Override applies a command-line override (highest precedence).
+func (t *Team) Override(key, value string) error {
+	switch key {
+	case "execution.mode":
+		t.Execution.Mode = value
+	case "data_policy":
+		t.DataPolicy = value
+	case "workflow.draft_pull_request":
+		t.Workflow.DraftPullRequest = value == "true"
+	case "workflow.approve_plan":
+		t.Workflow.ApprovePlan = boolp(value == "true")
+	default:
+		return fmt.Errorf("unsupported override %q", key)
+	}
+	t.Sources[key] = "flag"
+	return t.Validate()
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func contains(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// Validate reports every problem with actionable messages.
+func (t *Team) Validate() error {
+	var p []string
+	add := func(format string, args ...any) { p = append(p, fmt.Sprintf(format, args...)) }
+
+	if t.SchemaVersion != CurrentSchema {
+		add("schema_version must be %d (got %d)", CurrentSchema, t.SchemaVersion)
+	}
+	if t.DataPolicy != PolicyMixed && t.DataPolicy != PolicyLocalOnly {
+		add("data_policy must be %q or %q (got %q)", PolicyMixed, PolicyLocalOnly, t.DataPolicy)
+	}
+	if len(t.Agents) == 0 {
+		add("agents: at least one planner, developer and reviewer are required")
+	}
+	roles := map[string]int{}
+	for _, name := range t.AgentOrder {
+		a := t.Agents[name]
+		if a == nil {
+			add("agents.%s: empty agent definition", name)
+			continue
+		}
+		where := "agents." + name
+		if name == "human" || strings.ContainsAny(name, " \t/\\:") || name == "" {
+			add("%s: invalid agent name (reserved or contains whitespace, slashes or colons)", where)
+		}
+		switch a.Role {
+		case RolePlanner, RoleDeveloper, RoleReviewer:
+			roles[a.Role]++
+		case "":
+			add("%s.role: required when the agent name is not planner, developer or reviewer", where)
+		default:
+			add("%s.role: unknown role %q (planner, developer, reviewer)", where, a.Role)
+		}
+		if !contains(Backends, a.Backend) {
+			add("%s.backend: unknown backend %q (supported: %s)", where, a.Backend, strings.Join(Backends, ", "))
+		}
+		switch a.Permissions {
+		case PermPlan, PermDevelop, PermReview:
+		default:
+			add("%s.permissions: unknown profile %q (plan, develop, review)", where, a.Permissions)
+		}
+		if a.Role == RoleDeveloper && a.Permissions != PermDevelop {
+			add("%s.permissions: the developer role requires the develop profile", where)
+		}
+		if a.Role != RoleDeveloper && a.Permissions == PermDevelop {
+			add("%s.permissions: only developer agents may use the develop profile (one writer per run)", where)
+		}
+		if strings.HasPrefix(strings.TrimSpace(a.Model), "<") {
+			add("%s.model: %q is a placeholder; replace it with an available, qualified model", where, a.Model)
+		}
+		if a.Model != "" && !strings.HasPrefix(strings.TrimSpace(a.Model), "<") {
+			if msg := validateModel(a.Backend, a.Model); msg != "" {
+				add("%s.model: %s", where, msg)
+			}
+		}
+		switch a.Backend {
+		case BackendGrok:
+			if a.Model == "" {
+				add("%s.model: required for the grok backend (a tool-capable xAI model)", where)
+			}
+			if a.APIKeyEnv == "" {
+				add("%s.api_key_env: required for the grok backend", where)
+			}
+		case BackendOllama:
+			if a.Model == "" {
+				add("%s.model: required for the ollama backend (an installed tool-capable model)", where)
+			}
+			if _, err := url.Parse(a.Endpoint); err != nil || !strings.HasPrefix(a.Endpoint, "http") {
+				add("%s.endpoint: invalid URL %q", where, a.Endpoint)
+			}
+		case BackendMock:
+			switch a.Script {
+			case "", "default", "ask-human", "changes-once", "fail-auth", "slow":
+			default:
+				add("%s.script: unknown mock script %q", where, a.Script)
+			}
+		}
+		if a.Script != "" && a.Backend != BackendMock {
+			add("%s.script: only valid for the mock backend", where)
+		}
+		if a.APIKeyEnv != "" && a.Backend != BackendGrok {
+			add("%s.api_key_env: only used by the grok backend", where)
+		}
+	}
+	for _, r := range []string{RolePlanner, RoleDeveloper, RoleReviewer} {
+		if roles[r] == 0 {
+			add("agents: a %s agent is required", r)
+		}
+	}
+	if roles[RoleDeveloper] > 1 {
+		add("agents: the pilot supports one developer agent per run (found %d)", roles[RoleDeveloper])
+	}
+	e := t.Execution
+	if e.Mode != "container" && e.Mode != "local" {
+		add("execution.mode must be container or local (got %q)", e.Mode)
+	}
+	if e.Network != "none" && e.Network != "bridge" {
+		add("execution.network must be none or bridge (got %q)", e.Network)
+	}
+	if e.MaxWritersPerRun != 1 {
+		add("execution.max_writers_per_run: the pilot supports exactly 1 writer per run")
+	}
+	if e.MaxConcurrentTurns < 1 || e.MaxConcurrentTurns > 16 {
+		add("execution.max_concurrent_turns must be between 1 and 16")
+	}
+	l := t.Limits
+	if l.MaxTotalTurns < 1 || l.MaxReviewRevisions < 1 || l.MaxRunMinutes < 1 || l.QuestionTimeoutMinutes < 1 {
+		add("limits: values must be positive")
+	}
+	if t.Inference.MaxConcurrentPerOllama < 1 {
+		add("inference.max_concurrent_requests_per_ollama_endpoint must be at least 1")
+	}
+
+	if t.DataPolicy == PolicyLocalOnly {
+		for _, name := range t.AgentOrder {
+			a := t.Agents[name]
+			if a == nil {
+				continue
+			}
+			switch a.Backend {
+			case BackendOllama:
+				if !t.IsApprovedLocalEndpoint(a.Endpoint) {
+					add("agents.%s.endpoint: %s is not a loopback address or an approved local endpoint, which local_only requires", name, a.Endpoint)
+				}
+			case BackendMock:
+			default:
+				add("agents.%s.backend: %s is a cloud backend, which data_policy local_only forbids", name, a.Backend)
+			}
+		}
+		if t.Workflow.DraftPullRequest {
+			add("workflow.draft_pull_request: publication is an external action, which data_policy local_only forbids")
+		}
+		if e.Network != "none" {
+			add("execution.network must be none under data_policy local_only")
+		}
+		if e.Mode != "container" {
+			p = append(p, "execution.mode: local_only requires container execution so network restrictions can be enforced (set CREW_ALLOW_LOCAL_EXEC=1 to accept host execution for testing)")
+			if os.Getenv("CREW_ALLOW_LOCAL_EXEC") == "1" {
+				p = p[:len(p)-1]
+			}
+		}
+	}
+	if len(p) > 0 {
+		return &Error{Problems: p}
+	}
+	return nil
+}
+
+var (
+	claudeModel = regexp.MustCompile(`^(opus|sonnet|haiku|fable|default|best|opusplan|claude-[a-z0-9.\-]+)(\[1m\])?$`)
+	geminiModel = regexp.MustCompile(`^(gemini-[a-z0-9.\-]+|auto|pro|flash|flash-lite)$`)
+	grokModel   = regexp.MustCompile(`^grok-[a-z0-9.\-]+$`)
+)
+
+// validateModel checks that a model identifier is plausible for a backend.
+func validateModel(backend, model string) string {
+	switch backend {
+	case BackendClaude:
+		if !claudeModel.MatchString(model) {
+			return fmt.Sprintf("%q is not a Claude Code model alias or claude-* model name", model)
+		}
+	case BackendGemini:
+		if !geminiModel.MatchString(model) {
+			return fmt.Sprintf("%q is not a Gemini model name (gemini-*)", model)
+		}
+	case BackendGrok:
+		if !grokModel.MatchString(model) {
+			return fmt.Sprintf("%q is not an xAI model name (grok-*)", model)
+		}
+	case BackendMock:
+		return "the mock backend does not take a model"
+	}
+	return ""
+}
+
+// IsApprovedLocalEndpoint reports whether an inference endpoint is local.
+func (t *Team) IsApprovedLocalEndpoint(endpoint string) bool {
+	for _, e := range t.Inference.ApprovedLocalEndpoints {
+		if strings.TrimRight(e, "/") == strings.TrimRight(endpoint, "/") {
+			return true
+		}
+	}
+	return IsLoopback(endpoint)
+}
+
+// IsLoopback reports whether the URL's host is a loopback address.
+func IsLoopback(endpoint string) bool {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	h := u.Hostname()
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+// AgentLocation reports whether an agent's inference runs locally or in a
+// cloud service.
+func (t *Team) AgentLocation(name string) string {
+	a := t.Agents[name]
+	if a == nil {
+		return "unknown"
+	}
+	switch a.Backend {
+	case BackendMock:
+		return "local"
+	case BackendOllama:
+		if t.IsApprovedLocalEndpoint(a.Endpoint) {
+			return "local"
+		}
+		return "remote"
+	}
+	return "cloud"
+}
+
+// AgentsByRole returns agent names with the given role in display order.
+func (t *Team) AgentsByRole(role string) []string {
+	var out []string
+	for _, n := range t.AgentOrder {
+		if a := t.Agents[n]; a != nil && a.Role == role {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Snapshot returns the canonical JSON and its hash, pinned to a run.
+func (t *Team) Snapshot() ([]byte, string, error) {
+	b, err := json.Marshal(t)
+	if err != nil {
+		return nil, "", err
+	}
+	h := sha256.Sum256(b)
+	return b, hex.EncodeToString(h[:]), nil
+}
+
+// FromSnapshot restores a pinned configuration.
+func FromSnapshot(b []byte) (*Team, error) {
+	var t Team
+	if err := json.Unmarshal(b, &t); err != nil {
+		return nil, err
+	}
+	if t.Sources == nil {
+		t.Sources = map[string]string{}
+	}
+	return &t, nil
+}
+
+// Effective renders the resolved configuration with value sources.
+func (t *Team) Effective() string {
+	var b strings.Builder
+	line := func(key string, val any) {
+		src := t.Sources[key]
+		if src == "" {
+			src = "file"
+		}
+		fmt.Fprintf(&b, "  %-52s %-28v (%s)\n", key, fmt.Sprint(val), src)
+	}
+	b.WriteString("effective configuration (precedence: default < file < env < flag)\n")
+	line("schema_version", t.SchemaVersion)
+	line("data_policy", t.DataPolicy)
+	for _, n := range t.AgentOrder {
+		a := t.Agents[n]
+		if a == nil {
+			continue
+		}
+		p := "agents." + n
+		line(p+".role", a.Role)
+		line(p+".backend", a.Backend)
+		if a.Model != "" {
+			line(p+".model", a.Model)
+		}
+		if a.Endpoint != "" {
+			line(p+".endpoint", a.Endpoint)
+		}
+		if a.APIKeyEnv != "" {
+			line(p+".api_key_env", a.APIKeyEnv+" (reference only)")
+		}
+		line(p+".permissions", a.Permissions)
+		fmt.Fprintf(&b, "  %-52s %s\n", p+".location", t.AgentLocation(n))
+	}
+	line("workflow.approve_plan", *t.Workflow.ApprovePlan)
+	line("workflow.draft_pull_request", t.Workflow.DraftPullRequest)
+	line("workflow.approve_publication", *t.Workflow.ApprovePublication)
+	line("workflow.require_checks", *t.Workflow.RequireChecks)
+	if len(t.Workflow.Checks) > 0 {
+		line("workflow.checks", strings.Join(t.Workflow.Checks, " ; "))
+	}
+	line("execution.mode", t.Execution.Mode)
+	line("execution.image", t.Execution.Image)
+	line("execution.network", t.Execution.Network)
+	line("execution.max_concurrent_turns", t.Execution.MaxConcurrentTurns)
+	line("execution.max_writers_per_run", t.Execution.MaxWritersPerRun)
+	line("execution.command_timeout_seconds", t.Execution.CommandTimeoutSeconds)
+	line("limits.max_total_turns", t.Limits.MaxTotalTurns)
+	line("limits.max_review_revisions", t.Limits.MaxReviewRevisions)
+	line("limits.max_run_minutes", t.Limits.MaxRunMinutes)
+	line("limits.question_timeout_minutes", t.Limits.QuestionTimeoutMinutes)
+	line("limits.max_turn_minutes", t.Limits.MaxTurnMinutes)
+	line("inference.max_concurrent_requests_per_ollama_endpoint", t.Inference.MaxConcurrentPerOllama)
+	line("publish.remote", t.Publish.Remote)
+	return b.String()
+}
+
+// ErrNotFound is returned when no team file is present.
+var ErrNotFound = errors.New("team file not found")

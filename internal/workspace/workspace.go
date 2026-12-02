@@ -128,6 +128,17 @@ func (m *Manager) CommitCandidate(ctx context.Context, message, author string) (
 	return m.Head(ctx)
 }
 
+// CommitEmpty records an empty candidate commit. A report deliverable is bound
+// to one so reviews and approvals stay tied to an exact revision.
+func (m *Manager) CommitEmpty(ctx context.Context, message, author string) (string, error) {
+	name := "crew " + author
+	if _, err := Git(ctx, m.Worktree, "-c", "user.name="+name, "-c", "user.email=crew@localhost",
+		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "--no-verify", "-q", "-m", message); err != nil {
+		return "", err
+	}
+	return m.Head(ctx)
+}
+
 // Checkout creates (or reuses) a detached, isolated checkout of commit under
 // the run directory.
 func (m *Manager) Checkout(ctx context.Context, name, commit string) (string, error) {

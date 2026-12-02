@@ -13,9 +13,24 @@ go build -o crew.exe ./cmd/crew
 .\crew.exe doctor               # backends, versions, auth readiness, git, execution environment
 .\crew.exe run --task "Add JSON output to the status command"
 .\crew.exe run --issue 142      # reads the issue with gh
+.\crew.exe                      # home screen for the repository you are in
 ```
 
 `crew run` creates a durable run, starts a detached runner and attaches the TUI. Press `q` to detach; `crew attach <run>` reconnects and replays missed events.
+
+### The home screen
+
+Run `crew` with no arguments inside a repository (`go install ./cmd/crew` puts it on your PATH). It shows the team file it will use and every run for that repository. Type what the team should do and press **Ctrl+S** to start a run, or press **Tab** to pick an existing run and **Enter** to open it. From a run, `q` brings you back to the home screen and Ctrl+C leaves crew. With no `team.yaml` yet, the home screen offers the presets and writes one at the repository root.
+
+### Referencing files with `@path`
+
+Write `@path` anywhere in a run description, a new task (`n`) or a message (`m`) to attach a file, for example `Build the importer described in @docs/spec.md`. Type `@` to get a file picker: it lists the files git does not ignore, Markdown first. Tab or Enter inserts the selected file. Use quotes for paths with spaces (`@"docs/my spec.md"`). The same syntax works on the command line: `crew run "Implement @docs/spec.md"`, `crew task <run> …` and `crew message <run> <agent> …`.
+
+crew stores a snapshot of each referenced file with the run. Agents can read it even when the file is uncommitted or outside the repository. Every agent sees the full text on its first turn for a task, then a one-line entry, and the `read_document` tool reads any attached document again. A file attached to a message reaches its recipient in full on their next turn. Limits: text files only, 512 KB each, 2 MB per request. An `@word` that names no file (such as `@developer`) is left as text, but a missing path such as `@docs/x.md` is an error, so typos are caught before anything starts.
+
+### Questions and reviews: report deliverables
+
+Not every task needs code changes. For a request like "How could this website be improved?", the planner plans a report. The developer delivers it with `submit_report` instead of `submit_for_review`. The report is recorded on an empty commit, so it is reviewed like a candidate: reviewers check its claims against the code, and checks are not required to approve it. The report appears in the task's conversation. `crew status <run>` lists the approved report file, and `crew run --headless` prints it at the end. A run whose only result is a report completes without trying to publish.
 
 ## The TUI
 
@@ -48,6 +63,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 
 | Command | Purpose |
 | --- | --- |
+| `crew` | Home screen for the repository you are in: start runs (with `@path` files), open runs |
 | `crew init [--preset …]` | Write a team file |
 | `crew doctor [--team f] [--online] [--json]` | Check backends, versions, auth readiness (never prints credentials), git, container runtime, policy |
 | `crew run --task … \| --issue N [--headless] [--detach] [--json] [--set k=v]` | Create a durable run, then attach, detach, or run headless |
@@ -118,7 +134,7 @@ Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and p
 
 `effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
 
-Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow`.
+Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report`.
 
 ## Antigravity CLI (`agy`)
 

@@ -20,6 +20,7 @@ import (
 
 	"crew/internal/config"
 	"crew/internal/coord"
+	"crew/internal/docref"
 	"crew/internal/mcpbridge"
 	"crew/internal/model"
 	"crew/internal/redact"
@@ -38,12 +39,17 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		printHelp()
-		return exitUsage
+		if !isTTY() || !(isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())) {
+			printHelp()
+			return exitUsage
+		}
+		args = []string{"home"}
 	}
 	cmd, rest := args[0], args[1:]
 	var err error
 	switch cmd {
+	case "home":
+		err = cmdHome()
 	case "init":
 		err = cmdInit(rest)
 	case "doctor":
@@ -118,6 +124,8 @@ func printHelp() {
 	fmt.Print(`crew — run a team of AI agents on software engineering tasks
 
 Usage:
+  crew                                            home screen for the repository in this directory:
+                                                  start a run, attach files with @path, open runs
   crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json]
   crew run --task "description" | --issue N  [--team team.yaml] [--repo DIR] [--base REF]
@@ -143,6 +151,9 @@ Other:
   crew schema                                     team configuration JSON Schema
   crew demo [--headless]                          sample repo with scripted agents
   crew version
+
+@path in a task, message or run description attaches that file (a spec, notes) for
+every agent to read; quote paths with spaces: @"docs/my spec.md".
 
 Exit codes: 0 completed, 1 failed, 2 usage/config error, 3 human input required,
             4 cancelled, 5 blocked by limits or blocked tasks.
@@ -292,17 +303,20 @@ func cmdRun(args []string) error {
 	}
 	ctx := context.Background()
 	goal, issueRef := *task, ""
+	var docs []docref.Doc
 	if *issue != "" {
 		goal, issueRef, err = fetchIssue(*repo, *issue)
 		if err != nil {
 			return err
 		}
+	} else if docs, err = resolveDocs(goal, *repo); err != nil {
+		return usageErr("%v", err)
 	}
 	st, err := openStore()
 	if err != nil {
 		return err
 	}
-	created, err := runner.CreateRun(ctx, st, home(), runner.CreateOptions{Repo: *repo, Goal: goal, IssueRef: issueRef, BaseRef: *base, Team: t})
+	created, err := runner.CreateRun(ctx, st, home(), runner.CreateOptions{Repo: *repo, Goal: goal, IssueRef: issueRef, BaseRef: *base, Team: t, Documents: docs})
 	st.Close()
 	if err != nil {
 		return err
@@ -310,6 +324,9 @@ func cmdRun(args []string) error {
 	runID := created.Run.ID
 	if !*asJSON {
 		eprintf("run %s created on branch %s (base %s)\n", runID, created.Run.Branch, created.Run.BaseCommit[:10])
+		for _, d := range docs {
+			eprintf("attached %s (%s)\n", d.Name, docref.Size(len(d.Content)))
+		}
 		for _, w := range created.Warnings {
 			eprintf("warning: %s\n", w)
 		}
@@ -332,6 +349,23 @@ func cmdRun(args []string) error {
 		return err
 	}
 	return attach(runID)
+}
+
+// resolveDocs reads the files referenced with @path in text. Relative paths
+// resolve against the current directory; names are relative to the
+// repository that contains dir.
+func resolveDocs(text, dir string) ([]docref.Doc, error) {
+	cwd, _ := os.Getwd()
+	return docref.Resolve(text, cwd, gitRoot(dir))
+}
+
+// gitRoot returns the top level of the repository containing dir, or "".
+func gitRoot(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return ""
+	}
+	return filepath.Clean(filepath.FromSlash(strings.TrimSpace(string(out))))
 }
 
 func fetchIssue(repo, num string) (string, string, error) {
@@ -404,6 +438,13 @@ func headlessRun(runID string, asJSON bool) error {
 		return err
 	}
 	run, _ := r.St.GetRun(runID)
+	if !asJSON && run.Status == model.RunCompleted {
+		for _, a := range approvedReports(r.St, runID) {
+			if b, err := os.ReadFile(a.Path); err == nil {
+				fmt.Printf("\n%s\n", sanitize.Terminal(strings.TrimSpace(string(b))))
+			}
+		}
+	}
 	return finalStatus(run, idleReason, interrupted, asJSON)
 }
 
@@ -541,7 +582,133 @@ func attach(runID string) error {
 		return err
 	}
 	defer st.Close()
-	return tui.Run(tui.Options{Home: home(), RunID: runID, Store: st})
+	err = tui.Run(tui.Options{Home: home(), RunID: runID, Store: st})
+	if errors.Is(err, tui.ErrInterrupted) {
+		return nil
+	}
+	return err
+}
+
+// ---- home ---------------------------------------------------------------
+
+var presetInfo = []tui.Preset{
+	{Name: "claude", Description: "Claude Code in every role (add more reviewers for a panel)"},
+	{Name: "mixed", Description: "Claude plans, Codex develops, Gemini CLI reviews"},
+	{Name: "antigravity", Description: "Google Antigravity CLI (agy) in every role"},
+	{Name: "grok-ollama", Description: "Grok plans through xAI; local Ollama models develop and review"},
+	{Name: "local", Description: "Ollama only: nothing leaves this machine"},
+	{Name: "mock", Description: "scripted agents: try the workflow with no credentials"},
+}
+
+// cmdHome is what a bare `crew` runs in a terminal: a home screen for the
+// repository in the current directory. Starting or opening a run attaches to
+// it; q there comes back here.
+func cmdHome() error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	root := gitRoot(dir)
+	if root == "" {
+		return usageErr("%s is not inside a git repository. Run crew in a repository (git init creates one), or see crew help", dir)
+	}
+	branch := ""
+	if out, err := exec.Command("git", "-C", root, "branch", "--show-current").Output(); err == nil {
+		branch = strings.TrimSpace(string(out))
+	}
+	st, err := openStore()
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	teamFile := func() string {
+		for _, d := range []string{dir, root} {
+			for _, f := range []string{"team.yaml", "team.yml", filepath.Join(".crew", "team.yaml")} {
+				p := filepath.Join(d, f)
+				if _, err := os.Stat(p); err == nil {
+					return p
+				}
+			}
+		}
+		return ""
+	}
+	teamInfo := func() tui.TeamInfo {
+		f := teamFile()
+		if f == "" {
+			return tui.TeamInfo{Missing: true, Problem: "no team.yaml in this repository yet"}
+		}
+		name, _ := filepath.Rel(root, f)
+		info := tui.TeamInfo{File: filepath.ToSlash(name)}
+		t, err := loadTeam(f, nil)
+		if err != nil {
+			info.Problem = fmt.Sprintf("%s: %s (fix it, then press ctrl+r)", info.File, strings.ReplaceAll(err.Error(), "\n", " "))
+			return info
+		}
+		var parts []string
+		for _, n := range t.AgentOrder {
+			a := t.Agents[n]
+			s := n + " " + a.Backend
+			if a.Model != "" {
+				s += "/" + a.Model
+			}
+			parts = append(parts, s)
+		}
+		info.Summary = strings.Join(parts, " · ")
+		return info
+	}
+	opts := tui.HomeOptions{
+		Dir: dir, RepoRoot: root, Branch: branch, Store: st, Team: teamInfo, Presets: presetInfo,
+		InitTeam: func(preset string) (string, error) {
+			body, ok := presets[preset]
+			if !ok {
+				return "", fmt.Errorf("unknown preset %q", preset)
+			}
+			p := filepath.Join(root, "team.yaml")
+			if _, err := os.Stat(p); err == nil {
+				return "", fmt.Errorf("%s already exists", p)
+			}
+			if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+				return "", err
+			}
+			return "team.yaml", nil
+		},
+		Start: func(goal string, docs []docref.Doc) (string, error) {
+			t, err := loadTeam(teamFile(), nil)
+			if err != nil {
+				return "", err
+			}
+			created, err := runner.CreateRun(context.Background(), st, home(), runner.CreateOptions{Repo: root, Goal: goal, Team: t, Documents: docs})
+			if err != nil {
+				return "", err
+			}
+			if err := runner.Spawn(home(), created.Run.ID); err != nil {
+				return "", err
+			}
+			return created.Run.ID, nil
+		},
+	}
+	for {
+		res, err := tui.Home(opts)
+		if err != nil || res.RunID == "" {
+			return err
+		}
+		run, err := st.GetRun(res.RunID)
+		if err != nil {
+			return err
+		}
+		if !run.Status.Terminal() {
+			if err := runner.EnsureRunner(home(), run); err != nil {
+				return err
+			}
+		}
+		err = tui.Run(tui.Options{Home: home(), RunID: run.ID, Store: st, Back: true})
+		if errors.Is(err, tui.ErrInterrupted) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // ---- status / logs ------------------------------------------------------
@@ -622,9 +789,30 @@ func printRunDetail(st *store.Store, s *runner.Status) {
 	for _, t := range s.Tasks {
 		fmt.Printf("  #%-3d %-10s %-18s %-12s %s\n", t.Seq, t.Kind, t.State.Label(), nameOf(agents, t.OwnerAgentID), sanitize.OneLine(t.Title+" "+t.StateReason, 70))
 	}
+	for _, a := range approvedReports(st, r.ID) {
+		fmt.Printf("\nreport   %s (%d bytes, approved)\n", a.Path, a.Size)
+	}
 	if s.Questions+s.Approvals > 0 {
 		fmt.Printf("\n%d question(s) and %d approval(s) need you: crew inbox %s\n", s.Questions, s.Approvals, r.ID)
 	}
+}
+
+// approvedReports returns the reports accepted by review, in task order.
+func approvedReports(st *store.Store, runID string) []*model.Artifact {
+	tasks, _ := st.ListTasks(runID)
+	arts, _ := st.ListArtifacts(runID)
+	var out []*model.Artifact
+	for _, t := range tasks {
+		if t.Kind != model.KindImplement || t.ReviewedCommit == "" {
+			continue
+		}
+		for _, a := range arts {
+			if a.Kind == "report" && a.Revision == t.ReviewedCommit {
+				out = append(out, a)
+			}
+		}
+	}
+	return out
 }
 
 func nameOf(agents []*model.Agent, id string) string {
@@ -941,10 +1129,14 @@ func cmdMessage(args []string) error {
 	}
 	text := strings.Join(pos[2:], " ")
 	key := "cli-msg-" + fmt.Sprint(time.Now().UnixNano())
+	docs, err := runDocs(pos[0], text)
+	if err != nil {
+		return err
+	}
 	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("message", map[string]any{"to": pos[1], "task_id": *taskRef, "text": text, "key": key}, nil)
+		return call("message", map[string]any{"to": pos[1], "task_id": *taskRef, "text": text, "key": key, "documents": docs}, nil)
 	}, func(c *coord.Coordinator) error {
-		_, err := c.HumanMessage(pos[1], *taskRef, text, key)
+		_, err := c.HumanMessage(pos[1], *taskRef, text, key, docs...)
 		return err
 	})
 	if err == nil {
@@ -963,16 +1155,38 @@ func cmdTask(args []string) error {
 		return usageErr("usage: crew task <run-id> <description>")
 	}
 	desc := strings.Join(pos[1:], " ")
+	docs, err := runDocs(pos[0], desc)
+	if err != nil {
+		return err
+	}
 	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("create_task", map[string]any{"text": desc}, nil)
+		return call("create_task", map[string]any{"text": desc, "documents": docs}, nil)
 	}, func(c *coord.Coordinator) error {
-		_, err := c.CreateTask(desc, model.HumanName)
+		_, err := c.CreateTask(desc, model.HumanName, docs...)
 		return err
 	})
 	if err == nil {
 		eprintf("task created\n")
 	}
 	return err
+}
+
+// runDocs resolves @path references for a message or task in a run.
+func runDocs(ref, text string) ([]docref.Doc, error) {
+	st, err := openStore()
+	if err != nil {
+		return nil, err
+	}
+	run, err := findRun(st, ref)
+	st.Close()
+	if err != nil {
+		return nil, err
+	}
+	docs, err := resolveDocs(text, run.RepoPath)
+	if err != nil {
+		return nil, usageErr("%v", err)
+	}
+	return docs, nil
 }
 
 func cmdTaskOp(cmd string, args []string) error {

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
+	"crew/internal/docref"
 	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/store"
@@ -328,7 +330,7 @@ func (c *Coordinator) SubmitForReview(ctx context.Context, caller Caller, summar
 	if errors.Is(err, workspace.ErrNoChanges) {
 		head, _ := c.WS.Head(ctx)
 		if head == c.Base || head == task.CandidateCommit {
-			return tools.Errorf("there are no changes since the last candidate; make the changes first")
+			return tools.Errorf("there are no changes since the last candidate; make the changes first. If the approved plan needs no repository changes (an answer, analysis or advice), deliver it with submit_report instead")
 		}
 		commit = head
 	} else if err != nil {
@@ -380,6 +382,121 @@ func (c *Coordinator) SubmitForReview(ctx context.Context, caller Caller, summar
 		commit[:10], task.Revision+1, strings.Join(who, ", "))
 }
 
+// SubmitReport delivers a written report as the candidate when the approved
+// plan needs no repository changes. The report is bound to an empty commit so
+// reviews, approvals and the run history stay tied to an exact revision, and
+// it is reviewed like any other candidate.
+func (c *Coordinator) SubmitReport(ctx context.Context, caller Caller, summary, report string) tools.Result {
+	task, err := c.St.GetTask(caller.TaskID)
+	if err != nil || task.Kind != model.KindImplement {
+		return tools.Errorf("submit_report is only valid during an implementation task turn")
+	}
+	if task.OwnerAgentID != caller.Agent.ID {
+		return tools.Errorf("you do not own task #%d", task.Seq)
+	}
+	if task.State != model.TaskRunning {
+		return tools.Errorf("task #%d is %s; it can only be submitted while you are working on it", task.Seq, task.State)
+	}
+	if !caller.Writable {
+		return tools.Errorf("this turn has no write access to the run workspace")
+	}
+	if strings.TrimSpace(report) == "" {
+		return tools.Errorf("the report is empty; pass the complete report in Markdown")
+	}
+	if dirty, st := c.WS.Dirty(ctx); dirty {
+		return tools.Errorf("the workspace has uncommitted changes:\n%s\nA report must leave the repository unchanged: revert these changes, or submit them with submit_for_review", limit(st, 2000))
+	}
+	head, err := c.WS.Head(ctx)
+	if err != nil {
+		return tools.Errorf("cannot read the workspace revision: %v", err)
+	}
+	if diff, _ := c.WS.Diff(ctx, c.Base, head); strings.TrimSpace(diff) != "" {
+		return tools.Errorf("the branch already changes files since the base commit; submit those changes with submit_for_review and put the analysis in its summary")
+	}
+	msg := fmt.Sprintf("crew: report for %s (revision %d)\n\n%s\n\nRun: %s\nTask: #%d", strings.TrimPrefix(task.Title, "Implement: "), task.Revision+1, summary, c.RunID, task.Seq)
+	commit, err := c.WS.CommitEmpty(ctx, c.Red.String(msg), caller.Agent.Name)
+	if err != nil {
+		return tools.Errorf("could not record the report revision: %v", err)
+	}
+	var reviewTasks []*model.Task
+	err = c.Update(func(t *Txn) error {
+		task, err := t.GetTask(task.ID)
+		if err != nil {
+			return err
+		}
+		if task.State != model.TaskRunning || task.OwnerAgentID != caller.Agent.ID {
+			return fmt.Errorf("task #%d changed state while recording the report (%s)", task.Seq, task.State)
+		}
+		task.CandidateCommit = commit
+		task.ReviewedCommit = ""
+		task.Revision++
+		task.IdleTurns = 0
+		art, err := t.SaveArtifact(task.ID, "report", commit, []byte(report))
+		if err != nil {
+			return err
+		}
+		if err := t.Transition(task, model.TaskReadyForReview, fmt.Sprintf("report (revision %d)", task.Revision), caller.Agent.Name); err != nil {
+			return err
+		}
+		t.Emit(model.EvReport, task.ID, caller.Agent.ID, caller.Agent.Name, fmt.Sprintf("report submitted as revision %d (%s): %s", task.Revision, humanBytes(len(report)), firstLine(summary, 120)),
+			map[string]any{"commit": commit, "revision": task.Revision, "artifact": art.ID, "summary": c.Red.String(summary), "text": c.Red.String(report)})
+		if aps, err := t.ListApprovals(c.RunID, true); err == nil {
+			for _, a := range aps {
+				if a.Kind == model.ApprovePublish && a.Revision != commit {
+					_ = t.Tx.DecideApproval(a.ID, model.ApprovalExpired, "coordinator", "superseded by "+commit[:10], "")
+				}
+			}
+		}
+		reviewTasks, err = t.createReviewTasks(task, summary, art.ID)
+		return err
+	})
+	if err != nil {
+		return tools.Errorf("%v", err)
+	}
+	var who []string
+	for _, rt := range reviewTasks {
+		who = append(who, fmt.Sprintf("#%d %s", rt.Seq, c.AgentName(rt.OwnerAgentID)))
+	}
+	return tools.OK("Report recorded as revision %d. Review requested from %s. Your turn is done: end it now. You will be resumed if changes are requested.",
+		task.Revision+1, strings.Join(who, ", "))
+}
+
+// artifactLister is satisfied by the store and by transactions.
+type artifactLister interface {
+	ListArtifacts(runID string) ([]*model.Artifact, error)
+}
+
+// reportFor returns the report bound to a candidate revision, or nil when the
+// candidate is a code change.
+func (c *Coordinator) reportFor(q artifactLister, rev string) *model.Artifact {
+	if rev == "" {
+		return nil
+	}
+	arts, _ := q.ListArtifacts(c.RunID)
+	for i := len(arts) - 1; i >= 0; i-- {
+		if arts[i].Kind == "report" && arts[i].Revision == rev {
+			return arts[i]
+		}
+	}
+	return nil
+}
+
+// readReport returns a report's text, truncated to n bytes.
+func readReport(a *model.Artifact, n int) string {
+	b, err := os.ReadFile(a.Path)
+	if err != nil {
+		return "(the report could not be read: " + err.Error() + ")"
+	}
+	return limit(string(b), n)
+}
+
+func humanBytes(n int) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	return fmt.Sprintf("%.1f KB", float64(n)/1024)
+}
+
 // createReviewTasks creates one review task per reviewer agent, all bound to
 // the same candidate commit. With several reviewers (often the same provider
 // on different models) they form a review panel decided by
@@ -420,6 +537,9 @@ func (t *Txn) createReviewTasks(impl *model.Task, summary, patchArtifact string)
 		}
 		t.Emit(model.EvTaskCreated, rt.ID, rev.ID, "coordinator", fmt.Sprintf("#%d review of %s created for %s", seq, impl.CandidateCommit[:10], rev.Name), rt)
 		body := fmt.Sprintf("Review requested for task #%d, revision %d, commit %s.\n\n%s", impl.Seq, impl.Revision, impl.CandidateCommit, summary)
+		if t.c.reportFor(t, impl.CandidateCommit) != nil {
+			body = fmt.Sprintf("Review requested for the report on task #%d, revision %d. The report is in your task brief; it changes no files.\n\n%s", impl.Seq, impl.Revision, summary)
+		}
 		if panel {
 			body += fmt.Sprintf("\n\nYou are one of %d reviewers on a panel (quorum: %s). Review independently; the panel decides once every reviewer has submitted.", len(names), t.c.Cfg.Workflow.ReviewQuorum)
 		}
@@ -528,7 +648,8 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 	// candidate invalidates the review.
 	head, _ := c.WS.Head(ctx)
 	dirty, _ := c.WS.Dirty(ctx)
-	if verdict == "approve" {
+	// A report changes no files, so there is nothing for checks to verify.
+	if verdict == "approve" && c.reportFor(&c.St.Q, rev) == nil {
 		if g := c.CheckGate(&c.St.Q, rev); !g.OK {
 			return tools.Errorf("cannot approve revision %s yet:\n- %s", short(rev), strings.Join(g.Problems, "\n- "))
 		}
@@ -726,6 +847,9 @@ func (t *Txn) afterTaskTerminal() error {
 		return t.finishRun(model.RunFailed, "no implementation task completed")
 	}
 	if t.c.Cfg.Workflow.DraftPullRequest && run.PRURL == "" {
+		if diff, err := t.c.WS.Diff(context.Background(), t.c.Base, final.ReviewedCommit); err == nil && strings.TrimSpace(diff) == "" {
+			return t.finishRun(model.RunCompleted, "completed; the result is a report, so there is nothing to publish")
+		}
 		if t.c.Cfg.DataPolicy == "local_only" {
 			return t.finishRun(model.RunCompleted, "completed; publication is disabled by data policy local_only")
 		}
@@ -764,7 +888,7 @@ func (t *Txn) finishRun(st model.RunStatus, reason string) error {
 // ---- run control --------------------------------------------------------
 
 // CreateTask adds a human-requested task, which starts with planning.
-func (c *Coordinator) CreateTask(description, actor string) (*model.Task, error) {
+func (c *Coordinator) CreateTask(description, actor string, docs ...docref.Doc) (*model.Task, error) {
 	var out *model.Task
 	err := c.Update(func(t *Txn) error {
 		run, err := t.GetRun(c.RunID)
@@ -775,7 +899,11 @@ func (c *Coordinator) CreateTask(description, actor string) (*model.Task, error)
 			return fmt.Errorf("run is %s", run.Status)
 		}
 		task, err := t.createPlanTask(description, actor)
+		if err != nil {
+			return err
+		}
 		out = task
+		_, err = t.AttachDocuments(task.ID, docs, actor)
 		return err
 	})
 	return out, err
@@ -964,7 +1092,12 @@ func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) 
 }
 
 // HumanMessage sends a message from the operator to an agent.
-func (c *Coordinator) HumanMessage(to, taskRef, text, key string) (*model.Message, error) {
+func (c *Coordinator) HumanMessage(to, taskRef, text, key string, docs ...docref.Doc) (*model.Message, error) {
+	m, err := c.humanMessage(to, taskRef, text, key, docs)
+	return m, err
+}
+
+func (c *Coordinator) humanMessage(to, taskRef, text, key string, docs []docref.Doc) (*model.Message, error) {
 	if taskRef == "" {
 		// Default to the recipient's current or most recent task.
 		if a, err := c.Agent(to); err == nil {
@@ -984,5 +1117,45 @@ func (c *Coordinator) HumanMessage(to, taskRef, text, key string) (*model.Messag
 			}
 		}
 	}
-	return c.SendMessage(model.HumanName, to, taskRef, "", text, key)
+	if len(docs) == 0 {
+		return c.SendMessage(model.HumanName, to, taskRef, "", text, key)
+	}
+	// Documents travel with the message: they are attached to its task and
+	// listed on the message, so the recipient sees them in full next turn.
+	var out *model.Message
+	err := c.Update(func(t *Txn) error {
+		if strings.TrimSpace(text) == "" {
+			return errors.New("message text is empty")
+		}
+		if err := t.validateRecipient(to, model.HumanName); err != nil {
+			return err
+		}
+		if prev, err := t.MessageByKey(c.RunID, model.HumanName, key); err == nil {
+			out = prev
+			return nil
+		}
+		taskID := ""
+		if taskRef != "" {
+			task, err := c.resolveTask(&t.Q, taskRef, "")
+			if err != nil {
+				return err
+			}
+			taskID = task.ID
+		}
+		arts, err := t.AttachDocuments(taskID, docs, model.HumanName)
+		if err != nil {
+			return err
+		}
+		var ids, names []string
+		for _, a := range arts {
+			ids = append(ids, a.ID)
+			names = append(names, a.Name)
+		}
+		body := text + "\n\n[attached: " + strings.Join(names, ", ") + "]"
+		m, _, err := t.postMessage(&model.Message{TaskID: taskID, Sender: model.HumanName, Recipient: to, Type: model.MsgMessage,
+			Body: body, Artifacts: ids, IdempotencyKey: key})
+		out = m
+		return err
+	})
+	return out, err
 }

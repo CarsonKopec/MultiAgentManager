@@ -140,6 +140,13 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 				break
 			}
 		}
+		if script == "report" {
+			report := fmt.Sprintf("# Findings\n\nGoal: %s\n\n1. The repository has a README.\n2. Nothing needs to change.\n", goal)
+			if _, ok := t.call("submit_report", map[string]any{"summary": "Answered the question; no files change.", "report": report}); ok {
+				t.say("Submitted the report for review.")
+			}
+			break
+		}
 		rev := 0
 		if r := reRevision.FindStringSubmatch(req.Prompt); r != nil {
 			fmt.Sscanf(r[1], "%d", &rev)
@@ -155,7 +162,11 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 			t.say("Submitted revision %d for review.", rev+1)
 		}
 	case "reviewer":
-		t.call("run_check", map[string]any{"command": "git show --stat --oneline HEAD"})
+		// A report changes no files, so the reviewer reads it instead of
+		// running checks.
+		if !strings.Contains(req.Prompt, "### Report (revision") {
+			t.call("run_check", map[string]any{"command": "git show --stat --oneline HEAD"})
+		}
 		verdict := "approve"
 		var findings []map[string]any
 		if script == "changes-once" && !strings.Contains(req.Prompt, "changes_requested on") {

@@ -153,7 +153,7 @@ execution:
   mode: local
 `,
 	"mock": `# Deterministic scripted agents: exercise the whole workflow without
-# credentials. Scripts: default, ask-human, changes-once, fail-auth, slow.
+# credentials. Scripts: default, ask-human, changes-once, fail-auth, slow, report.
 schema_version: 1
 
 agents:

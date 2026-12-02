@@ -89,7 +89,7 @@
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow"] }
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report"] }
       }
     }
   }

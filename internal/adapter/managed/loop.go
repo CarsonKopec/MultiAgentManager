@@ -354,7 +354,7 @@ func effectPresent(ctx context.Context, workdir string, tc *model.ToolCall) (boo
 			return true, "patch already applied"
 		}
 		return false, "patch not applied"
-	case "read_file", "list_files", "search_files", "git_status", "git_diff", "get_task", "get_inbox":
+	case "read_file", "list_files", "search_files", "git_status", "git_diff", "get_task", "get_inbox", "read_document":
 		return false, "read-only call; safe to repeat"
 	}
 	return false, "the coordinator recorded no result"

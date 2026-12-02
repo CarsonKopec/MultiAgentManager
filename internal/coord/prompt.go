@@ -24,7 +24,7 @@ Team: %s. The human operator is reachable as "human".
 
 How the crew works:
 - A coordinator assigns you turns. Each turn prompt states its purpose. Do that work, then end your turn with a short plain-text summary.
-- Communicate only through the crew tools: send_message, ask, reply, handoff, get_inbox, get_task, report_blocked.
+- Communicate only through the crew tools: send_message, ask, reply, handoff, get_inbox, get_task, report_blocked. Read documents the human attached (specs and notes referenced with @path) with read_document.
 - If you need an answer to continue, call ask(to, question), then END YOUR TURN. Do not wait or poll; you will be resumed when the reply arrives.
 - Answer questions addressed to you with reply(question_id, text).
 - If you cannot proceed (missing capability, dependency or decision), call report_blocked(reason).
@@ -42,6 +42,7 @@ Your job as planner:
 - Inspect the request and the repository (read-only). Understand the existing code before proposing changes.
 - If a requirement is ambiguous in a way that materially changes the plan, ask the human.
 - Write a concrete plan: approach, files to change, risks, and how to verify. Write testable acceptance criteria.
+- If the request asks for information, analysis, a review or advice rather than repository changes, plan a report: state in the plan that the deliverable is a written report and no files change, and write acceptance criteria for the report's content.
 - Call submit_plan(summary, plan, acceptance_criteria) exactly once, then end your turn.
 - Later you may receive questions from teammates; answer them with reply.
 `)
@@ -59,6 +60,7 @@ Your job as developer:
 		}
 		b.WriteString(`- Run the relevant checks with run_check before submitting.
 - When done, call submit_for_review(summary) and end your turn. The summary must say how each criterion is satisfied.
+- If the approved plan needs no repository changes (an answer, analysis, review or advice), do not edit files: call submit_report(summary, report) with the complete Markdown report and end your turn.
 - When changes are requested, address every finding, then call submit_for_review again.
 - Ask the planner about plan intent, or the human about product decisions, rather than guessing.
 `)
@@ -69,6 +71,7 @@ Your job as reviewer:
 - The patch is in your turn prompt; read surrounding code to judge correctness.
 - Run checks with run_check (tests, build, lint). They execute against the exact candidate revision in disposable storage and are recorded.
 - Call submit_review(verdict, summary, findings). Approve only if every criterion is met and at least one check passed on this revision. Otherwise request changes with specific, actionable findings (file, line, what to fix).
+- When the candidate is a report instead of a patch, verify its claims against the repository and judge it against the request and the acceptance criteria. Checks are not required to approve a report.
 `)
 	}
 	if ac := c.AgentCfg(a.Name); ac != nil && strings.TrimSpace(ac.Instructions) != "" {
@@ -92,6 +95,7 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 	if run != nil {
 		fmt.Fprintf(&b, "\n## Goal\n%s\n", run.Goal)
 	}
+	b.WriteString(c.documentsSection(ts))
 	if ts.Task != nil {
 		b.WriteString("\n")
 		b.WriteString(c.TaskBrief(ctx, ts.Task, Caller{Agent: ts.Agent, Workdir: workdir, Writable: writable}))
@@ -153,8 +157,11 @@ func (c *Coordinator) instruction(ts *TurnStart) string {
 		if strings.Contains(t.StateReason, "interrupted") {
 			return "Your previous turn was interrupted. Inspect the workspace state above before making further edits, then continue implementing and call submit_for_review(summary).\n"
 		}
-		return "Implement the approved plan. Run checks with run_check. When every acceptance criterion is met, call submit_for_review(summary) and end your turn.\n"
+		return "Implement the approved plan. Run checks with run_check. When every acceptance criterion is met, call submit_for_review(summary) and end your turn. If the plan needs no repository changes, deliver the report with submit_report(summary, report) instead.\n"
 	case model.KindReview:
+		if c.reportFor(&c.St.Q, t.CandidateCommit) != nil {
+			return fmt.Sprintf("Review the report (revision %d) shown above against the request and the acceptance criteria. Verify its claims by reading the repository, then call submit_review(verdict, summary, findings) and end your turn.\n", t.Revision)
+		}
 		return fmt.Sprintf("Review candidate %s. Run at least one relevant check with run_check, then call submit_review(verdict, summary, findings) and end your turn.\n", t.CandidateCommit)
 	}
 	return "Complete the task, report results with send_message to the human, and end your turn.\n"
@@ -195,7 +202,13 @@ func (c *Coordinator) TaskBrief(ctx context.Context, t *model.Task, caller Calle
 	if t.Kind == model.KindReview {
 		implID = t.ParentID
 	}
-	if t.CandidateCommit != "" {
+	report := c.reportFor(&c.St.Q, t.CandidateCommit)
+	if report != nil {
+		fmt.Fprintf(&b, "\n### Candidate\nreport · revision %d · %s (recorded as empty commit %s; no files change)\n", t.Revision, humanBytes(int(report.Size)), short(t.CandidateCommit))
+		if t.Kind == model.KindReview {
+			fmt.Fprintf(&b, "\n### Report (revision %d)\n%s\n", t.Revision, c.Red.String(readReport(report, 60000)))
+		}
+	} else if t.CandidateCommit != "" {
 		fmt.Fprintf(&b, "\n### Candidate\ncommit %s · revision %d · branch %s\n", t.CandidateCommit, t.Revision, c.Branch)
 	}
 	reviews, _ := c.St.ListReviews(c.RunID)
@@ -241,7 +254,7 @@ func (c *Coordinator) TaskBrief(ctx context.Context, t *model.Task, caller Calle
 		if len(lines) > 0 {
 			fmt.Fprintf(&b, "\n### Checks on %s\n%s\n", short(rev), strings.Join(lines, "\n"))
 		}
-		if t.Kind == model.KindReview {
+		if t.Kind == model.KindReview && report == nil {
 			if diff, err := c.WS.Diff(ctx, c.Base, rev); err == nil {
 				fmt.Fprintf(&b, "\n### Patch (%s..%s)\n```diff\n%s\n```\n", short(c.Base), short(rev), limit(c.Red.String(diff), 60000))
 			}

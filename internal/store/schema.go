@@ -297,4 +297,8 @@ CREATE TABLE events (
 CREATE INDEX events_run ON events(run_id, seq);
 CREATE INDEX events_task ON events(run_id, task_id, seq);
 `,
+	// 2: named artifacts (documents the operator references with @path)
+	`
+ALTER TABLE artifacts ADD COLUMN name TEXT NOT NULL DEFAULT '';
+`,
 }

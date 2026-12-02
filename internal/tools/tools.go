@@ -83,6 +83,8 @@ var Catalog = []Def{
 		Schema: s(`{"type":"object","properties":{"cursor":{"type":"integer","minimum":0}},"additionalProperties":false}`)},
 	{Name: "get_task", Cap: CapMessage, Description: "Return the current task, approved plan, acceptance criteria, review findings, and workspace revision.",
 		Schema: s(`{"type":"object","properties":{"task_id":{"type":"string"}},"additionalProperties":false}`)},
+	{Name: "read_document", Cap: CapMessage, Description: "Read a document the human operator attached to the run, a task or a message (a spec or note referenced with @path). Without a name, lists the attached documents.",
+		Schema: s(`{"type":"object","properties":{"name":{"type":"string","description":"Document name as listed, e.g. docs/spec.md"},"offset":{"type":"integer","minimum":1,"description":"1-based first line"},"limit":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false}`)},
 	{Name: "report_blocked", Cap: CapMessage, Description: "Declare that your task cannot proceed (missing capability, dependency, or decision). The human is notified.",
 		Schema: s(`{"type":"object","properties":{"task_id":{"type":"string"},"reason":{"type":"string","maxLength":8192}},"required":["reason"],"additionalProperties":false}`)},
 
@@ -91,6 +93,8 @@ var Catalog = []Def{
 		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":2000},"plan":{"type":"string","description":"Markdown plan: approach, files to change, risks","maxLength":65536},"acceptance_criteria":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["summary","plan","acceptance_criteria"],"additionalProperties":false}`)},
 	{Name: "submit_for_review", Cap: CapSubmit, Mutating: true, Description: "Record the current workspace changes as a candidate commit and request review. Call when the implementation meets the acceptance criteria and your checks pass.",
 		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":8192,"description":"What changed and how it satisfies each criterion"}},"required":["summary"],"additionalProperties":false}`)},
+	{Name: "submit_report", Cap: CapSubmit, Mutating: true, Description: "Deliver a written report (an answer, analysis, review or advice) as the result of the task when the approved plan needs no repository changes. The workspace must have no changes. The report is reviewed like a candidate revision.",
+		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":2000,"description":"One-paragraph summary of the report"},"report":{"type":"string","maxLength":131072,"description":"The complete report in Markdown"}},"required":["summary","report"],"additionalProperties":false}`)},
 	{Name: "run_check", Cap: CapCheck, Mutating: true, Description: "Run a check command (tests, build, lint) against the current candidate revision in disposable execution storage. The result is recorded and bound to that exact revision.",
 		Schema: s(`{"type":"object","properties":{"command":{"type":"string","maxLength":4096},"timeout_seconds":{"type":"integer","minimum":1,"maximum":3600}},"required":["command"],"additionalProperties":false}`)},
 	{Name: "submit_review", Cap: CapReview, Mutating: true, Description: "Record your review verdict for the candidate revision. 'approve' requires at least one passing check recorded on that revision.",

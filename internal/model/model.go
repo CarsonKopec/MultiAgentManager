@@ -396,6 +396,7 @@ type Artifact struct {
 	RunID     string    `json:"run_id"`
 	TaskID    string    `json:"task_id,omitempty"`
 	Kind      string    `json:"kind"`
+	Name      string    `json:"name,omitempty"`
 	Path      string    `json:"path"`
 	SHA256    string    `json:"sha256"`
 	Size      int64     `json:"size"`
@@ -484,6 +485,8 @@ const (
 	EvTurnEnded        = "turn.ended"
 	EvUsage            = "usage.updated"
 	EvCommit           = "commit.created"
+	EvReport           = "report.submitted"
+	EvDocument         = "document.attached"
 	EvCheckStarted     = "check.started"
 	EvCheckDone        = "check.completed"
 	EvReview           = "review.recorded"

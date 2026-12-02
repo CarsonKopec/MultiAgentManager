@@ -4,6 +4,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"crew/internal/coord"
+	"crew/internal/docref"
 	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/rpc"
@@ -30,7 +32,13 @@ type Options struct {
 	Home  string
 	RunID string
 	Store *store.Store
+	// Back is set when the TUI was opened from the home screen: q returns
+	// there instead of exiting.
+	Back bool
 }
+
+// ErrInterrupted is returned when the operator leaves with Ctrl+C.
+var ErrInterrupted = errors.New("interrupted")
 
 type viewKind int
 
@@ -106,6 +114,10 @@ type Model struct {
 	flashBad bool
 	flashAt  time.Time
 	quitting bool
+	// interrupted is set by Ctrl+C, which leaves crew entirely.
+	interrupted bool
+
+	ac *atComplete // @file completion in the task and message boxes
 }
 
 type paletteItem struct {
@@ -120,6 +132,9 @@ func Run(opts Options) error {
 	_, err := p.Run()
 	if m.client != nil {
 		m.client.Close()
+	}
+	if err == nil && m.interrupted {
+		return ErrInterrupted
 	}
 	return err
 }
@@ -411,6 +426,7 @@ func (m *Model) onKey(k tea.KeyMsg) tea.Cmd {
 	switch k.String() {
 	case "ctrl+c", "q":
 		m.quitting = true
+		m.interrupted = k.String() == "ctrl+c"
 		return nil
 	case "?":
 		m.modal = modalHelp
@@ -430,7 +446,7 @@ func (m *Model) onKey(k tea.KeyMsg) tea.Cmd {
 		m.expand = !m.expand
 		m.refreshViewport()
 	case "n":
-		m.openCompose(modalNewTask, "Describe the task, or enter an issue number like #142. Ctrl+S to create.")
+		m.openCompose(modalNewTask, "Describe the task (reference files with @path), or enter an issue number like #142. Ctrl+S to create.")
 	case "m":
 		if m.snap != nil && len(m.snap.Agents) > 0 {
 			m.recipient = 0
@@ -441,7 +457,7 @@ func (m *Model) onKey(k tea.KeyMsg) tea.Cmd {
 					}
 				}
 			}
-			m.openCompose(modalMessage, "Message (Tab changes recipient, Ctrl+S sends)")
+			m.openCompose(modalMessage, "Message (Tab changes recipient, @path attaches a file, Ctrl+S sends)")
 		}
 	case "i":
 		m.modal, m.inputSel = modalInput, 0
@@ -531,6 +547,8 @@ func (m *Model) onKey(k tea.KeyMsg) tea.Cmd {
 
 func (m *Model) openCompose(kind modalKind, placeholder string) {
 	m.modal = kind
+	m.ensureComplete()
+	m.ac.reset()
 	m.ta.Reset()
 	m.ta.Placeholder = placeholder
 	m.ta.SetWidth(max(20, min(100, m.width-10)))
@@ -540,8 +558,34 @@ func (m *Model) openCompose(kind modalKind, placeholder string) {
 
 var issueRef = regexp.MustCompile(`^#?\d+$`)
 
+// ensureComplete prepares @file completion. Paths resolve against the
+// current directory when it is inside the run's repository, otherwise
+// against the repository root.
+func (m *Model) ensureComplete() {
+	if m.ac != nil {
+		return
+	}
+	if m.snap == nil {
+		m.ac = newAtComplete(".", "")
+		return
+	}
+	root := m.snap.Run.RepoPath
+	base := root
+	if cwd, err := os.Getwd(); err == nil {
+		if rel, err := filepath.Rel(root, cwd); err == nil && !strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel) {
+			base = cwd
+		}
+	}
+	m.ac = newAtComplete(base, root)
+}
+
+func (m *Model) composesDocs() bool { return m.modal == modalNewTask || m.modal == modalMessage }
+
 func (m *Model) onModalKey(k tea.KeyMsg) tea.Cmd {
 	key := k.String()
+	if m.composesDocs() && m.ac.handleKey(k, &m.ta) {
+		return nil
+	}
 	if key == "esc" {
 		if m.modal == modalNote || m.modal == modalEditPlan {
 			m.modal = modalApproval
@@ -583,6 +627,9 @@ func (m *Model) onModalKey(k tea.KeyMsg) tea.Cmd {
 		}
 		var c tea.Cmd
 		m.ta, c = m.ta.Update(k)
+		if m.composesDocs() {
+			m.ac.refresh(&m.ta)
+		}
 		return c
 	case modalInput:
 		qs, aps := m.pendingInput()
@@ -703,16 +750,28 @@ func (m *Model) submitCompose() tea.Cmd {
 		m.setFlash("nothing to send", true)
 		return nil
 	}
+	var docs []docref.Doc
+	if m.composesDocs() && !(kind == modalNewTask && issueRef.MatchString(text)) {
+		var err error
+		if docs, err = docref.Resolve(text, m.ac.baseDir, m.ac.repoRoot); err != nil {
+			m.setFlash(err.Error(), true)
+			return nil // keep the box open so the reference can be fixed
+		}
+	}
 	m.ta.Blur()
 	m.modal = modalNone
 	key := ids.New("tui")
+	attached := ""
+	if len(docs) > 0 {
+		attached = fmt.Sprintf(" with %d document(s)", len(docs))
+	}
 	switch kind {
 	case modalNewTask:
 		if issueRef.MatchString(text) && m.snap != nil {
 			m.openCompose(modalNewTask, "")
 			return fetchIssue(m.snap.Run.RepoPath, text)
 		}
-		return m.call("create_task", map[string]any{"text": text}, "task created; the planner will pick it up")
+		return m.call("create_task", map[string]any{"text": text, "documents": docs}, "task created"+attached+"; the planner will pick it up")
 	case modalMessage:
 		if m.snap == nil {
 			return nil
@@ -722,7 +781,7 @@ func (m *Model) submitCompose() tea.Cmd {
 		if t := m.selectedTask(); t != nil {
 			taskID = t.ID
 		}
-		return m.call("message", map[string]any{"to": to, "task_id": taskID, "text": text, "key": key}, "message queued for "+to)
+		return m.call("message", map[string]any{"to": to, "task_id": taskID, "text": text, "key": key, "documents": docs}, "message queued for "+to+attached)
 	case modalReply:
 		return m.call("reply", map[string]any{"question_id": m.questionID, "text": text, "key": key}, "reply sent")
 	case modalNote:

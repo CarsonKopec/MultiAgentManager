@@ -2,13 +2,17 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"crew/internal/config"
+	"crew/internal/coord"
+	"crew/internal/docref"
 	"crew/internal/ids"
 	"crew/internal/model"
+	"crew/internal/redact"
 	"crew/internal/store"
 	"crew/internal/workspace"
 )
@@ -20,6 +24,9 @@ type CreateOptions struct {
 	IssueRef string
 	BaseRef  string
 	Team     *config.Team
+	// Documents are files referenced in the goal with @path; every agent
+	// sees them as part of the request.
+	Documents []docref.Doc
 }
 
 // Created is the result of CreateRun.
@@ -85,6 +92,21 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		}
 		for _, w := range prep.Warnings {
 			if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvWorkspace, Actor: "coordinator", Summary: w, CreatedAt: now}); err != nil {
+				return err
+			}
+		}
+		red := redact.New()
+		for _, d := range opt.Documents {
+			a, err := coord.WriteArtifact(dir, runID, "", coord.DocumentKind, d.Name, "", red.Bytes([]byte(d.Content)))
+			if err != nil {
+				return err
+			}
+			if err := tx.InsertArtifact(a); err != nil {
+				return err
+			}
+			payload, _ := json.Marshal(map[string]any{"artifact": a.ID, "name": d.Name, "size": a.Size})
+			if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvDocument, TaskID: task.ID, Actor: "human",
+				Summary: fmt.Sprintf("document %s attached to the run (%s)", d.Name, docref.Size(int(a.Size))), Payload: payload, CreatedAt: now}); err != nil {
 				return err
 			}
 		}

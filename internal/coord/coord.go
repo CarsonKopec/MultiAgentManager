@@ -217,9 +217,22 @@ func (t *Txn) SaveArtifact(taskID, kind, revision string, content []byte) (*mode
 }
 
 func (c *Coordinator) saveArtifact(q interface{ InsertArtifact(*model.Artifact) error }, taskID, kind, revision string, content []byte) (*model.Artifact, error) {
-	content = c.Red.Bytes(content)
+	return c.saveNamedArtifact(q, taskID, kind, "", revision, content)
+}
+
+func (c *Coordinator) saveNamedArtifact(q interface{ InsertArtifact(*model.Artifact) error }, taskID, kind, name, revision string, content []byte) (*model.Artifact, error) {
+	a, err := WriteArtifact(c.RunDir, c.RunID, taskID, kind, name, revision, c.Red.Bytes(content))
+	if err != nil {
+		return nil, err
+	}
+	return a, q.InsertArtifact(a)
+}
+
+// WriteArtifact stores content under the run's artifact directory and returns
+// the record to insert. Callers redact the content first.
+func WriteArtifact(runDir, runID, taskID, kind, name, revision string, content []byte) (*model.Artifact, error) {
 	id := ids.New("art")
-	dir := c.ArtifactsDir()
+	dir := filepath.Join(runDir, "artifacts")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -227,9 +240,8 @@ func (c *Coordinator) saveArtifact(q interface{ InsertArtifact(*model.Artifact) 
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		return nil, err
 	}
-	a := &model.Artifact{ID: id, RunID: c.RunID, TaskID: taskID, Kind: kind, Path: path, SHA256: sha(content),
-		Size: int64(len(content)), Revision: revision, CreatedAt: time.Now().UTC()}
-	return a, q.InsertArtifact(a)
+	return &model.Artifact{ID: id, RunID: runID, TaskID: taskID, Kind: kind, Name: name, Path: path, SHA256: sha(content),
+		Size: int64(len(content)), Revision: revision, CreatedAt: time.Now().UTC()}, nil
 }
 
 // ReadArtifact returns a page of an artifact's content.

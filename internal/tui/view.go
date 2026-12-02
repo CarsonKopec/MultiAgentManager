@@ -154,6 +154,9 @@ func (m *Model) renderFooter() string {
 		return st.Render(sanitize.OneLine(m.flash, m.width))
 	}
 	hints := "n task · m message · c conv · P plan · d diff · t checks · i input · p pause · x details · tab focus · : palette · ? help · q detach"
+	if m.opts.Back {
+		hints = strings.TrimSuffix(hints, "q detach") + "q home (the run keeps going)"
+	}
 	return sDim.Render(sanitize.OneLine(hints, m.width))
 }
 
@@ -295,6 +298,14 @@ func (m *Model) renderConversation(w int) string {
 					b.WriteString(sDim.Render(wrap(indentBlock(clipLines(sanitize.Terminal(p.Output), 40)), w)) + "\n")
 				}
 			}
+		case model.EvReport:
+			var p struct {
+				Text     string `json:"text"`
+				Revision int    `json:"revision"`
+			}
+			_ = json.Unmarshal(e.Payload, &p)
+			hdr := fmt.Sprintf("%s %s %s", ts, sBold.Render(sanitize.OneLine(e.Actor, 20)), sGood.Render(fmt.Sprintf("REPORT revision %d", p.Revision)))
+			b.WriteString(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(p.Text)), w) + "\n\n")
 		case model.EvTurnStarted, model.EvTurnEnded:
 			b.WriteString(fmt.Sprintf("%s %s\n", ts, sDim.Render("— "+sanitize.OneLine(e.Summary, w-12)+" —")))
 		case model.EvUsage, model.EvAgentState:
@@ -358,7 +369,7 @@ func eventBadge(t string) string {
 		model.EvApprovalRequest: "APPROVAL", model.EvApprovalDecided: "DECISION", model.EvPlanProposed: "PLAN    ",
 		model.EvPlanApproved: "PLAN OK ", model.EvCommit: "COMMIT  ", model.EvCheckStarted: "CHECK   ", model.EvCheckDone: "CHECK   ",
 		model.EvReview: "REVIEW  ", model.EvPolicyDenied: "DENIED  ", model.EvLimit: "LIMIT   ", model.EvWorkspace: "WORKSPACE",
-		model.EvExternal: "EXTERNAL", model.EvLog: "INFO    ", model.EvRunStatus: "RUN     ",
+		model.EvExternal: "EXTERNAL", model.EvLog: "INFO    ", model.EvRunStatus: "RUN     ", model.EvDocument: "DOCUMENT",
 	}[t]
 	if label == "" {
 		label = strings.ToUpper(t)
@@ -368,7 +379,7 @@ func eventBadge(t string) string {
 		return sBad.Render(label)
 	case model.EvQuestion, model.EvApprovalRequest:
 		return sWarn.Render(label)
-	case model.EvCommit, model.EvReview, model.EvCheckDone, model.EvPlanApproved:
+	case model.EvCommit, model.EvReview, model.EvCheckDone, model.EvPlanApproved, model.EvDocument:
 		return sGood.Render(label)
 	}
 	return sDim.Render(label)
@@ -524,7 +535,7 @@ func (m *Model) renderModal() string {
 		}
 		b.WriteString("\n" + sDim.Render("Bindings apply outside text entry. Esc closes dialogs."))
 	case modalNewTask:
-		b.WriteString(sTitle.Render("New task") + "\n\n" + m.ta.View() + "\n\n" + sDim.Render("Ctrl+S create · Esc cancel · #123 loads a GitHub issue"))
+		b.WriteString(sTitle.Render("New task") + "\n\n" + m.ta.View() + "\n" + m.composeExtras(w) + "\n" + sDim.Render("Ctrl+S create · Esc cancel · @path attaches a file · #123 loads a GitHub issue"))
 	case modalMessage:
 		var rs []string
 		for i, a := range m.snap.Agents {
@@ -539,7 +550,7 @@ func (m *Model) renderModal() string {
 		if t := m.selectedTask(); t != nil {
 			task = fmt.Sprintf(" about task #%d", t.Seq)
 		}
-		b.WriteString(sTitle.Render("Message"+task) + "\n\nTo: " + strings.Join(rs, "  ") + "\n\n" + m.ta.View() + "\n\n" + sDim.Render("Tab recipient · Ctrl+S send · Esc cancel"))
+		b.WriteString(sTitle.Render("Message"+task) + "\n\nTo: " + strings.Join(rs, "  ") + "\n\n" + m.ta.View() + "\n" + m.composeExtras(w) + "\n" + sDim.Render("Tab recipient · Ctrl+S send · Esc cancel · @path attaches a file"))
 	case modalInput:
 		qs, aps := m.pendingInput()
 		b.WriteString(sTitle.Render("Waiting for you") + "\n\n")
@@ -619,6 +630,17 @@ func (m *Model) renderModal() string {
 		b.WriteString(sTitle.Render(m.textTitle) + "\n\n" + clip(sanitize.Terminal(m.textBody), m.height-8) + "\n" + sDim.Render("any key closes"))
 	}
 	return modal.Width(w).Render(b.String())
+}
+
+// composeExtras renders the @file popup and the attachment preview under a
+// text box.
+func (m *Model) composeExtras(w int) string {
+	var b strings.Builder
+	if pop := m.ac.view(w - 4); pop != "" {
+		b.WriteString(pop + "\n")
+	}
+	b.WriteString(m.ac.previewLine(m.ta.Value(), w-4) + "\n")
+	return b.String()
 }
 
 func selLine(s string, sel bool) string {

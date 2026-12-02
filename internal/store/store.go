@@ -869,16 +869,16 @@ func (q *Q) ListReviews(runID string) ([]*model.Review, error) {
 // ---- artifacts ----------------------------------------------------------
 
 func (q *Q) InsertArtifact(a *model.Artifact) error {
-	_, err := q.exec(`INSERT INTO artifacts(id,run_id,task_id,kind,path,sha256,size,revision,created_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-		a.ID, a.RunID, a.TaskID, a.Kind, a.Path, a.SHA256, a.Size, a.Revision, ts(a.CreatedAt))
+	_, err := q.exec(`INSERT INTO artifacts(id,run_id,task_id,kind,name,path,sha256,size,revision,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		a.ID, a.RunID, a.TaskID, a.Kind, a.Name, a.Path, a.SHA256, a.Size, a.Revision, ts(a.CreatedAt))
 	return err
 }
 
 func (q *Q) GetArtifact(id string) (*model.Artifact, error) {
 	var a model.Artifact
 	var created string
-	err := q.ex.QueryRowContext(q.ctx, `SELECT id,run_id,task_id,kind,path,sha256,size,revision,created_at FROM artifacts WHERE id=?`, id).
-		Scan(&a.ID, &a.RunID, &a.TaskID, &a.Kind, &a.Path, &a.SHA256, &a.Size, &a.Revision, &created)
+	err := q.ex.QueryRowContext(q.ctx, `SELECT id,run_id,task_id,kind,name,path,sha256,size,revision,created_at FROM artifacts WHERE id=?`, id).
+		Scan(&a.ID, &a.RunID, &a.TaskID, &a.Kind, &a.Name, &a.Path, &a.SHA256, &a.Size, &a.Revision, &created)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -887,7 +887,7 @@ func (q *Q) GetArtifact(id string) (*model.Artifact, error) {
 }
 
 func (q *Q) ListArtifacts(runID string) ([]*model.Artifact, error) {
-	rows, err := q.ex.QueryContext(q.ctx, `SELECT id,run_id,task_id,kind,path,sha256,size,revision,created_at FROM artifacts WHERE run_id=? ORDER BY created_at`, runID)
+	rows, err := q.ex.QueryContext(q.ctx, `SELECT id,run_id,task_id,kind,name,path,sha256,size,revision,created_at FROM artifacts WHERE run_id=? ORDER BY created_at, id`, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -896,7 +896,7 @@ func (q *Q) ListArtifacts(runID string) ([]*model.Artifact, error) {
 	for rows.Next() {
 		var a model.Artifact
 		var created string
-		if err := rows.Scan(&a.ID, &a.RunID, &a.TaskID, &a.Kind, &a.Path, &a.SHA256, &a.Size, &a.Revision, &created); err != nil {
+		if err := rows.Scan(&a.ID, &a.RunID, &a.TaskID, &a.Kind, &a.Name, &a.Path, &a.SHA256, &a.Size, &a.Revision, &created); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = parseT(created)
@@ -986,6 +986,24 @@ func (q *Q) InsertTurn(t *model.Turn, instance string) error {
 
 func (q *Q) SetTurnPID(id string, pid int) error {
 	return q.execOne(`UPDATE turns SET pid=? WHERE id=?`, pid, id)
+}
+
+// LastCompletedTurnStart returns when the agent's most recent completed turn
+// began, on one task (or on any task when taskID is empty), ignoring the turn
+// exclude. It is zero when there is none.
+func (q *Q) LastCompletedTurnStart(runID, agentID, taskID, exclude string) time.Time {
+	query := `SELECT started_at FROM turns WHERE run_id=? AND agent_id=? AND id<>? AND status='completed'`
+	args := []any{runID, agentID, exclude}
+	if taskID != "" {
+		query += ` AND task_id=?`
+		args = append(args, taskID)
+	}
+	query += ` ORDER BY started_at DESC LIMIT 1`
+	var s string
+	if err := q.ex.QueryRowContext(q.ctx, query, args...).Scan(&s); err != nil {
+		return time.Time{}
+	}
+	return parseT(s)
 }
 
 func (q *Q) FinishTurn(t *model.Turn) error {

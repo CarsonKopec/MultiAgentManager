@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"crew/internal/coord"
+	"crew/internal/docref"
 	"crew/internal/model"
 	"crew/internal/rpc"
 	"crew/internal/tools"
@@ -77,6 +78,8 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 		Turns      int    `json:"turns"`
 		Minutes    int    `json:"minutes"`
 		Revisions  int    `json:"revisions"`
+		// Documents are files the operator referenced with @path.
+		Documents []docref.Doc `json:"documents"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -108,9 +111,9 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 		}
 		return map[string]any{"text": r.Red.String(text), "size": size, "offset": p.Offset}, nil
 	case "create_task":
-		return r.C.CreateTask(p.Text, actor)
+		return r.C.CreateTask(p.Text, actor, p.Documents...)
 	case "message":
-		return r.C.HumanMessage(p.To, p.TaskID, p.Text, p.Key)
+		return r.C.HumanMessage(p.To, p.TaskID, p.Text, p.Key, p.Documents...)
 	case "reply":
 		return r.C.Reply(actor, p.QuestionID, p.Text, p.Key)
 	case "decide":

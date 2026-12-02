@@ -100,13 +100,25 @@ If you cannot continue without the answer, end your turn now; you will be resume
 		if err != nil {
 			return tools.Errorf("%v", err)
 		}
-		return tools.OK("%s", c.TaskBrief(ctx, task, caller))
+		brief := c.TaskBrief(ctx, task, caller)
+		if docs := c.documentsFor(task.ID); len(docs) > 0 {
+			var names []string
+			for _, d := range docs {
+				names = append(names, d.Name)
+			}
+			brief += "\nDocuments from the human (read with read_document): " + strings.Join(names, ", ") + "\n"
+		}
+		return tools.OK("%s", brief)
+	case "read_document":
+		return c.readDocument(caller, args)
 	case "report_blocked":
 		return c.reportBlocked(caller, tools.Str(args, "task_id"), tools.Str(args, "reason"))
 	case "submit_plan":
 		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"))
 	case "submit_for_review":
 		return c.SubmitForReview(ctx, caller, tools.Str(args, "summary"))
+	case "submit_report":
+		return c.SubmitReport(ctx, caller, tools.Str(args, "summary"), tools.Str(args, "report"))
 	case "submit_review":
 		var findings []model.Finding
 		if arr, ok := args["findings"].([]any); ok {

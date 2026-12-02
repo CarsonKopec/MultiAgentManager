@@ -323,3 +323,52 @@ func TestCancelStopsRunningCommand(t *testing.T) {
 		}
 	}
 }
+
+// A task whose answer is a report finishes without code changes: the
+// developer submits the report, the reviewer approves it without checks, and
+// publication is skipped because no files changed.
+func TestReportDeliverable(t *testing.T) {
+	team := mockTeam(t, "workflow:\n  draft_pull_request: true\n", map[string]string{"developer": "report"})
+	h := start(t, team, "How could this repository be improved?")
+	h.waitFor("plan approval", 30*time.Second, func() bool { return h.pendingApproval(model.ApprovePlan) != nil })
+	if err := h.r.C.DecideApproval(h.pendingApproval(model.ApprovePlan).ID, true, "", "", "human"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
+	run, _ := h.st.GetRun(h.run.ID)
+	if !strings.Contains(run.StatusReason, "report") {
+		t.Fatalf("status reason %q", run.StatusReason)
+	}
+	if aps, _ := h.st.ListApprovals(h.run.ID, false); len(aps) > 0 {
+		for _, a := range aps {
+			if a.Kind == model.ApprovePublish {
+				t.Fatal("a report must not ask to publish")
+			}
+		}
+	}
+	tasks, _ := h.st.ListTasks(h.run.ID)
+	var impl *model.Task
+	for _, task := range tasks {
+		if task.Kind == model.KindImplement {
+			impl = task
+		}
+	}
+	if impl == nil || impl.State != model.TaskCompleted || impl.ReviewedCommit == "" {
+		t.Fatalf("implementation task: %+v", impl)
+	}
+	arts, _ := h.st.ListArtifacts(h.run.ID)
+	found := false
+	for _, a := range arts {
+		if a.Kind == "report" && a.Revision == impl.ReviewedCommit {
+			b, _ := os.ReadFile(a.Path)
+			found = strings.Contains(string(b), "Nothing needs to change")
+		}
+	}
+	if !found {
+		t.Fatal("the approved report was not stored")
+	}
+	diff, _ := exec.Command("git", "-C", run.WorktreePath, "diff", "--stat", run.BaseCommit, "HEAD").Output()
+	if strings.TrimSpace(string(diff)) != "" {
+		t.Fatalf("a report must not change files: %s", diff)
+	}
+}

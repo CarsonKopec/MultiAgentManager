@@ -204,6 +204,11 @@ func (c *Coordinator) TaskBrief(ctx context.Context, t *model.Task, caller Calle
 		if r.TaskID != implID {
 			continue
 		}
+		// Panel reviewers judge the current candidate independently: they see
+		// earlier revisions' reviews but not each other's current verdicts.
+		if t.Kind == model.KindReview && r.Revision == t.CandidateCommit {
+			continue
+		}
 		s := fmt.Sprintf("- %s on %s by %s: %s", r.Verdict, short(r.Revision), r.Reviewer, firstLine(r.Summary, 300))
 		for _, f := range r.Findings {
 			loc := f.File

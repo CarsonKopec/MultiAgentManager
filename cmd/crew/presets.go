@@ -14,9 +14,15 @@ agents:
   reviewer:
     backend: claude-code
     permissions: review
+  # Add more reviewers (any backend or model) to form a review panel:
+  # reviewer-2:
+  #   role: reviewer
+  #   backend: claude-code
+  #   model: opus
 
 workflow:
   approve_plan: true          # the human approves (and may edit) the plan
+  # review_quorum: all        # panel decision: all, majority or any must approve
   draft_pull_request: false   # set true to push the branch and open a draft PR
   approve_publication: true
   # checks: ["go test ./..."] # run by the coordinator on every candidate

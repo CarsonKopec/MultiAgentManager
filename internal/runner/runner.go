@@ -380,7 +380,7 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 		case model.KindImplement:
 			return r.C.WS.Worktree, true, nil
 		case model.KindReview:
-			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12], task.CandidateCommit)
+			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12]+"-"+a.Name, task.CandidateCommit)
 			return p, false, err
 		}
 	}
@@ -389,7 +389,7 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 		return r.C.WS.Worktree, false, nil
 	case config.RoleReviewer:
 		if task != nil && task.CandidateCommit != "" {
-			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12], task.CandidateCommit)
+			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12]+"-"+a.Name, task.CandidateCommit)
 			return p, false, err
 		}
 	}

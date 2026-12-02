@@ -93,7 +93,10 @@ type Workflow struct {
 	DraftPullRequest   bool     `yaml:"draft_pull_request,omitempty" json:"draft_pull_request"`
 	ApprovePublication *bool    `yaml:"approve_publication,omitempty" json:"approve_publication"`
 	Checks             []string `yaml:"checks,omitempty" json:"checks,omitempty"`
-	RequireChecks      *bool    `yaml:"require_checks,omitempty" json:"require_checks"`
+	// ReviewQuorum decides a review panel (several reviewer agents):
+	// all (default), majority, or any of the submitted verdicts must approve.
+	ReviewQuorum  string `yaml:"review_quorum,omitempty" json:"review_quorum"`
+	RequireChecks *bool  `yaml:"require_checks,omitempty" json:"require_checks"`
 }
 
 type Execution struct {
@@ -235,6 +238,10 @@ func (t *Team) ApplyDefaults() {
 	if t.Workflow.ApprovePublication == nil {
 		t.Workflow.ApprovePublication = boolp(true)
 		t.setDefault("workflow.approve_publication")
+	}
+	if t.Workflow.ReviewQuorum == "" {
+		t.Workflow.ReviewQuorum = "all"
+		t.setDefault("workflow.review_quorum")
 	}
 	if t.Workflow.RequireChecks == nil {
 		t.Workflow.RequireChecks = boolp(true)
@@ -490,6 +497,11 @@ func (t *Team) Validate() error {
 	if roles[RoleDeveloper] > 1 {
 		add("agents: the pilot supports one developer agent per run (found %d)", roles[RoleDeveloper])
 	}
+	switch t.Workflow.ReviewQuorum {
+	case "all", "majority", "any":
+	default:
+		add("workflow.review_quorum must be all, majority or any (got %q)", t.Workflow.ReviewQuorum)
+	}
 	e := t.Execution
 	if e.Mode != "container" && e.Mode != "local" {
 		add("execution.mode must be container or local (got %q)", e.Mode)
@@ -686,6 +698,9 @@ func (t *Team) Effective() string {
 	line("workflow.draft_pull_request", t.Workflow.DraftPullRequest)
 	line("workflow.approve_publication", *t.Workflow.ApprovePublication)
 	line("workflow.require_checks", *t.Workflow.RequireChecks)
+	if n := len(t.AgentsByRole(RoleReviewer)); n > 1 {
+		line("workflow.review_quorum", fmt.Sprintf("%s (panel of %d reviewers)", t.Workflow.ReviewQuorum, n))
+	}
 	if len(t.Workflow.Checks) > 0 {
 		line("workflow.checks", strings.Join(t.Workflow.Checks, " ; "))
 	}

@@ -98,6 +98,22 @@ limits:
   question_timeout_minutes: 30
 ```
 
+### Several models from one provider
+
+Every agent picks its own `model`, so one provider can fill each role with a different model. Several agents can share a role: with more than one reviewer, crew forms a **review panel**. Every reviewer reviews each candidate commit in parallel, in its own checkout, without seeing the others' verdicts on that revision. Once all have submitted, `workflow.review_quorum` decides: `all` (default), `majority` or `any` must approve. If the panel requests changes, the developer gets one message with every reviewer's findings.
+
+```yaml
+agents:
+  planner:    { backend: claude-code, model: opus }
+  developer:  { backend: claude-code, model: sonnet }
+  reviewer:   { backend: claude-code, model: haiku }
+  reviewer-2: { role: reviewer, backend: claude-code, model: opus }
+workflow:
+  review_quorum: all
+```
+
+Agents beyond the first planner can answer questions and receive handoffs; the pilot keeps exactly one developer (one writer per run).
+
 Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend` changes it deliberately and records the change.
 
 Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow`.

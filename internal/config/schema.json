@@ -22,7 +22,8 @@
         "draft_pull_request": { "type": "boolean", "default": false },
         "approve_publication": { "type": "boolean", "default": true },
         "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
-        "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." }
+        "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." },
+        "review_quorum": { "enum": ["all", "majority", "any"], "default": "all", "description": "With several reviewer agents, how many submitted verdicts must approve." }
       }
     },
     "execution": {

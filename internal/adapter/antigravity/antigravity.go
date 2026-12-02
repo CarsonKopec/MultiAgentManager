@@ -291,6 +291,9 @@ func (a *Antigravity) RunTurn(ctx context.Context, req adapter.TurnRequest) (ada
 	if req.Agent.Model != "" {
 		args = append(args, "--model", req.Agent.Model)
 	}
+	if req.Agent.Effort != "" {
+		args = append(args, "--effort", req.Agent.Effort)
+	}
 	if s := req.NativeSession; s != "" && !strings.HasPrefix(s, "managed:") {
 		args = append(args, "--conversation", s)
 	}

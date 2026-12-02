@@ -76,9 +76,12 @@ type Team struct {
 }
 
 type Agent struct {
-	Role         string         `yaml:"role,omitempty" json:"role"`
-	Backend      string         `yaml:"backend" json:"backend"`
-	Model        string         `yaml:"model,omitempty" json:"model,omitempty"`
+	Role    string `yaml:"role,omitempty" json:"role"`
+	Backend string `yaml:"backend" json:"backend"`
+	Model   string `yaml:"model,omitempty" json:"model,omitempty"`
+	// Effort is the reasoning effort for backends that support it
+	// (claude-code, codex, antigravity).
+	Effort       string         `yaml:"effort,omitempty" json:"effort,omitempty"`
 	Endpoint     string         `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
 	APIKeyEnv    string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
 	Permissions  string         `yaml:"permissions,omitempty" json:"permissions"`
@@ -460,6 +463,11 @@ func (t *Team) Validate() error {
 				add("%s.model: %s", where, msg)
 			}
 		}
+		if a.Effort != "" {
+			if msg := validateEffort(a.Backend, a.Effort); msg != "" {
+				add("%s.effort: %s", where, msg)
+			}
+		}
 		switch a.Backend {
 		case BackendGrok:
 			if a.Model == "" {
@@ -563,6 +571,24 @@ var (
 	geminiModel = regexp.MustCompile(`^(gemini-[a-z0-9.\-]+|auto|pro|flash|flash-lite)$`)
 	grokModel   = regexp.MustCompile(`^grok-[a-z0-9.\-]+$`)
 )
+
+// effortLevels lists the reasoning effort values each backend accepts.
+var effortLevels = map[string][]string{
+	BackendClaude:      {"low", "medium", "high", "xhigh", "max"},
+	BackendAntigravity: {"low", "medium", "high", "xhigh", "max"},
+	BackendCodex:       {"low", "medium", "high", "xhigh", "max", "ultra"},
+}
+
+func validateEffort(backend, effort string) string {
+	levels, ok := effortLevels[backend]
+	if !ok {
+		return fmt.Sprintf("the %s backend does not take a reasoning effort", backend)
+	}
+	if !contains(levels, effort) {
+		return fmt.Sprintf("%q is not a %s effort (%s)", effort, backend, strings.Join(levels, ", "))
+	}
+	return ""
+}
 
 // validateModel checks that a model identifier is plausible for a backend.
 func validateModel(backend, model string) string {
@@ -684,6 +710,9 @@ func (t *Team) Effective() string {
 		line(p+".backend", a.Backend)
 		if a.Model != "" {
 			line(p+".model", a.Model)
+		}
+		if a.Effort != "" {
+			line(p+".effort", a.Effort)
 		}
 		if a.Endpoint != "" {
 			line(p+".endpoint", a.Endpoint)

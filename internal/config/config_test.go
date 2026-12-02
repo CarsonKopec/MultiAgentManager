@@ -135,3 +135,18 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatal("pinned configuration must round-trip exactly")
 	}
 }
+
+func TestEffortValidation(t *testing.T) {
+	ok := strings.Replace(base, "backend: codex", "backend: codex\n    model: gpt-6.2-sol\n    effort: ultra", 1)
+	if _, err := Parse([]byte(ok), "x"); err != nil {
+		t.Fatalf("codex accepts ultra: %v", err)
+	}
+	bad := strings.Replace(base, "backend: claude-code", "backend: claude-code\n    effort: ultra", 1)
+	if _, err := Parse([]byte(bad), "x"); err == nil || !strings.Contains(err.Error(), "not a claude-code effort") {
+		t.Fatalf("claude-code has no ultra effort: %v", err)
+	}
+	bad = strings.Replace(base, "backend: gemini-cli", "backend: gemini-cli\n    effort: high", 1)
+	if _, err := Parse([]byte(bad), "x"); err == nil || !strings.Contains(err.Error(), "does not take a reasoning effort") {
+		t.Fatalf("gemini-cli takes no effort: %v", err)
+	}
+}

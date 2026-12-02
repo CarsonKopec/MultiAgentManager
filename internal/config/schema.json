@@ -82,6 +82,7 @@
         "role": { "enum": ["planner", "developer", "reviewer"] },
         "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "mock"] },
         "model": { "type": "string" },
+        "effort": { "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort (claude-code, codex, antigravity; ultra is codex only)." },
         "endpoint": { "type": "string", "format": "uri" },
         "api_key_env": { "type": "string", "description": "Secret reference. Never a key value." },
         "permissions": { "enum": ["plan", "develop", "review"] },

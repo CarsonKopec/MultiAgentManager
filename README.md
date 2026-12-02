@@ -116,6 +116,8 @@ Agents beyond the first planner can answer questions and receive handoffs; the p
 
 Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend` changes it deliberately and records the change.
 
+`effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
+
 Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow`.
 
 ## Antigravity CLI (`agy`)
@@ -164,8 +166,9 @@ Package map: `cmd/crew` (CLI), `internal/coord` (coordinator), `internal/runner`
 
 | Spec acceptance scenario | Status |
 | --- | --- |
+| Codex adapter | Verified live with Codex CLI 0.172.0 in all three roles; app-server protocol checked against `codex app-server generate-json-schema`; crew runs the native `codex.exe` behind the npm shim and pre-approves only its own MCP tools |
 | Antigravity (`agy`) adapter | Verified live with `agy` 1.5.20 in all three roles (plan, implement with `go test` required, review: completed in 1m40s); the PreToolUse hook enforces crew policy in headless mode; also contract-tested against a fake `agy` |
-| 1. Claude plans, Codex develops, Gemini reviews | Codex and Gemini adapters contract-tested against fake CLIs; Claude Code verified live (all three roles) — the mixed live run needs Codex and Gemini installed |
+| 1. Claude plans, Codex develops, Gemini reviews | Claude Code verified live in all three roles; Codex (CLI 0.172.0, `gpt-6.2-sol`) verified live in all three roles, completing in 2m23s; Gemini adapter contract-tested against a fake CLI, so the exact mixed lineup has not run live |
 | 2. Detach and reattach during execution | Verified: runner continues without the TUI; reattach replays missed events by cursor |
 | 3. Runner killed mid-delivery / edit / publication | Restart test keeps a waiting question; deliveries re-queued; workspace state reported; push/PR reconciled before retry (publication not exercised against a live remote) |
 | 4. Duplicate delivery → single transition; correlated replies | Tested (idempotent reply; replies bound to question ids) |
@@ -181,4 +184,4 @@ Package map: `cmd/crew` (CLI), `internal/coord` (coordinator), `internal/runner`
 | 14. Restart between tool execution and result | Tested: effect detected, mutation not repeated |
 | 15. Two agents share an Ollama endpoint | Tested: concurrency limit holds, queued request cancellable |
 
-Not yet done (and honest about it): live qualification of Codex, Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.
+Not yet done (and honest about it): live qualification of Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.

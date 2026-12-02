@@ -100,21 +100,66 @@ func fakeCodex() {
 		case "thread/start":
 			send(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": "th-1"}}})
 		case "turn/start":
+			logFake("turn/start", m["params"])
 			send(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "inProgress"}}})
+			if os.Getenv("CREW_FAKE_MODE") == "mcpfail" {
+				send(map[string]any{"method": "mcpServer/startupStatus/updated", "params": map[string]any{"name": "crew", "status": "failed", "error": "spawn failed"}})
+				continue
+			}
 			send(map[string]any{"method": "item/started", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "i1", "command": "ls"}}})
 			// Escalation request: the client must answer before the turn ends.
 			send(map[string]any{"id": 900, "method": "item/commandExecution/requestApproval", "params": map[string]any{"threadId": "th-1", "turnId": "tn-1", "itemId": "i1", "command": "curl example.com", "reason": "needs network"}})
 		case nil:
-			if id != nil && fmt.Sprint(id) == "900" {
-				res, _ := m["result"].(map[string]any)
+			rid := fmt.Sprint(id)
+			res, _ := m["result"].(map[string]any)
+			logFake("response-"+rid, res)
+			switch rid {
+			case "900":
 				decision := fmt.Sprint(res["decision"])
 				send(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "i1", "status": "completed", "aggregatedOutput": "decision=" + decision}}})
+				// v2 file-change, permission and elicitation requests.
+				send(map[string]any{"id": 901, "method": "item/fileChange/requestApproval", "params": map[string]any{"threadId": "th-1", "turnId": "tn-1", "itemId": "i3", "grantRoot": `C:\outside`, "reason": "write outside", "startedAtMs": 1}})
+				send(map[string]any{"id": 902, "method": "item/permissions/requestApproval", "params": map[string]any{"threadId": "th-1", "turnId": "tn-1", "itemId": "i4", "cwd": ".", "permissions": map[string]any{"network": map[string]any{"enabled": true}}, "startedAtMs": 1}})
+				send(map[string]any{"id": 903, "method": "mcpServer/elicitation/request", "params": map[string]any{"serverName": "other"}})
+			case "903":
 				send(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]any{"type": "agentMessage", "id": "i2", "text": "Implemented the change."}}})
 				send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 30, "outputTokens": 9}, "last": map[string]any{"inputTokens": 30, "outputTokens": 9}}}})
 				send(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "completed"}}})
 			}
 		}
 	}
+}
+
+// logFake appends what a fake backend received to $CREW_FAKE_LOG so tests can
+// inspect it.
+func logFake(kind string, v any) {
+	p := os.Getenv("CREW_FAKE_LOG")
+	if p == "" {
+		return
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(map[string]any{"kind": kind, "data": v})
+	f.Write(append(b, '\n'))
+}
+
+func readFakeLog(t *testing.T, path string) map[string]map[string]any {
+	t.Helper()
+	b, _ := os.ReadFile(path)
+	out := map[string]map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var e struct {
+			Kind string         `json:"kind"`
+			Data map[string]any `json:"data"`
+		}
+		if json.Unmarshal([]byte(line), &e) == nil {
+			out[e.Kind] = e.Data
+		}
+	}
+	return out
 }
 
 func bufioReadAll() (string, error) {
@@ -239,8 +284,12 @@ func TestCodexAdapterContract(t *testing.T) {
 	useFake(t, "codex", "CREW_CODEX_BIN")
 	for _, allow := range []bool{false, true} {
 		h := &host{allow: allow}
+		logPath := t.TempDir() + "/fake.log"
+		t.Setenv("CREW_FAKE_LOG", logPath)
+		req := request(t, h, "codex")
+		req.Agent.Model, req.Agent.Effort = "gpt-6.2-sol", "high"
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		res, err := (&codex.Codex{}).RunTurn(ctx, request(t, h, "codex"))
+		res, err := (&codex.Codex{}).RunTurn(ctx, req)
 		cancel()
 		if err != nil {
 			t.Fatal(err)
@@ -248,8 +297,26 @@ func TestCodexAdapterContract(t *testing.T) {
 		if res.NativeSession != "th-1" || res.InputTokens != 30 || !strings.Contains(res.FinalText, "Implemented") {
 			t.Fatalf("result: %+v", res)
 		}
-		if len(h.decisions) != 1 || !strings.Contains(h.decisions[0], "curl example.com") {
-			t.Fatalf("approval requests must reach crew policy: %v", h.decisions)
+		if len(h.decisions) != 3 || !strings.Contains(h.decisions[0], "curl example.com") || !strings.Contains(strings.Join(h.decisions, "|"), "write outside") {
+			t.Fatalf("command, file-change and permission requests must all reach crew policy: %v", h.decisions)
+		}
+		log := readFakeLog(t, logPath)
+		if ts := log["turn/start"]; ts["model"] != "gpt-6.2-sol" || ts["effort"] != "high" {
+			t.Fatalf("turn/start must carry the agent's model and effort, got %v", ts)
+		}
+		wantFile, wantPerms := "decline", 0
+		if allow {
+			wantFile, wantPerms = "accept", 1
+		}
+		if d := log["response-901"]["decision"]; d != wantFile {
+			t.Fatalf("file-change approval: got %v want %s", d, wantFile)
+		}
+		perms, _ := log["response-902"]["permissions"].(map[string]any)
+		if len(perms) != wantPerms || log["response-902"]["scope"] != "turn" {
+			t.Fatalf("permission request: granted %v (scope %v); declined requests must grant nothing", perms, log["response-902"]["scope"])
+		}
+		if a := log["response-903"]["action"]; a != "decline" {
+			t.Fatalf("elicitations from servers other than crew must be declined, got %v", a)
 		}
 		want := "decision=decline"
 		if allow {
@@ -391,5 +458,16 @@ func TestAntigravityLiveUnauthenticated(t *testing.T) {
 	t.Logf("real agy: %v (after %s)", err, time.Since(began).Round(time.Millisecond))
 	if adapter.KindOf(err) != "auth" {
 		t.Fatalf("expected auth failure, got %v", err)
+	}
+}
+
+func TestCodexReportsMCPStartupFailure(t *testing.T) {
+	useFake(t, "codex", "CREW_CODEX_BIN")
+	t.Setenv("CREW_FAKE_MODE", "mcpfail")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := (&codex.Codex{}).RunTurn(ctx, request(t, &host{}, "codex"))
+	if adapter.KindOf(err) != "incompatible" || !strings.Contains(err.Error(), "crew MCP server failed") {
+		t.Fatalf("expected an incompatible failure naming the crew MCP server, got %v", err)
 	}
 }

@@ -116,6 +116,9 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 	if req.Agent.Model != "" {
 		args = append(args, "--model", req.Agent.Model)
 	}
+	if req.Agent.Effort != "" {
+		args = append(args, "--effort", req.Agent.Effort)
+	}
 	session := req.NativeSession
 	if session != "" && !strings.HasPrefix(session, "managed:") {
 		args = append(args, "--resume", session)

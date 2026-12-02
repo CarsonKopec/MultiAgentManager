@@ -12,6 +12,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,17 +41,33 @@ func (c *Codex) Capabilities() adapter.Capabilities {
 		Steering: false, ToolInterface: "mcp", Location: "cloud"}
 }
 
-func bin() string {
+// Resolve locates the Codex binary. npm installs a .cmd/.ps1 shim on
+// Windows that routes arguments through cmd.exe, so crew runs the native
+// binary behind it, with the environment the npm launcher would set.
+func Resolve() (string, []string) {
 	if b := os.Getenv("CREW_CODEX_BIN"); b != "" {
-		return b
+		return b, nil
 	}
-	return "codex"
+	p, err := exec.LookPath("codex")
+	if err != nil {
+		return "codex", nil
+	}
+	pkg := filepath.Join(filepath.Dir(p), "node_modules", "@openai", "codex")
+	exe := "codex"
+	if runtime.GOOS == "windows" {
+		exe = "codex.exe"
+	}
+	if m, _ := filepath.Glob(filepath.Join(pkg, "node_modules", "@openai", "codex-*", "vendor", "*", "bin", exe)); len(m) > 0 {
+		return m[0], []string{"CODEX_MANAGED_PACKAGE_ROOT=" + pkg, "CODEX_MANAGED_BY_NPM=1"}
+	}
+	return p, nil
 }
 
 // Probe checks the binary, version and login status.
 func (c *Codex) Probe(ctx context.Context, a config.Agent, online bool) adapter.Probe {
 	pr := adapter.Probe{Backend: c.Name(), Model: a.Model, Location: "cloud (OpenAI)"}
-	path, err := exec.LookPath(bin())
+	bin, _ := Resolve()
+	path, err := exec.LookPath(bin)
 	if err != nil {
 		pr.Problems = append(pr.Problems, "codex is not on PATH; install the Codex CLI (npm i -g @openai/codex)")
 		return pr
@@ -154,13 +172,21 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 		"-c", "mcp_servers.crew.command=" + toml(br.Command),
 		"-c", "mcp_servers.crew.args=[" + strings.Join(argList, ",") + "]",
 		"-c", "mcp_servers.crew.env={" + strings.Join(envParts, ",") + "}",
+		// crew's tools enforce crew policy themselves, so Codex should not
+		// ask before each call (it would surface as an MCP elicitation).
+		"-c", `mcp_servers.crew.default_tools_approval_mode="approve"`,
+		// Checks and human approvals can take far longer than Codex's
+		// default MCP tool timeout.
+		"-c", "mcp_servers.crew.tool_timeout_sec=3600",
+		"-c", "mcp_servers.crew.startup_timeout_sec=60",
 	}
 	if req.DataPolicy == "local_only" {
 		return res, adapter.Fail("policy", "codex is a cloud backend and cannot run under local_only")
 	}
-	cmd := exec.Command(bin(), args...)
+	bin, binEnv := Resolve()
+	cmd := exec.Command(bin, args...)
 	cmd.Dir = req.Workdir
-	cmd.Env = h.AgentEnv("OPENAI_API_KEY", "CODEX_API_KEY")
+	cmd.Env = append(h.AgentEnv("OPENAI_API_KEY", "CODEX_API_KEY"), binEnv...)
 	execm.Configure(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -230,6 +256,9 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 	}
 	_ = cn.send(map[string]any{"method": "initialized"})
 
+	// Every turn states its own sandbox, model and instructions: a resumed
+	// developer thread must be read-only during an inbox turn, and the
+	// operator's Codex defaults (model, effort) must not leak into crew runs.
 	threadParams := map[string]any{"cwd": req.Workdir, "approvalPolicy": "on-request", "sandbox": sandbox,
 		"developerInstructions": req.SystemPrompt}
 	if req.Agent.Model != "" {
@@ -237,9 +266,12 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 	}
 	var threadID string
 	if req.NativeSession != "" && !strings.HasPrefix(req.NativeSession, "managed:") {
-		if r, err := cn.call(ctx, "thread/resume", map[string]any{"threadId": req.NativeSession}); err == nil {
+		resume := map[string]any{"threadId": req.NativeSession, "excludeTurns": true}
+		for k, v := range threadParams {
+			resume[k] = v
+		}
+		if _, err := cn.call(ctx, "thread/resume", resume); err == nil {
 			threadID = req.NativeSession
-			_ = r
 		}
 	}
 	if threadID == "" {
@@ -256,7 +288,15 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 		threadID = tr.Thread.ID
 	}
 	res.NativeSession = threadID
-	r, err := cn.call(ctx, "turn/start", map[string]any{"threadId": threadID, "input": []map[string]any{{"type": "text", "text": req.Prompt}}})
+	turnParams := map[string]any{"threadId": threadID, "input": []map[string]any{{"type": "text", "text": req.Prompt}},
+		"cwd": req.Workdir, "approvalPolicy": "on-request"}
+	if req.Agent.Model != "" {
+		turnParams["model"] = req.Agent.Model
+	}
+	if req.Agent.Effort != "" {
+		turnParams["effort"] = req.Agent.Effort
+	}
+	r, err := cn.call(ctx, "turn/start", turnParams)
 	if err != nil {
 		return res, adapter.Fail(adapter.Classify(err.Error()), "codex turn/start: %v", err)
 	}
@@ -273,6 +313,9 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 		textMu.Lock()
 		res.FinalText = strings.Join(texts, "\n")
 		textMu.Unlock()
+		if err == nil && req.Purpose == "owner" && !h.BridgeUsed() {
+			err = adapter.Fail("incompatible", "codex never started the crew MCP server, so the agent had no crew tools")
+		}
 		return res, err
 	case <-ctx.Done():
 		if id, ok := turnID.Load().(string); ok && id != "" {
@@ -373,6 +416,19 @@ func (c *Codex) handleNotification(req adapter.TurnRequest, m rpcMsg, done chan 
 		case done <- err:
 		default:
 		}
+	case "mcpServer/startupStatus/updated":
+		var p struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+			Error  string `json:"error"`
+		}
+		_ = json.Unmarshal(m.Params, &p)
+		if p.Name == "crew" && (p.Status == "failed" || p.Status == "cancelled") {
+			select {
+			case done <- adapter.Fail("incompatible", "the crew MCP server failed to start inside codex: %s", h.Redact(p.Error)):
+			default:
+			}
+		}
 	case "error":
 		var p struct {
 			Error struct {
@@ -406,18 +462,64 @@ func (c *Codex) handleRequest(ctx context.Context, req adapter.TurnRequest, cn *
 			decision = "accept"
 		}
 	case "item/fileChange/requestApproval", "applyPatchApproval":
+		// v2 requests carry the extra root to make writable; legacy ones
+		// list the changed files.
 		var paths []string
-		if ch, ok := p["changes"].(map[string]any); ok {
-			for k := range ch {
-				paths = append(paths, k)
+		if g, ok := p["grantRoot"].(string); ok && g != "" {
+			paths = append(paths, g)
+		}
+		for _, key := range []string{"fileChanges", "changes"} {
+			if ch, ok := p[key].(map[string]any); ok {
+				for k := range ch {
+					paths = append(paths, k)
+				}
 			}
 		}
-		ok, _ := req.Host.DecideNative(ctx, "Edit", paths, "file change outside the sandbox", m.Params)
+		detail := "file change outside the sandbox"
+		if r, ok := p["reason"].(string); ok && r != "" {
+			detail += " — " + r
+		}
+		ok, _ := req.Host.DecideNative(ctx, "Edit", paths, detail, m.Params)
 		if ok {
 			decision = "accept"
 		}
+	case "item/permissions/requestApproval":
+		// Requests for extra filesystem or network access go to the human;
+		// nothing is granted unless approved, and then only for this turn.
+		perms, _ := json.Marshal(p["permissions"])
+		detail := "additional permissions: " + string(perms)
+		if r, ok := p["reason"].(string); ok && r != "" {
+			detail += " — " + r
+		}
+		granted := map[string]any{}
+		if ok, _ := req.Host.DecideNative(ctx, "CodexPermissionEscalation", nil, detail, m.Params); ok {
+			if g, ok := p["permissions"].(map[string]any); ok {
+				granted = g
+			}
+		}
+		_ = cn.send(map[string]any{"id": m.ID, "result": map[string]any{"permissions": granted, "scope": "turn"}})
+		return
+	case "mcpServer/elicitation/request":
+		// Codex asks before MCP tool calls as an elicitation. crew's own
+		// server is pre-approved via default_tools_approval_mode; accept any
+		// remaining request from it, and decline every other server.
+		action := "decline"
+		if name, _ := p["serverName"].(string); name == "crew" {
+			action = "accept"
+		}
+		_ = cn.send(map[string]any{"id": m.ID, "result": map[string]any{"action": action, "content": map[string]any{}}})
+		return
 	default:
 		_ = cn.send(map[string]any{"id": m.ID, "error": map[string]any{"code": -32601, "message": "unsupported request " + m.Method}})
+		return
+	}
+	if m.Method == "execCommandApproval" || m.Method == "applyPatchApproval" {
+		// Legacy v1 requests use ReviewDecision values.
+		legacy := "denied"
+		if decision == "accept" {
+			legacy = "approved"
+		}
+		_ = cn.send(map[string]any{"id": m.ID, "result": map[string]any{"decision": legacy}})
 		return
 	}
 	_ = cn.send(map[string]any{"id": m.ID, "result": map[string]any{"decision": decision}})

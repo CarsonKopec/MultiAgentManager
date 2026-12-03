@@ -322,18 +322,23 @@ func (m *Model) applySnapshot(s *coord.Snapshot) {
 	if t := m.selectedTask(); t != nil {
 		prevID = t.ID
 	}
+	sortTasks(s.Tasks)
 	m.snap = s
 	if s.LastSeq > m.lastSeq {
 		m.lastSeq = s.LastSeq
 	}
-	// Keep the same task selected across refreshes.
+	// Keep the same task selected across refreshes; start on the newest.
+	newest := -1
 	for i, t := range s.Tasks {
 		if t.ID == prevID {
 			m.sel = i
 		}
+		if newest < 0 || t.Seq > s.Tasks[newest].Seq {
+			newest = i
+		}
 	}
-	if prevID == "" && len(s.Tasks) > 0 {
-		m.sel = len(s.Tasks) - 1
+	if prevID == "" && newest >= 0 {
+		m.sel = newest
 	}
 	m.refreshViewport()
 }

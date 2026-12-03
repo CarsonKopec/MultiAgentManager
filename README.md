@@ -36,14 +36,20 @@ Not every task needs code changes. For a request like "How could this website be
 
 ```
 crew · repo · crew/r-… · RUNNING · 05:32 · turns 7/60 · $0.42 · policy mixed      INPUT NEEDED: 1 question(s) — press i
-╭ TEAM ──────────────────────╮╭ #2 implement · RUNNING · owner developer (codex, cloud) · rev 1 3f2a… ───────────────╮
-│ ▶ developer codex · cloud   ││ Conversation  Plan  Diff  Checks                                                    │
-│   RUNNING #2                ││ 10:02 planner → developer  HANDOFF                                                  │
-│ ? planner claude-code       ││   Plan v1 approved by human. You own the implementation.                            │
-│ TASKS                       ││ 10:03   ▸ mcp__crew__run_check {"command":"go test ./..."}                          │
-│ › #2 implement RUNNING      ││ 10:03 CHECK    check passed on 3f2a…: go test ./...                                 │
-╰─────────────────────────────╯╰──────────────────────────────────────────────────────────────────────────────────────╯
+Plan ✓ done  ›  Build ● active rev 1  ›  Review ○ pending  ›  Result ○ pending
+╭──────────────────────────────╮╭─────────────────────────────────────────────────────────────────────────────────────╮
+│TEAM                          ││#2 implement Add a feature · RUNNING · owner developer (codex, cloud) · rev 1 3f2a…  │
+│▶ developer codex · cloud     ││Conversation  Plan  Diff  Checks                                                     │
+│  RUNNING #2                  ││10:02 planner → developer  HANDOFF                                                   │
+│■ planner claude-code · cloud ││  Plan v1 approved by human. You own the implementation.                             │
+│                              ││10:03   ▸ developer made 4 tool calls: read_file ×2, github__get_issue, run_check     │
+│TASKS                         ││10:03 CHECK    check passed on 3f2a…: go test ./...                                  │
+│  Plan   #1  COMPLETED planner││                                                                                     │
+│› Build  #2  RUNNING developer││                                                                                     │
+╰──────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────╯
 ```
+
+The second line follows the run through its stages, tasks are grouped by stage, and an agent's consecutive tool calls fold into one summary line (`x` shows each call with its input and output).
 
 | Key | Action |
 | --- | --- |
@@ -53,7 +59,7 @@ crew · repo · crew/r-… · RUNNING · 05:32 · turns 7/60 · $0.42 · policy 
 | `i` | Questions and approvals waiting for you; approvals show the exact action, target, requester and revision; plans can be edited before approval (`e`) |
 | `p` | Pause scheduling (again to resume); shows active operations |
 | `:` / `Ctrl+P` | Command palette: cancel run, retry or reassign a task, extend limits, export, configuration |
-| `x` | Expand tool inputs and outputs |
+| `x` | Show each tool call with its input and output |
 | `Tab` | Switch focus between the task list and the detail pane |
 | `q` | Detach (the runner keeps going) |
 

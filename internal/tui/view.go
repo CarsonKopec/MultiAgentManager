@@ -139,6 +139,7 @@ func (m *Model) renderHeader() string {
 	} else {
 		line = fit.Render(left) + "\n" + fit.Render(badge)
 	}
+	line += "\n" + fit.Render(m.pipeline())
 	if r.StatusReason != "" && (r.Status == model.RunBlocked || r.Status == model.RunPaused || r.Status.Terminal()) {
 		line += "\n" + runStyle(r.Status).Render(sanitize.OneLine(r.StatusReason, m.width-2))
 	}
@@ -181,11 +182,20 @@ func (m *Model) renderLeft(w, h int) string {
 		if a.StateReason != "" && a.State != model.AgentRunning {
 			detail += " " + a.StateReason
 		}
-		b.WriteString("  " + agentStyle(a.State).Render(state) + sDim.Render(sanitize.OneLine(detail, w-len(state)-3)) + "\n")
+		if detail = sanitize.OneLine(detail, w-len(state)-4); detail != "" {
+			detail = " " + detail
+		}
+		b.WriteString("  " + agentStyle(a.State).Render(state) + sDim.Render(detail) + "\n")
 	}
 	b.WriteString("\n" + sTitle.Render("TASKS") + "\n")
+	prev := stage(-1)
 	for i, t := range m.snap.Tasks {
-		label := fmt.Sprintf("#%-2d %-9s", t.Seq, t.Kind)
+		// Tasks are sorted by stage; name the stage on its first task.
+		group := ""
+		if s := stageOf(t.Kind); s != prev {
+			group, prev = s.label(), s
+		}
+		label := sDim.Render(fmt.Sprintf("%-6s", group)) + fmt.Sprintf(" #%-2d", t.Seq)
 		st := taskStyle(t.State).Render(t.State.Label())
 		line := fmt.Sprintf("%s %s %s", label, st, sDim.Render(m.agentName(t.OwnerAgentID)))
 		if i == m.sel {
@@ -195,10 +205,18 @@ func (m *Model) renderLeft(w, h int) string {
 		}
 		b.WriteString(line + "\n")
 		if i == m.sel {
-			b.WriteString("    " + sDim.Render(sanitize.OneLine(strings.TrimPrefix(strings.TrimPrefix(t.Title, "Plan: "), "Implement: "), w-5)) + "\n")
+			b.WriteString("    " + sDim.Render(sanitize.OneLine(taskTitle(t), w-5)) + "\n")
 		}
 	}
 	return clip(b.String(), h)
+}
+
+// taskTitle drops a "Plan: " or "Implement: " prefix that repeats the kind.
+func taskTitle(t *model.Task) string {
+	if k, rest, ok := strings.Cut(t.Title, ": "); ok && strings.EqualFold(k, string(t.Kind)) {
+		return rest
+	}
+	return t.Title
 }
 
 func clip(s string, h int) string {
@@ -226,7 +244,7 @@ func (m *Model) renderRight(w, h int) string {
 			owner += " (" + a.Backend + ", " + a.Location + ")"
 		}
 		head = fmt.Sprintf("%s %s · %s · owner %s", sBold.Render(fmt.Sprintf("#%d %s", t.Seq, t.Kind)),
-			sanitize.OneLine(t.Title, w/2), taskStyle(t.State).Render(t.State.Label()), owner)
+			sanitize.OneLine(taskTitle(t), w/2), taskStyle(t.State).Render(t.State.Label()), owner)
 		if t.CandidateCommit != "" {
 			head += sDim.Render(fmt.Sprintf(" · rev %d %s", t.Revision, short(t.CandidateCommit)))
 		}
@@ -254,9 +272,35 @@ func (m *Model) renderConversation(w int) string {
 	if !ok {
 		return sDim.Render("loading…")
 	}
-	var b strings.Builder
+	var blocks []string
+	out := func(s string) { blocks = append(blocks, s) }
+	// Without details, an agent's consecutive tool calls collapse into one
+	// summary line at the first call. Coordinator events that happen while
+	// the calls run (checks, commits) do not split it; the agent's own text,
+	// messages and turn boundaries do.
+	var tools *toolRun
+	toolAt := -1
 	for _, e := range evs {
 		ts := sDim.Render(e.CreatedAt.Local().Format("15:04:05"))
+		if e.Type == model.EvTurnTool && !m.expand {
+			var p model.TurnToolPayload
+			_ = json.Unmarshal(e.Payload, &p)
+			if tools != nil && tools.actor != e.Actor {
+				tools = nil
+			}
+			if tools == nil {
+				tools = &toolRun{actor: e.Actor, ts: ts}
+				out("")
+				toolAt = len(blocks) - 1
+			}
+			tools.add(p)
+			blocks[toolAt] = tools.line(w) + "\n"
+			continue
+		}
+		switch e.Type {
+		case model.EvMessage, model.EvTurnText, model.EvReport, model.EvTurnStarted, model.EvTurnEnded:
+			tools = nil
+		}
 		switch e.Type {
 		case model.EvMessage:
 			var msg model.Message
@@ -267,21 +311,21 @@ func (m *Model) renderConversation(w int) string {
 				extra = " " + msg.QuestionID
 			}
 			hdr := fmt.Sprintf("%s %s → %s  %s%s", ts, sBold.Render(sanitize.OneLine(msg.Sender, 20)), sBold.Render(sanitize.OneLine(msg.Recipient, 20)), msgStyle(msg.Type).Render(kind), sDim.Render(extra))
-			b.WriteString(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(msg.Body)), w) + "\n\n")
+			out(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(msg.Body)), w) + "\n\n")
 		case model.EvTurnText:
 			var p struct {
 				Text string `json:"text"`
 			}
 			_ = json.Unmarshal(e.Payload, &p)
-			b.WriteString(fmt.Sprintf("%s %s %s\n%s\n\n", ts, sBold.Render(sanitize.OneLine(e.Actor, 20)), sDim.Render("›"), wrap(indentBlock(sanitize.Terminal(p.Text)), w)))
+			out(fmt.Sprintf("%s %s %s\n%s\n\n", ts, sBold.Render(sanitize.OneLine(e.Actor, 20)), sDim.Render("›"), wrap(indentBlock(sanitize.Terminal(p.Text)), w)))
 		case model.EvTurnTool:
 			var p model.TurnToolPayload
 			_ = json.Unmarshal(e.Payload, &p)
 			if p.Output == "" && p.Status == "" {
 				line := fmt.Sprintf("%s   ▸ %s %s", ts, sInfo.Render(sanitize.OneLine(p.Name, 40)), sDim.Render(sanitize.OneLine(p.Input, w-30)))
-				b.WriteString(line + "\n")
+				out(line + "\n")
 				if m.expand && p.Input != "" {
-					b.WriteString(sDim.Render(wrap(indentBlock(prettyJSON(sanitize.Terminal(p.Input))), w)) + "\n")
+					out(sDim.Render(wrap(indentBlock(prettyJSON(sanitize.Terminal(p.Input))), w)) + "\n")
 				}
 			} else {
 				status := p.Status
@@ -293,9 +337,9 @@ func (m *Model) renderConversation(w int) string {
 				if !m.expand {
 					line += " " + sDim.Render(sanitize.OneLine(p.Output, w-40))
 				}
-				b.WriteString(line + "\n")
+				out(line + "\n")
 				if m.expand && p.Output != "" {
-					b.WriteString(sDim.Render(wrap(indentBlock(clipLines(sanitize.Terminal(p.Output), 40)), w)) + "\n")
+					out(sDim.Render(wrap(indentBlock(clipLines(sanitize.Terminal(p.Output), 40)), w)) + "\n")
 				}
 			}
 		case model.EvReport:
@@ -305,22 +349,22 @@ func (m *Model) renderConversation(w int) string {
 			}
 			_ = json.Unmarshal(e.Payload, &p)
 			hdr := fmt.Sprintf("%s %s %s", ts, sBold.Render(sanitize.OneLine(e.Actor, 20)), sGood.Render(fmt.Sprintf("REPORT revision %d", p.Revision)))
-			b.WriteString(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(p.Text)), w) + "\n\n")
+			out(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(p.Text)), w) + "\n\n")
 		case model.EvTurnStarted, model.EvTurnEnded:
-			b.WriteString(fmt.Sprintf("%s %s\n", ts, sDim.Render("— "+sanitize.OneLine(e.Summary, w-12)+" —")))
+			out(fmt.Sprintf("%s %s\n", ts, sDim.Render("— "+sanitize.OneLine(e.Summary, w-12)+" —")))
 		case model.EvUsage, model.EvAgentState:
 			// summarized in the header and team pane
 		default:
-			b.WriteString(fmt.Sprintf("%s %s %s\n", ts, eventBadge(e.Type), sanitize.OneLine(e.Summary, w-24)))
+			out(fmt.Sprintf("%s %s %s\n", ts, eventBadge(e.Type), sanitize.OneLine(e.Summary, w-24)))
 		}
 	}
-	if b.Len() == 0 {
+	if len(blocks) == 0 {
 		return sDim.Render("No conversation yet.")
 	}
 	if !m.expand {
-		b.WriteString(sDim.Render("\n(x shows tool inputs and outputs)"))
+		out(sDim.Render("\n(x shows each tool call with its input and output)"))
 	}
-	return b.String()
+	return strings.Join(blocks, "")
 }
 
 func clipLines(s string, n int) string {

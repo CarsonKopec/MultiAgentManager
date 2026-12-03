@@ -1,0 +1,286 @@
+package coord
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"crew/internal/docref"
+	"crew/internal/ids"
+	"crew/internal/model"
+)
+
+// ---- run control --------------------------------------------------------
+
+// CreateTask adds a human-requested task, which starts with planning.
+func (c *Coordinator) CreateTask(description, actor string, docs ...docref.Doc) (*model.Task, error) {
+	var out *model.Task
+	err := c.Update(func(t *Txn) error {
+		run, err := t.GetRun(c.RunID)
+		if err != nil {
+			return err
+		}
+		if run.Status.Terminal() {
+			return fmt.Errorf("run is %s", run.Status)
+		}
+		task, err := t.createPlanTask(description, actor)
+		if err != nil {
+			return err
+		}
+		out = task
+		_, err = t.AttachDocuments(task.ID, docs, actor)
+		return err
+	})
+	return out, err
+}
+
+func (t *Txn) createPlanTask(description, actor string) (*model.Task, error) {
+	planners := t.c.Cfg.AgentsByRole("planner")
+	if len(planners) == 0 {
+		return nil, errors.New("no planner configured")
+	}
+	pl, err := t.GetAgentByName(t.c.RunID, planners[0])
+	if err != nil {
+		return nil, err
+	}
+	seq, err := t.NextTaskSeq(t.c.RunID)
+	if err != nil {
+		return nil, err
+	}
+	task := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, Seq: seq, Kind: model.KindPlan,
+		Title: "Plan: " + firstLine(description, 80), Description: t.c.Red.String(description), State: model.TaskQueued, OwnerAgentID: pl.ID}
+	if err := t.InsertTask(task); err != nil {
+		return nil, err
+	}
+	if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, task.ID, pl.ID, "task created", actor); err != nil {
+		return nil, err
+	}
+	t.Emit(model.EvTaskCreated, task.ID, pl.ID, actor, fmt.Sprintf("#%d plan created for %s", seq, pl.Name), task)
+	_, _, err = t.postMessage(&model.Message{TaskID: task.ID, Sender: actor, Recipient: pl.Name, Type: model.MsgMessage,
+		Body: description, IdempotencyKey: "task-" + task.ID})
+	return task, err
+}
+
+// Pause stops new turns; active turns continue to their boundary.
+func (c *Coordinator) Pause(actor string) error {
+	return c.Update(func(t *Txn) error {
+		run, err := t.GetRun(c.RunID)
+		if err != nil {
+			return err
+		}
+		if run.Status != model.RunRunning && run.Status != model.RunBlocked {
+			return fmt.Errorf("run is %s", run.Status)
+		}
+		if err := t.SetRunStatus(c.RunID, model.RunPaused, "paused by "+actor); err != nil {
+			return err
+		}
+		_ = t.SetRunPaused(c.RunID, true)
+		t.Emit(model.EvRunStatus, "", "", actor, "run paused by "+actor+"; no new turns will start", map[string]any{"status": model.RunPaused})
+		return nil
+	})
+}
+
+// Resume continues scheduling.
+func (c *Coordinator) Resume(actor string) error {
+	return c.Update(func(t *Txn) error {
+		run, err := t.GetRun(c.RunID)
+		if err != nil {
+			return err
+		}
+		switch run.Status {
+		case model.RunPaused, model.RunBlocked, model.RunCreated, model.RunRunning:
+		default:
+			return fmt.Errorf("run is %s and cannot resume", run.Status)
+		}
+		if run.Status == model.RunRunning {
+			return nil
+		}
+		if err := t.SetRunStatus(c.RunID, model.RunRunning, "resumed by "+actor); err != nil {
+			return err
+		}
+		_ = t.SetRunPaused(c.RunID, false)
+		_ = t.SetRunStarted(c.RunID)
+		t.Emit(model.EvRunStatus, "", "", actor, "run resumed by "+actor, map[string]any{"status": model.RunRunning})
+		return nil
+	})
+}
+
+// RequestCancel marks the run as cancelling; the runner stops active work
+// and then calls FinalizeCancel.
+func (c *Coordinator) RequestCancel(actor string) error {
+	return c.Update(func(t *Txn) error {
+		run, err := t.GetRun(c.RunID)
+		if err != nil {
+			return err
+		}
+		if run.Status.Terminal() || run.Status == model.RunCancelling {
+			return nil
+		}
+		if err := t.SetRunStatus(c.RunID, model.RunCancelling, "cancellation requested by "+actor); err != nil {
+			return err
+		}
+		t.Emit(model.EvRunStatus, "", "", actor, "cancellation requested by "+actor+"; stopping active turns and commands", map[string]any{"status": model.RunCancelling})
+		return nil
+	})
+}
+
+// FinalizeCancel cancels remaining tasks once no work is active.
+func (c *Coordinator) FinalizeCancel(uncertain []string) error {
+	return c.Update(func(t *Txn) error {
+		tasks, err := t.ListTasks(c.RunID)
+		if err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if !task.State.Terminal() {
+				if err := t.Transition(task, model.TaskCancelled, "run cancelled", "coordinator"); err != nil {
+					return err
+				}
+			}
+		}
+		qs, _ := t.ListQuestions(c.RunID, true)
+		for _, q := range qs {
+			_ = t.AnswerQuestion(q.ID, "", "coordinator", "", model.QuestionExpired)
+		}
+		aps, _ := t.ListApprovals(c.RunID, true)
+		for _, a := range aps {
+			_ = t.Tx.DecideApproval(a.ID, model.ApprovalExpired, "coordinator", "run cancelled", "")
+		}
+		reason := "cancelled; all managed processes stopped"
+		if len(uncertain) > 0 {
+			reason = "cancelled; uncertain execution state: " + strings.Join(uncertain, "; ")
+			t.Emit(model.EvWorkspace, "", "", "coordinator", "uncertain state after cancellation", map[string]any{"uncertain": uncertain})
+		}
+		return t.finishRun(model.RunCancelled, reason)
+	})
+}
+
+// RetryTask moves a blocked task back to the queue.
+func (c *Coordinator) RetryTask(ref, actor string) error {
+	return c.Update(func(t *Txn) error {
+		task, err := t.FindTask(c.RunID, ref)
+		if err != nil {
+			return err
+		}
+		if task.State != model.TaskBlocked {
+			return fmt.Errorf("task #%d is %s; only blocked tasks can be retried", task.Seq, task.State)
+		}
+		task.IdleTurns, task.Attempts = 0, 0
+		to := model.TaskQueued
+		if task.Kind == model.KindImplement && task.Revision >= c.Cfg.Limits.MaxReviewRevisions {
+			return fmt.Errorf("task #%d reached the review revision limit; extend limits first (palette: extend limits)", task.Seq)
+		}
+		if a, err := t.GetAgent(task.OwnerAgentID); err == nil && a.State == model.AgentBlocked {
+			_ = t.SetAgentState(a, model.AgentIdle, "", "")
+		}
+		return t.Transition(task, to, "retry requested by "+actor, actor)
+	})
+}
+
+// Reassign moves a task to another compatible agent. The new owner works from
+// the durable context bundle; native session history does not move.
+func (c *Coordinator) Reassign(ref, to, actor string) error {
+	task, err := c.St.FindTask(c.RunID, ref)
+	if err != nil {
+		return err
+	}
+	if _, _, err := c.Handoff(model.HumanName, to, task.ID, fmt.Sprintf("Task #%d reassigned to you by %s. Continue from the context bundle.", task.Seq, actor), nil, "reassign-"+task.ID+"-"+to+"-"+fmt.Sprint(task.Version), actor); err != nil {
+		return err
+	}
+	a, err := c.Agent(to)
+	if err != nil {
+		return err
+	}
+	_ = c.St.InsertSession(ids.New("ses"), c.RunID, a.ID, a.Backend, "", "reassigned", fmt.Sprintf("task #%d reassigned by %s", task.Seq, actor))
+	return nil
+}
+
+// ExtendLimits deliberately raises run limits; the pinned configuration is
+// updated and the change recorded.
+func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) error {
+	return c.Update(func(t *Txn) error {
+		c.Cfg.Limits.MaxTotalTurns += turns
+		c.Cfg.Limits.MaxRunMinutes += minutes
+		c.Cfg.Limits.MaxReviewRevisions += revisions
+		c.Cfg.Sources["limits.max_total_turns"] = "extended by " + actor
+		b, _, err := c.Cfg.Snapshot()
+		if err != nil {
+			return err
+		}
+		if err := t.SetRunConfig(c.RunID, b); err != nil {
+			return err
+		}
+		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: +%d turns, +%d minutes, +%d review revisions", actor, turns, minutes, revisions),
+			map[string]any{"max_total_turns": c.Cfg.Limits.MaxTotalTurns, "max_run_minutes": c.Cfg.Limits.MaxRunMinutes, "max_review_revisions": c.Cfg.Limits.MaxReviewRevisions})
+		return nil
+	})
+}
+
+// HumanMessage sends a message from the operator to an agent.
+func (c *Coordinator) HumanMessage(to, taskRef, text, key string, docs ...docref.Doc) (*model.Message, error) {
+	m, err := c.humanMessage(to, taskRef, text, key, docs)
+	return m, err
+}
+
+func (c *Coordinator) humanMessage(to, taskRef, text, key string, docs []docref.Doc) (*model.Message, error) {
+	if taskRef == "" {
+		// Default to the recipient's current or most recent task.
+		if a, err := c.Agent(to); err == nil {
+			taskRef = a.CurrentTask
+			if taskRef == "" {
+				if tasks, _ := c.St.ListTasks(c.RunID); len(tasks) > 0 {
+					for i := len(tasks) - 1; i >= 0; i-- {
+						if tasks[i].OwnerAgentID == a.ID {
+							taskRef = tasks[i].ID
+							break
+						}
+					}
+					if taskRef == "" {
+						taskRef = tasks[len(tasks)-1].ID
+					}
+				}
+			}
+		}
+	}
+	if len(docs) == 0 {
+		return c.SendMessage(model.HumanName, to, taskRef, "", text, key)
+	}
+	// Documents travel with the message: they are attached to its task and
+	// listed on the message, so the recipient sees them in full next turn.
+	var out *model.Message
+	err := c.Update(func(t *Txn) error {
+		if strings.TrimSpace(text) == "" {
+			return errors.New("message text is empty")
+		}
+		if err := t.validateRecipient(to, model.HumanName); err != nil {
+			return err
+		}
+		if prev, err := t.MessageByKey(c.RunID, model.HumanName, key); err == nil {
+			out = prev
+			return nil
+		}
+		taskID := ""
+		if taskRef != "" {
+			task, err := c.resolveTask(&t.Q, taskRef, "")
+			if err != nil {
+				return err
+			}
+			taskID = task.ID
+		}
+		arts, err := t.AttachDocuments(taskID, docs, model.HumanName)
+		if err != nil {
+			return err
+		}
+		var ids, names []string
+		for _, a := range arts {
+			ids = append(ids, a.ID)
+			names = append(names, a.Name)
+		}
+		body := text + "\n\n[attached: " + strings.Join(names, ", ") + "]"
+		m, _, err := t.postMessage(&model.Message{TaskID: taskID, Sender: model.HumanName, Recipient: to, Type: model.MsgMessage,
+			Body: body, Artifacts: ids, IdempotencyKey: key})
+		out = m
+		return err
+	})
+	return out, err
+}

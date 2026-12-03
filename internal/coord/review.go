@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"crew/internal/config"
 	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/store"
@@ -38,6 +39,9 @@ func (c *Coordinator) SubmitForReview(ctx context.Context, caller Caller, summar
 		head, _ := c.WS.Head(ctx)
 		if head == c.Base || head == task.CandidateCommit {
 			return tools.Errorf("there are no changes since the last candidate; make the changes first. If the approved plan needs no repository changes (an answer, analysis or advice), deliver it with submit_report instead")
+		}
+		if c.reviewedBefore(head) {
+			return tools.Errorf("there are no changes since the last reviewed revision %s; make the changes first", short(head))
 		}
 		commit = head
 	} else if err != nil {
@@ -164,6 +168,7 @@ type GateStatus struct {
 	Problems []string `json:"problems,omitempty"`
 	Passed   int      `json:"passed"`
 	Pending  int      `json:"pending"`
+	anyCheck bool     // the last problem is the require_checks rule
 }
 
 // CheckGate evaluates checks recorded for a revision.
@@ -201,9 +206,34 @@ func (c *Coordinator) CheckGate(q *store.Q, revision string) GateStatus {
 	}
 	if *c.Cfg.Workflow.RequireChecks && g.Passed == 0 {
 		g.OK = false
+		g.anyCheck = true
 		g.Problems = append(g.Problems, fmt.Sprintf("no passing check is recorded for revision %s; run run_check first", short(revision)))
 	}
 	return g
+}
+
+// withoutAnyCheckRule drops the require_checks rule (some check must pass),
+// keeping the workflow.checks requirements.
+func (g GateStatus) withoutAnyCheckRule() GateStatus {
+	if !g.anyCheck {
+		return g
+	}
+	g.Problems = g.Problems[:len(g.Problems)-1]
+	g.OK = len(g.Problems) == 0
+	g.anyCheck = false
+	return g
+}
+
+// reviewedBefore reports whether commit was already approved for an earlier
+// task.
+func (c *Coordinator) reviewedBefore(commit string) bool {
+	tasks, _ := c.St.ListTasks(c.RunID)
+	for _, t := range tasks {
+		if t.Kind == model.KindImplement && t.ReviewedCommit == commit {
+			return true
+		}
+	}
+	return false
 }
 
 // short abbreviates a commit hash, keeping a "+wip-…" workspace suffix.
@@ -242,7 +272,12 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 	dirty, _ := c.WS.Dirty(ctx)
 	// A report changes no files, so there is nothing for checks to verify.
 	if verdict == "approve" && c.reportFor(&c.St.Q, rev) == nil {
-		if g := c.CheckGate(&c.St.Q, rev); !g.OK {
+		g := c.CheckGate(&c.St.Q, rev)
+		if ac := c.AgentCfg(caller.Agent.Name); ac != nil && ac.Backend == config.BackendCodeRabbit {
+			// CodeRabbit cannot run checks; workflow.checks still gate it.
+			g = g.withoutAnyCheckRule()
+		}
+		if !g.OK {
 			return tools.Errorf("cannot approve revision %s yet:\n- %s", short(rev), strings.Join(g.Problems, "\n- "))
 		}
 	}

@@ -123,6 +123,7 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 			{"", config.Agent{Backend: config.BackendAntigravity}},
 			{"", config.Agent{Backend: config.BackendGrok, APIKeyEnv: "XAI_API_KEY", Endpoint: config.DefaultGrokEndpoint}},
 			{"", config.Agent{Backend: config.BackendOllama, Endpoint: config.DefaultOllamaEndpoint}},
+			{"", config.Agent{Backend: config.BackendCodeRabbit}},
 			{"", config.Agent{Backend: config.BackendMock}},
 		}
 	}

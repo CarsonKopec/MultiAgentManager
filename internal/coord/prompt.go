@@ -158,6 +158,9 @@ func (c *Coordinator) instruction(ts *TurnStart) string {
 		if strings.Contains(t.StateReason, "interrupted") {
 			return "Your previous turn was interrupted. Inspect the workspace state above before making further edits, then continue implementing and call submit_for_review(summary).\n"
 		}
+		if strings.HasPrefix(t.Title, ciFixPrefix) {
+			return "CI failed on the published pull request. Read the failed checks, the log and any review comments in the request above, fix the cause, run the relevant checks with run_check, then call submit_for_review(summary) and end your turn.\n"
+		}
 		return "Implement the approved plan. Run checks with run_check. When every acceptance criterion is met, call submit_for_review(summary) and end your turn. If the plan needs no repository changes, deliver the report with submit_report(summary, report) instead.\n"
 	case model.KindReview:
 		if c.reportFor(&c.St.Q, t.CandidateCommit) != nil {

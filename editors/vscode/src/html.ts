@@ -1,0 +1,713 @@
+// HTML for the webviews: the run dashboard and the team settings editor.
+// Pure functions of crew's JSON, so they can be tested with plain Node. The
+// pages' scripts (media/run.js, media/team.js) only route clicks and track
+// unsaved edits; every bit of markup is built here.
+
+import {
+  Agent,
+  Approval,
+  CIStatus,
+  MCPServer,
+  Mark,
+  Question,
+  Snapshot,
+  TASK_SYM,
+  Task,
+  Team,
+  TeamInfo,
+  Tone,
+  agentName,
+  approvalLabel,
+  checkLabel,
+  checkMark,
+  ciMark,
+  duration,
+  firstLine,
+  groupByStage,
+  isTerminal,
+  prLabel,
+  runTone,
+  serverEnvRefs,
+  severityTone,
+  shortRev,
+  stageMark,
+  stageState,
+  taskTitle,
+  taskTone,
+} from "./model";
+
+/** Escapes text for HTML element content and attribute values. */
+export function esc(s: unknown): string {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}
+
+function attrs(a: Record<string, string | number | boolean | undefined>): string {
+  return Object.entries(a)
+    .filter(([, v]) => v !== undefined && v !== false)
+    .map(([k, v]) => (v === true ? ` ${k}` : ` ${k}="${esc(v)}"`))
+    .join("");
+}
+
+function button(label: string, cmd: string, opts: { arg?: string; kind?: "primary" | "secondary" | "ghost" | "danger"; title?: string } = {}): string {
+  return `<button${attrs({ class: `btn ${opts.kind ?? "secondary"}`, "data-cmd": cmd, "data-arg": opts.arg, title: opts.title })}>${esc(label)}</button>`;
+}
+
+function pill(text: string, tone: Tone, sym = ""): string {
+  return `<span class="pill tone-${tone}">${sym ? `<span class="sym">${esc(sym)}</span>` : ""}${esc(text)}</span>`;
+}
+
+export function ago(iso: string | undefined, now = Date.now()): string {
+  if (!iso) {
+    return "";
+  }
+  const ms = now - new Date(iso).getTime();
+  if (isNaN(ms)) {
+    return "";
+  }
+  const m = Math.round(ms / 60000);
+  if (m < 1) {
+    return "just now";
+  }
+  if (m < 60) {
+    return `${m}m ago`;
+  }
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h}h ago` : `${Math.round(h / 24)}d ago`;
+}
+
+function compact(n: number): string {
+  if (n >= 1_000_000) {
+    return `${(n / 1_000_000).toFixed(1)}M`;
+  }
+  if (n >= 1000) {
+    return `${(n / 1000).toFixed(1)}k`;
+  }
+  return String(n);
+}
+
+// ---- run dashboard -----------------------------------------------------------
+
+export interface RunPageOptions {
+  /** Whether a runner serves the run (its events stream). */
+  live: boolean;
+  now?: number;
+}
+
+/** The run dashboard's content (the part inside <main>). */
+export function runPage(s: Snapshot, opts: RunPageOptions): string {
+  const now = opts.now ?? Date.now();
+  return [hero(s, opts, now), pipelineSteps(s), decisions(s, now), `<div class="grid">`, tasksCard(s), ciCard(s, now), usageCard(s, now), agentsCard(s), `</div>`].join("\n");
+}
+
+function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
+  const r = s.run;
+  const active = !isTerminal(r.status);
+  const live = opts.live && active;
+  const actions: string[] = [button("Plan", "plan", { kind: "ghost", title: "Show the plan" }), button("Changes", "diff", { kind: "ghost", title: "Show the run's changes" }), button("Report", "report", { kind: "ghost", title: "Show a report" }), button("Terminal UI", "terminal", { kind: "ghost", title: "Open crew attach in a terminal" })];
+  if (r.pr_url) {
+    actions.unshift(button("Pull request", "openUrl", { arg: r.pr_url, kind: "ghost", title: r.pr_url }));
+  }
+  if (active) {
+    actions.push(`<span class="sep"></span>`);
+    actions.push(button("Message…", "message", { kind: "ghost", title: "Message an agent" }));
+    if (r.status === "running") {
+      actions.push(button("Pause", "pause", { kind: "ghost" }));
+    } else if (r.status === "paused" || r.status === "blocked") {
+      actions.push(button("Resume", "resume", { kind: "primary" }));
+    }
+    actions.push(button("Extend…", "extend", { kind: "ghost", title: "Give the run more turns, time or review rounds" }));
+    actions.push(button("Cancel…", "cancel", { kind: "danger" }));
+  }
+  const usage = [`${r.total_turns} turn${r.total_turns === 1 ? "" : "s"}`];
+  if (r.cost_known) {
+    usage.push(`$${r.cost_usd.toFixed(2)}`);
+  }
+  if (r.input_tokens + r.output_tokens > 0) {
+    usage.push(`${compact(r.input_tokens + r.output_tokens)} tokens`);
+  }
+  const started = r.started_at ?? r.created_at;
+  const elapsed = duration(started, r.finished_at, now);
+  return `<header class="hero">
+  <div class="hero-top">
+    ${pill(r.status, runTone(r.status), live ? "●" : "")}
+    ${live ? `<span class="live" title="A runner is serving this run; it updates live">live</span>` : active ? `<span class="muted" title="No runner is serving this run. Acting on it starts one.">runner stopped</span>` : ""}
+    <span class="grow"></span>
+    <button class="btn ghost small" data-cmd="settings" title="Edit the team settings for this repository">Team settings</button>
+  </div>
+  <h1 title="${esc(r.goal)}">${esc(firstLine(r.goal, 160) || r.id)}</h1>
+  <div class="meta">
+    <span class="chip" data-cmd="copy" data-arg="${esc(r.id)}" title="Copy the run ID">${esc(r.id)}</span>
+    <span title="Branch and base commit">⎇ <code>${esc(r.branch)}</code> from <code>${esc(shortRev(r.base_commit))}</code></span>
+    <span title="${esc(started)}">started ${esc(ago(started, now))}${elapsed ? ` · ${esc(elapsed)}` : ""}</span>
+    <span>${esc(usage.join(" · "))}</span>
+  </div>
+  ${r.status_reason ? `<p class="reason tone-${runTone(r.status)}">${esc(r.status_reason)}</p>` : ""}
+  <div class="toolbar">${actions.join("")}</div>
+</header>`;
+}
+
+function pipelineSteps(s: Snapshot): string {
+  const steps: string[] = [];
+  for (const [stage, ts] of groupByStage(s.tasks ?? [])) {
+    const m = stageMark(stageState(ts));
+    let sub = m.word;
+    if (stage === "Build") {
+      const rev = Math.max(0, ...ts.map((t) => t.revision));
+      if (rev > 1) {
+        sub += ` · rev ${rev}`;
+      }
+    } else if (ts.length > 1) {
+      sub += ` · ${ts.length}`;
+    }
+    steps.push(step(stage, sub, m));
+  }
+  if (s.ci) {
+    const m = ciMark(s.ci);
+    steps.push(step("CI", m.word + (s.ci.attempt > 1 ? ` · try ${s.ci.attempt}` : ""), m));
+  }
+  const r = s.run.status;
+  steps.push(step("Result", r, { sym: r === "completed" ? "✓" : r === "failed" ? "✗" : isTerminal(r) ? "–" : "○", word: r, tone: isTerminal(r) ? runTone(r) : "none", icon: "" }));
+  return `<nav class="pipeline" aria-label="Progress">${steps.join(`<span class="arrow" aria-hidden="true"></span>`)}</nav>`;
+}
+
+function step(name: string, sub: string, m: Mark): string {
+  return `<div class="step tone-${m.tone}"><span class="dot">${esc(m.sym)}</span><span class="step-text"><b>${esc(name)}</b><small>${esc(sub)}</small></span></div>`;
+}
+
+function decisions(s: Snapshot, now: number): string {
+  const approvals = (s.approvals ?? []).filter((a) => a.status === "pending");
+  const questions = (s.questions ?? []).filter((q) => q.status === "open" && q.addressee === "human");
+  if (approvals.length + questions.length === 0) {
+    return "";
+  }
+  const rows = [...approvals.map((a) => approvalRow(s, a, now)), ...questions.map((q) => questionRow(q, now))];
+  return `<section class="card attention">
+  <h2><span class="bell">●</span> Waiting for you <span class="count">${rows.length}</span></h2>
+  ${rows.join("\n")}
+</section>`;
+}
+
+function approvalRow(s: Snapshot, a: Approval, now: number): string {
+  const kind = a.kind === "plan" ? "Plan approval" : a.kind === "publish" ? "Publish" : a.kind === "ci_fix" ? "CI failed" : "Tool approval";
+  const more = a.kind === "plan" ? button("Show plan", "plan", { kind: "ghost" }) : a.kind === "ci_fix" && s.ci ? button("Checks", "openUrl", { arg: s.ci.pr_url, kind: "ghost" }) : button("Details", "approval", { arg: a.id, kind: "ghost" });
+  const yes = a.kind === "ci_fix" ? "Send to developer" : "Approve";
+  const no = a.kind === "ci_fix" ? "Leave it" : "Reject…";
+  return `<div class="decision">
+    <span class="decision-kind tone-warn">${esc(kind)}</span>
+    <div class="decision-body"><b>${esc(approvalLabel(a))}</b><small>requested by ${esc(a.requester)} · ${esc(ago(a.created_at, now))}${a.target ? ` · ${esc(a.target)}` : ""}</small></div>
+    <div class="decision-actions">${more}${button(yes, "approve", { arg: a.id, kind: "primary" })}${button(no, "reject", { arg: a.id })}</div>
+  </div>`;
+}
+
+function questionRow(q: Question, now: number): string {
+  return `<div class="decision">
+    <span class="decision-kind tone-active">Question</span>
+    <div class="decision-body"><b>${esc(q.asker)} asks</b><p class="question">${esc(q.text)}</p><small>${esc(ago(q.created_at, now))}</small></div>
+    <div class="decision-actions">${q.task_id ? button("Conversation", "timeline", { arg: q.task_id, kind: "ghost" }) : ""}${button("Reply…", "reply", { arg: q.id, kind: "primary" })}</div>
+  </div>`;
+}
+
+function tasksCard(s: Snapshot): string {
+  const groups = groupByStage(s.tasks ?? []);
+  if (groups.size === 0) {
+    return `<section class="card"><h2>Tasks</h2><p class="muted">No tasks yet.</p></section>`;
+  }
+  const parts: string[] = [];
+  for (const [stage, ts] of groups) {
+    const m = stageMark(stageState(ts));
+    parts.push(`<h3>${esc(stage)} <span class="pill small tone-${m.tone}">${esc(m.word)}</span></h3>`);
+    parts.push(ts.map((t) => taskRow(s, t)).join("\n"));
+  }
+  return `<section class="card wide"><h2>Tasks <span class="count">${(s.tasks ?? []).length}</span></h2>${parts.join("\n")}</section>`;
+}
+
+function taskRow(s: Snapshot, t: Task): string {
+  const tone = taskTone(t.state);
+  const owner = agentName(s.agents, t.owner_agent_id);
+  const sub = [owner, t.revision > 1 ? `rev ${t.revision}` : "", t.state_reason ?? ""].filter(Boolean).join(" · ");
+  const diff = t.kind === "implement" || t.candidate_commit ? `<button class="icon-btn" data-cmd="diff" data-arg="${esc(t.id)}" title="Show this task's changes">±</button>` : "";
+  return `<div class="row" role="button" tabindex="0" data-cmd="timeline" data-arg="${esc(t.id)}" title="Open the conversation">
+    <span class="mark tone-${tone}">${esc(TASK_SYM[t.state] ?? "○")}</span>
+    <span class="row-main"><span class="row-title"><span class="seq">#${t.seq}</span> ${esc(taskTitle(t))}</span>${sub ? `<span class="row-sub">${esc(sub)}</span>` : ""}</span>
+    ${diff}
+    <span class="pill small tone-${tone}">${esc(t.state.replace(/_/g, " "))}</span>
+  </div>`;
+}
+
+/** The CI card: the pull request's checks and CodeRabbit's comments. */
+export function ciCard(s: Snapshot, now = Date.now()): string {
+  const ci = s.ci;
+  if (!ci) {
+    return "";
+  }
+  const m = ciMark(ci);
+  const buttons = [button("Open pull request", "openUrl", { arg: ci.pr_url, kind: "ghost", title: ci.pr_url })];
+  if (ci.log_artifact) {
+    buttons.push(button("Failure log", "ciLog", { kind: "ghost", title: "The failed jobs' log" }));
+  }
+  const checks = ci.checks ?? [];
+  const rows = checks.map((c) => {
+    const cm = checkMark(c);
+    const time = duration(c.started_at, c.completed_at, now);
+    const link = c.link ? ` role="button" tabindex="0" data-cmd="openUrl" data-arg="${esc(c.link)}" title="${esc(c.description || c.link)}"` : c.description ? ` title="${esc(c.description)}"` : "";
+    return `<div class="row${c.link ? "" : " static"}"${link}>
+      <span class="mark tone-${cm.tone}">${esc(cm.sym)}</span>
+      <span class="row-main"><span class="row-title">${esc(checkLabel(c))}</span>${c.description ? `<span class="row-sub">${esc(firstLine(c.description, 120))}</span>` : ""}</span>
+      ${c.required ? "" : `<span class="tag" title="Does not decide the result">optional</span>`}
+      ${time ? `<span class="muted small">${esc(time)}</span>` : ""}
+      <span class="pill small tone-${cm.tone}">${esc(cm.word)}</span>
+    </div>`;
+  });
+  if (checks.length === 0) {
+    rows.push(`<p class="muted">${ci.state === "waiting" ? "No checks have reported on this commit yet." : "No checks ran on this commit."}</p>`);
+  }
+  return `<section class="card">
+  <h2>CI <span class="muted">${esc(prLabel(ci))}${ci.attempt > 1 ? ` · try ${ci.attempt}` : ""}</span><span class="grow"></span>${pill(m.word, m.tone, m.sym)}</h2>
+  <div class="meta"><span>commit <code>${esc(shortRev(ci.commit))}</code></span><span>updated ${esc(ago(ci.updated_at, now))}</span></div>
+  ${ci.summary ? `<p class="reason tone-${m.tone}">${esc(ci.summary)}</p>` : ""}
+  ${ci.error ? `<p class="reason tone-bad">${esc(ci.error)}</p>` : ""}
+  <div class="toolbar">${buttons.join("")}</div>
+  ${rows.join("\n")}
+  ${coderabbit(ci)}
+</section>`;
+}
+
+function coderabbit(ci: CIStatus): string {
+  if (!ci.coderabbit) {
+    return "";
+  }
+  const comments = ci.comments ?? [];
+  const state = ci.coderabbit === "reviewed" ? (comments.length ? `${comments.length} comment${comments.length === 1 ? "" : "s"}` : "no comments") : ci.coderabbit === "requested" ? "review requested" : "waiting for its review";
+  const tone: Tone = ci.coderabbit !== "reviewed" ? "active" : comments.length ? "warn" : "good";
+  const rows = comments.map((f) => {
+    const loc = f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : "";
+    const open = f.file ? ` role="button" tabindex="0" data-cmd="openFile" data-arg="${esc(loc)}" title="Open ${esc(loc)}"` : "";
+    return `<div class="row comment${f.file ? "" : " static"}"${open}>
+      <span class="pill small tone-${severityTone(f.severity)}">${esc(f.severity)}</span>
+      <span class="row-main">${loc ? `<span class="row-title"><code>${esc(loc)}</code></span>` : ""}<span class="row-sub">${esc(firstLine(f.text, 240))}</span></span>
+    </div>`;
+  });
+  return `<h3>CodeRabbit <span class="pill small tone-${tone}">${esc(state)}</span></h3>${rows.join("\n")}`;
+}
+
+function usageCard(s: Snapshot, now: number): string {
+  const r = s.run;
+  const lim = s.limits ?? {};
+  const num = (k: string) => (typeof lim[k] === "number" ? (lim[k] as number) : 0);
+  const meters: string[] = [];
+  meters.push(meter("Turns", r.total_turns, num("max_total_turns"), String(r.total_turns)));
+  const start = r.started_at ?? r.created_at;
+  const end = r.finished_at ? new Date(r.finished_at).getTime() : now;
+  const minutes = Math.max(0, Math.round((end - new Date(start).getTime()) / 60000));
+  meters.push(meter("Minutes", minutes, num("max_run_minutes"), `${minutes}m`));
+  const rev = Math.max(0, ...(s.tasks ?? []).filter((t) => t.kind === "implement").map((t) => t.revision));
+  if (rev > 0) {
+    meters.push(meter("Review rounds", rev, num("max_review_revisions"), String(rev)));
+  }
+  if (r.cost_known) {
+    meters.push(meter("Cost", r.cost_usd, num("max_cost_usd"), `$${r.cost_usd.toFixed(2)}`));
+  }
+  const active = !isTerminal(r.status);
+  return `<section class="card">
+  <h2>Usage &amp; limits${active ? `<span class="grow"></span>${button("Extend…", "extend", { kind: "ghost" })}` : ""}</h2>
+  ${meters.join("\n")}
+  <p class="muted small">Limits come from the team file when the run started. Edit them for new runs in Team settings.</p>
+</section>`;
+}
+
+function meter(label: string, value: number, max: number, shown: string): string {
+  if (!max) {
+    return `<div class="meter"><span class="meter-label">${esc(label)}</span><span class="meter-value">${esc(shown)} <span class="muted">· no limit</span></span></div>`;
+  }
+  const pct = Math.min(100, Math.round((value / max) * 100));
+  const tone: Tone = pct >= 100 ? "bad" : pct >= 80 ? "warn" : "active";
+  const maxShown = label === "Cost" ? `$${max.toFixed(2)}` : label === "Minutes" ? `${max}m` : String(max);
+  return `<div class="meter"><span class="meter-label">${esc(label)}</span><span class="meter-value">${esc(shown)} <span class="muted">/ ${esc(maxShown)}</span></span><span class="bar"><span class="fill tone-${tone}" style="width:${pct}%"></span></span></div>`;
+}
+
+const ROLE_SYM: Record<string, string> = { planner: "◇", developer: "⌘", reviewer: "◎" };
+
+function agentsCard(s: Snapshot): string {
+  const agents = s.agents ?? [];
+  if (agents.length === 0) {
+    return "";
+  }
+  return `<section class="card">
+  <h2>Agents <span class="count">${agents.length}</span></h2>
+  ${agents.map((a) => agentRow(s, a)).join("\n")}
+</section>`;
+}
+
+function agentRow(s: Snapshot, a: Agent): string {
+  const task = s.tasks?.find((t) => t.id === a.current_task);
+  const tone: Tone = a.state === "running" ? "active" : a.state === "blocked" ? "warn" : a.state.startsWith("waiting") ? "warn" : "none";
+  const sub = [a.backend + (a.model ? ` · ${a.model}` : ""), `${a.turn_count} turn${a.turn_count === 1 ? "" : "s"}`, a.cost_known ? `$${a.cost_usd.toFixed(2)}` : "", task ? `on #${task.seq}` : ""].filter(Boolean).join(" · ");
+  return `<div class="row" role="button" tabindex="0" data-cmd="messageAgent" data-arg="${esc(a.id)}" title="${esc(a.state_reason || `Message ${a.name}`)}">
+    <span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? a.name.slice(0, 1).toUpperCase())}</span>
+    <span class="row-main"><span class="row-title">${esc(a.name)} <span class="muted small">${esc(a.role)}</span></span><span class="row-sub">${esc(sub)}</span></span>
+    <span class="pill small tone-${tone}">${esc(a.state.replace(/_/g, " "))}</span>
+  </div>`;
+}
+
+// ---- team settings -----------------------------------------------------------
+
+type FieldKind = "bool" | "int" | "number" | "enum" | "text" | "list" | "textarea" | "map";
+
+interface Field {
+  path: string[];
+  label: string;
+  kind: FieldKind;
+  help?: string;
+  choices?: string[];
+  /** Whether an empty choice ("default") is offered. */
+  blank?: boolean;
+  min?: number;
+  placeholder?: string;
+  /** Agent fields shown only for some backends. */
+  only?: string[];
+  not?: string[];
+  /** Effort: choices depend on the backend. */
+  effort?: boolean;
+  /** Required keys cannot be removed from the file. */
+  required?: boolean;
+  /** Map fields: the separator between a key and its value on a line. */
+  sep?: string;
+  /** The value must reference an environment variable as ${NAME}. */
+  ref?: boolean;
+}
+
+interface Section {
+  id: string;
+  title: string;
+  note?: string;
+  fields: Field[];
+}
+
+function teamSections(info: TeamInfo): Section[] {
+  const c = info.choices;
+  return [
+    {
+      id: "workflow",
+      title: "Workflow",
+      fields: [
+        { path: ["workflow", "approve_plan"], label: "Approve plans", kind: "bool", help: "Ask you to approve the plan before building starts." },
+        { path: ["workflow", "checks"], label: "Checks", kind: "list", help: "Commands every candidate must pass, one per line (for example go test ./...)." },
+        { path: ["workflow", "require_checks"], label: "Require passing checks", kind: "bool", help: "Reviewers can approve only after the checks pass." },
+        { path: ["workflow", "review_quorum"], label: "Review quorum", kind: "enum", choices: c.review_quorum, help: "With several reviewers: how many must approve." },
+        { path: ["workflow", "draft_pull_request"], label: "Open a draft pull request", kind: "bool", help: "Push the branch and open a draft pull request once the work is approved." },
+        { path: ["workflow", "approve_publication"], label: "Approve publishing", kind: "bool", help: "Ask before pushing or opening the pull request." },
+      ],
+    },
+    {
+      id: "ci",
+      title: "CI after publishing",
+      note: "Used when crew opens a draft pull request.",
+      fields: [
+        { path: ["workflow", "ci", "watch"], label: "Watch CI", kind: "bool", help: "Keep the run open and follow the pull request's checks until they finish." },
+        { path: ["workflow", "ci", "on_failure"], label: "When CI fails", kind: "enum", choices: c.on_failure, help: "ask: you approve before the failure goes to the developer · auto: send it right away · off: finish the run." },
+        { path: ["workflow", "ci", "max_fix_attempts"], label: "Fix attempts", kind: "int", min: 1, help: "CI fixes per run before crew stops trying." },
+        { path: ["workflow", "ci", "required"], label: "Required checks", kind: "list", help: "Check names that decide the result, one per line. Empty means every check except skipped ones." },
+        { path: ["workflow", "ci", "coderabbit"], label: "CodeRabbit on the pull request", kind: "enum", choices: c.coderabbit, help: "wait: treat the CodeRabbit app's review comments as findings · request: also ask for the review with @coderabbitai review." },
+        { path: ["workflow", "ci", "timeout_minutes"], label: "Timeout (minutes)", kind: "int", min: 1, help: "Stop watching when the checks take longer." },
+        { path: ["workflow", "ci", "poll_seconds"], label: "Poll interval (seconds)", kind: "int", min: 1 },
+      ],
+    },
+    {
+      id: "limits",
+      title: "Limits",
+      note: "A run that reaches a limit stops and asks you; Extend Limits continues it.",
+      fields: [
+        { path: ["limits", "max_review_revisions"], label: "Review revisions", kind: "int", min: 1, help: "Review rounds a task may take before the run stops." },
+        { path: ["limits", "max_total_turns"], label: "Total turns", kind: "int", min: 1, help: "Agent turns across the whole run." },
+        { path: ["limits", "max_run_minutes"], label: "Run minutes", kind: "int", min: 1, help: "Wall-clock time for the run." },
+        { path: ["limits", "max_cost_usd"], label: "Cost (USD)", kind: "number", min: 0, placeholder: "no limit", help: "Stop when the run's known cost passes this. Empty means no limit." },
+        { path: ["limits", "max_turn_minutes"], label: "Turn minutes", kind: "int", min: 1, help: "Time one agent turn may take." },
+        { path: ["limits", "max_steps_per_turn"], label: "Steps per turn", kind: "int", min: 1 },
+        { path: ["limits", "max_idle_turns"], label: "Idle turns", kind: "int", min: 1, help: "Turns without progress before an agent is stopped." },
+        { path: ["limits", "question_timeout_minutes"], label: "Question timeout (minutes)", kind: "int", min: 1, help: "How long agents wait for your answer." },
+      ],
+    },
+    {
+      id: "execution",
+      title: "Execution",
+      fields: [
+        { path: ["data_policy"], label: "Data policy", kind: "enum", choices: c.data_policy, help: "local_only keeps code on local models; mixed also allows cloud agents." },
+        { path: ["execution", "mode"], label: "Mode", kind: "enum", choices: c.mode, help: "container runs commands in a container; local runs them on this machine." },
+        { path: ["execution", "network"], label: "Container network", kind: "enum", choices: c.network },
+        { path: ["execution", "image"], label: "Container image", kind: "text", placeholder: "debian:bookworm-slim" },
+        { path: ["execution", "cpus"], label: "Container CPUs", kind: "text", placeholder: "no limit" },
+        { path: ["execution", "memory"], label: "Container memory", kind: "text", placeholder: "no limit" },
+        { path: ["execution", "max_concurrent_turns"], label: "Concurrent turns", kind: "int", min: 1 },
+        { path: ["execution", "max_writers_per_run"], label: "Writers per run", kind: "int", min: 1 },
+        { path: ["execution", "command_timeout_seconds"], label: "Command timeout (seconds)", kind: "int", min: 1 },
+        { path: ["execution", "max_output_kb"], label: "Command output (KB)", kind: "int", min: 1 },
+      ],
+    },
+    {
+      id: "publish",
+      title: "Publishing",
+      fields: [
+        { path: ["publish", "remote"], label: "Remote", kind: "text", placeholder: "origin" },
+        { path: ["publish", "base"], label: "Base branch", kind: "text", placeholder: "the remote's default branch" },
+        { path: ["publish", "token_env"], label: "Token variable", kind: "text", placeholder: "GH_TOKEN", help: "The name of the environment variable that holds the token, never the token itself." },
+      ],
+    },
+    {
+      id: "inference",
+      title: "Local inference",
+      fields: [
+        { path: ["inference", "max_concurrent_requests_per_ollama_endpoint"], label: "Requests per Ollama endpoint", kind: "int", min: 1 },
+        { path: ["inference", "approved_local_endpoints"], label: "Approved local endpoints", kind: "list", help: "Endpoints local_only runs may use, one per line." },
+      ],
+    },
+  ];
+}
+
+function agentFields(name: string, role: string, info: TeamInfo): Field[] {
+  const c = info.choices;
+  const p = (...k: string[]) => ["agents", name, ...k];
+  const effortBackends = Object.keys(c.effort ?? {});
+  // CodeRabbit only reviews.
+  const backends = role === "reviewer" ? c.backends : c.backends.filter((b) => b !== "coderabbit");
+  return [
+    { path: p("backend"), label: "Backend", kind: "enum", choices: backends, required: true },
+    { path: p("model"), label: "Model", kind: "text", placeholder: "the backend's default", not: ["coderabbit"] },
+    { path: p("effort"), label: "Reasoning effort", kind: "enum", blank: true, effort: true, only: effortBackends },
+    { path: p("options", "gate"), label: "Request changes at", kind: "enum", choices: c.gate, blank: true, only: ["coderabbit"], help: "Findings at or above this severity request changes (default major)." },
+    { path: p("max_turn_minutes"), label: "Turn minutes", kind: "int", min: 1, placeholder: "the team's limit", help: "Overrides the team's turn limit for this agent." },
+    { path: p("endpoint"), label: "Endpoint", kind: "text", placeholder: "the backend's default", only: ["ollama", "grok"] },
+    { path: p("api_key_env"), label: "API key variable", kind: "text", placeholder: "XAI_API_KEY", help: "The name of the environment variable that holds the key, never the key itself.", only: ["grok"] },
+    { path: p("instructions"), label: "Instructions", kind: "textarea", placeholder: "Extra instructions for this agent" },
+  ];
+}
+
+function get(obj: unknown, path: string[]): unknown {
+  let v: unknown = obj;
+  for (const k of path) {
+    if (v === null || typeof v !== "object") {
+      return undefined;
+    }
+    v = (v as Record<string, unknown>)[k];
+  }
+  return v;
+}
+
+function sourceBadge(src: string | undefined): string {
+  if (!src || src === "default") {
+    return `<span class="badge" title="Not set in the team file; crew's default applies">default</span>`;
+  }
+  if (src.startsWith("env:")) {
+    return `<span class="badge env" title="The environment variable ${esc(src.slice(4))} overrides the team file">${esc(src.slice(4))}</span>`;
+  }
+  if (src.startsWith("file:")) {
+    return `<span class="badge set" title="Set in the team file">set</span>`;
+  }
+  return `<span class="badge">${esc(src)}</span>`;
+}
+
+function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): string {
+  const key = f.path.join(".");
+  const value = get(team, f.path);
+  const src = team.sources?.[key];
+  const id = "f-" + key.replace(/[^A-Za-z0-9_-]/g, "_");
+  let input = "";
+  switch (f.kind) {
+    case "bool":
+      input = `<label class="switch"><input type="checkbox" id="${esc(id)}"${value === true ? " checked" : ""}><span class="slider"></span><span class="switch-text">${value === true ? "on" : "off"}</span></label>`;
+      break;
+    case "int":
+    case "number": {
+      const v = typeof value === "number" && (value !== 0 || f.kind === "int") ? String(value) : "";
+      input = `<input type="number" id="${esc(id)}"${attrs({ min: f.min, step: f.kind === "int" ? 1 : "any", placeholder: f.placeholder, value: v })}>`;
+      break;
+    }
+    case "enum": {
+      let choices = f.choices ?? [];
+      if (f.effort) {
+        choices = info.choices.effort?.[backend ?? ""] ?? [];
+      }
+      const cur = typeof value === "string" ? value : "";
+      const opts = [...(f.blank || !cur ? [`<option value="">${f.blank ? "default" : ""}</option>`] : []), ...choices.map((ch) => `<option${attrs({ value: ch, selected: ch === cur })}>${esc(ch)}</option>`)];
+      if (cur && !choices.includes(cur)) {
+        opts.push(`<option value="${esc(cur)}" selected>${esc(cur)}</option>`);
+      }
+      input = `<select id="${esc(id)}">${opts.join("")}</select>`;
+      break;
+    }
+    case "text":
+      input = `<input type="text" id="${esc(id)}"${attrs({ placeholder: f.placeholder, value: typeof value === "string" ? value : value === undefined || value === null ? "" : String(value), spellcheck: "false" })}>`;
+      break;
+    case "list": {
+      const lines = Array.isArray(value) ? value.map(String) : [];
+      input = `<textarea id="${esc(id)}" rows="${Math.max(2, Math.min(8, lines.length + 1))}" spellcheck="false"${attrs({ placeholder: f.placeholder ?? "one per line" })}>${esc(lines.join("\n"))}</textarea>`;
+      break;
+    }
+    case "textarea":
+      input = `<textarea id="${esc(id)}" rows="3"${attrs({ placeholder: f.placeholder })}>${esc(typeof value === "string" ? value : "")}</textarea>`;
+      break;
+    case "map": {
+      const m = mapOf(value);
+      const lines = Object.keys(m).map((k) => `${k}${f.sep ?? "="}${m[k]}`);
+      input = `<textarea id="${esc(id)}" rows="${Math.max(2, Math.min(6, lines.length + 1))}" spellcheck="false"${attrs({ placeholder: f.placeholder })}>${esc(lines.join("\n"))}</textarea>`;
+      break;
+    }
+  }
+  const orig = origValue(f, value);
+  // A map's entries are recorded one by one ("…env.NAME").
+  const fromFile = (k: string) => team.sources?.[k]?.startsWith("file:") || Object.entries(team.sources ?? {}).some(([sk, sv]) => sk.startsWith(k + ".") && sv.startsWith("file:"));
+  const canReset = !f.required && fromFile(key);
+  const hidden = backend !== undefined && ((f.only && !f.only.includes(backend)) || (f.not && f.not.includes(backend)));
+  return `<div${attrs({
+    class: `field${hidden ? " hidden" : ""}`,
+    "data-path": JSON.stringify(f.path),
+    "data-kind": f.kind,
+    "data-sep": f.sep,
+    "data-ref": f.ref,
+    "data-orig": JSON.stringify(orig),
+    "data-min": f.min,
+    "data-only": f.only?.join(","),
+    "data-not": f.not?.join(","),
+    "data-effort": f.effort,
+    "data-search": `${f.label} ${key} ${f.help ?? ""}`.toLowerCase(),
+  })}>
+    <div class="field-head"><label for="${esc(id)}">${esc(f.label)}</label>${sourceBadge(src ?? (fromFile(key) ? "file:" : undefined))}${canReset ? `<button class="icon-btn reset" data-reset title="Remove it from the team file so the default applies">↺</button>` : ""}<code class="key">${esc(key)}</code></div>
+    <div class="field-input">${input}</div>
+    ${f.help ? `<p class="help">${esc(f.help)}</p>` : ""}
+    <p class="error-text"></p>
+  </div>`;
+}
+
+/** The value as the page's script reads it back from an untouched input. */
+function origValue(f: Field, value: unknown): unknown {
+  switch (f.kind) {
+    case "bool":
+      return value === true;
+    case "int":
+      return typeof value === "number" ? value : null;
+    case "number":
+      return typeof value === "number" && value !== 0 ? value : null;
+    case "list":
+      return Array.isArray(value) && value.length ? value.map(String) : null;
+    case "enum":
+    case "text":
+    case "textarea":
+      return typeof value === "string" && value !== "" ? value : null;
+    case "map": {
+      const m = mapOf(value);
+      return Object.keys(m).length ? m : null;
+    }
+  }
+}
+
+/** A map of strings with its keys in order, as the page's script builds it. */
+function mapOf(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const k of Object.keys(value).sort()) {
+      out[k] = String((value as Record<string, unknown>)[k] ?? "");
+    }
+  }
+  return out;
+}
+
+// ---- MCP servers -------------------------------------------------------------------
+
+function serverFields(name: string, s: MCPServer): Field[] {
+  const p = (...k: string[]) => ["mcp_servers", name, ...k];
+  const http: Field[] = [
+    { path: p("url"), label: "URL", kind: "text", required: true, placeholder: "https://jenkins.example.com/mcp-server/mcp", help: "The server's streamable HTTP endpoint. No credentials in the URL." },
+    { path: p("basic_auth", "user"), label: "Basic auth user", kind: "text", placeholder: "${JENKINS_USER}", help: "For Jenkins: the user name, or a ${NAME} reference." },
+    { path: p("basic_auth", "password"), label: "Basic auth password", kind: "text", ref: true, placeholder: "${JENKINS_API_TOKEN}", help: "A ${NAME} reference to the API token, never the token itself." },
+    { path: p("headers"), label: "Headers", kind: "map", sep: ": ", placeholder: "Authorization: Bearer ${GITHUB_TOKEN}", help: "One per line as Name: value. Credentials only as ${NAME} references." },
+  ];
+  const stdio: Field[] = [
+    { path: p("command"), label: "Command", kind: "text", required: true, placeholder: "github-mcp-server", help: "The program that serves MCP on stdin and stdout." },
+    { path: p("args"), label: "Arguments", kind: "list", help: "One per line." },
+    { path: p("env"), label: "Environment", kind: "map", sep: "=", placeholder: "GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PERSONAL_ACCESS_TOKEN}", help: "One per line as NAME=value. The server inherits no secret-looking variables; pass the ones it needs here as ${NAME}." },
+  ];
+  return [
+    ...(s.url ? http : stdio),
+    { path: p("agents"), label: "Agents", kind: "list", placeholder: "every agent", help: "Agent names or roles that may use the server, one per line. Empty means every agent." },
+    { path: p("allow"), label: "Allow", kind: "list", placeholder: "get*", help: "Tool-name globs that run without asking." },
+    { path: p("approve"), label: "Approve", kind: "list", placeholder: "merge_*", help: "Tools that always wait for your approval." },
+    { path: p("deny"), label: "Deny", kind: "list", help: "Tools hidden from agents." },
+    { path: p("read_only"), label: "Read-only", kind: "bool", help: "Hide every tool that would need your approval." },
+    { path: p("local"), label: "Local", kind: "bool", help: "The server and everything it talks to stay on this machine (required under local_only)." },
+    { path: p("timeout_seconds"), label: "Call timeout (seconds)", kind: "int", min: 1, help: "Time limit for each tool call (at most 600)." },
+  ];
+}
+
+function serverCard(name: string, s: MCPServer, team: Team, info: TeamInfo): string {
+  const kind = s.url ? "http" : "stdio";
+  const target = s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
+  const refs = serverEnvRefs(s);
+  return `<div class="agent-card server-card" data-server="${esc(name)}" data-path="${esc(JSON.stringify(["mcp_servers", name]))}">
+    <div class="agent-head"><span class="avatar server">⚙</span><b>${esc(name)}</b><span class="pill small tone-none">${kind}</span><span class="grow"></span>
+      <button class="btn ghost small" data-cmd="listTools" data-arg="${esc(name)}" title="Connect and list the server's tools with their policy (crew mcp)">List tools</button>
+      <button class="btn danger small" data-remove-server title="Remove this server from the team file">Remove</button></div>
+    <p class="muted small target" title="${esc(target)}">${esc(target)}</p>
+    ${refs.length ? `<p class="muted small">Reads ${refs.map((r) => `<code>${esc(r)}</code>`).join(", ")} from the environment crew runs in.</p>` : ""}
+    <p class="removed-note">Removed from the team file when you save.</p>
+    <div class="server-fields">${serverFields(name, s)
+      .map((f) => fieldHtml(f, team, info))
+      .join("\n")}</div>
+  </div>`;
+}
+
+function toolsSection(team: Team, info: TeamInfo): string {
+  const servers = team.mcp_servers ?? {};
+  const names = Object.keys(servers).sort();
+  const cards = names.map((n) => serverCard(n, servers[n] ?? {}, team, info));
+  const add = [button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }), button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }), button("Add another server…", "addServer", { arg: "other", kind: "ghost" })];
+  return `<section class="card settings" id="tools"><h2>Tools (MCP servers) <span class="count">${names.length}</span></h2>
+  <p class="muted small">Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables; their values never go in the file.</p>
+  <div class="toolbar">${add.join("")}</div>
+  ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, or GitHub for issues, pull requests and Actions.</p>`}
+</section>`;
+}
+
+/** The team settings page's content. */
+export function teamPage(info: TeamInfo): string {
+  const head = `<header class="hero">
+  <div class="hero-top"><span class="pill tone-${info.valid ? "good" : info.exists ? "bad" : "dim"}">${info.valid ? "valid" : info.exists ? "has problems" : "missing"}</span><span class="grow"></span>
+    ${info.exists ? button("Open team.yaml", "open", { kind: "ghost" }) : ""}${button("Reload", "reload", { kind: "ghost" })}</div>
+  <h1>Team settings</h1>
+  <div class="meta"><span><code>${esc(info.path)}</code></span></div>
+  <p class="muted">Changes apply to runs you start after saving; comments and formatting in the file stay as they are. A running run keeps its settings: use <a href="#" data-cmd="extendHelp">Extend Limits</a> to give it more turns, time or review rounds.</p>
+</header>`;
+  if (!info.exists) {
+    return `${head}<section class="card attention"><h2>No team file</h2><p>This folder has no team.yaml yet.</p><div class="toolbar">${button("Create team.yaml…", "init", { kind: "primary" })}</div></section>`;
+  }
+  const problems = info.problems?.length
+    ? `<section class="card problems"><h2>Problems in the team file</h2><ul>${info.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul><p class="muted small">Fix them here or in the file. Saving is refused while the result is invalid.</p></section>`
+    : "";
+  const team = info.team;
+  if (!team) {
+    return `${head}${problems}`;
+  }
+  const sections = teamSections(info);
+  const nav = [`<a href="#" data-jump="agents">Agents</a>`, `<a href="#" data-jump="tools">Tools</a>`, ...sections.map((s) => `<a href="#" data-jump="${esc(s.id)}">${esc(s.title)}</a>`)].join("");
+  const body: string[] = [];
+  const order = team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {});
+  const cards = order
+    .filter((n) => team.agents?.[n])
+    .map((n) => {
+      const a = team.agents[n];
+      return `<div class="agent-card" data-agent="${esc(n)}">
+      <div class="agent-head"><span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? n.slice(0, 1).toUpperCase())}</span><b>${esc(n)}</b><span class="muted">${esc(a.role)}</span></div>
+      ${agentFields(n, a.role, info)
+        .map((f) => fieldHtml(f, team, info, a.backend))
+        .join("\n")}
+    </div>`;
+    });
+  body.push(`<section class="card settings" id="agents"><h2>Agents <span class="count">${cards.length}</span></h2><div class="agents">${cards.join("\n")}</div></section>`);
+  body.push(toolsSection(team, info));
+  for (const s of sections) {
+    body.push(`<section class="card settings" id="${esc(s.id)}"><h2>${esc(s.title)}</h2>${s.note ? `<p class="muted small">${esc(s.note)}</p>` : ""}<div class="fields">${s.fields.map((f) => fieldHtml(f, team, info)).join("\n")}</div></section>`);
+  }
+  return `${head}
+${problems}
+<div class="settings-nav"><input type="search" id="filter" placeholder="Filter settings" aria-label="Filter settings">${nav}</div>
+${body.join("\n")}
+<p class="muted small none-match hidden">No setting matches the filter.</p>`;
+}

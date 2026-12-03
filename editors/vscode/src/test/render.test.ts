@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AgentEvent, Snapshot, Task, groupByStage, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
-import { pipeline, renderTimeline } from "../render";
+import { ciCard, esc, runPage, teamPage } from "../html";
+import { AgentEvent, Snapshot, Task, TeamInfo, ciCounts, ciMark, currentStage, groupByStage, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
+import { pipeline, renderRun, renderTimeline } from "../render";
 
 function task(seq: number, kind: Task["kind"], state: Task["state"], extra: Partial<Task> = {}): Task {
   return {
@@ -108,4 +109,180 @@ test("consecutive tool calls collapse into one line", () => {
   assert.match(md, /Reading the code\./);
   assert.match(md, /\*\*developer → reviewer\*\*/);
   assert.match(md, /package a/);
+});
+
+function ciSnap(): Snapshot {
+  const s = snap([task(1, "plan", "completed"), task(2, "implement", "completed", { revision: 2 }), task(3, "review", "completed")]);
+  s.run.goal = 'Fix <img src=x onerror="alert(1)"> handling';
+  s.run.pr_url = "https://github.com/example/repo/pull/7";
+  s.limits = { max_total_turns: 60, max_run_minutes: 90 };
+  s.approvals = [{ id: "ap1", kind: "ci_fix", action: "Send the CI failure on PR #7 (CI / test) to developer for a fix", target: "", requester: "ci", status: "pending", created_at: "2026-12-01T10:04:00Z" }];
+  s.ci = {
+    pr_url: "https://github.com/example/repo/pull/7",
+    pr: 7,
+    commit: "9f8e7d6c5b4a",
+    attempt: 2,
+    state: "failed",
+    summary: "1 of 3 checks failed",
+    checks: [
+      { name: "build", workflow: "CI", status: "passed", conclusion: "SUCCESS", required: true },
+      { name: "test", workflow: "CI", status: "failed", conclusion: "FAILURE", link: "https://github.com/example/repo/actions/runs/2", required: true },
+      { name: "docs", status: "skipped", required: false },
+    ],
+    coderabbit: "reviewed",
+    comments: [{ severity: "major", file: "a.go", line: 3, text: "Check the error." }],
+    log_artifact: "art1",
+    started_at: "2026-12-01T10:01:00Z",
+    updated_at: "2026-12-01T10:04:00Z",
+  };
+  return s;
+}
+
+test("CI shows in the pipeline and the overview", () => {
+  const s = ciSnap();
+  assert.deepEqual(ciCounts(s.ci!), { passed: 1, failed: 1, pending: 0, total: 2 });
+  assert.equal(ciMark(s.ci!).word, "failed");
+  assert.equal(pipeline(s), "Plan ✓ done › Build ✓ done rev 2 › Review ✓ done › CI ✗ failed try 2 › Result running");
+  s.ci!.state = "running";
+  s.ci!.checks![1].status = "running";
+  assert.equal(ciMark(s.ci!).word, "1/2");
+  assert.match(renderRun(ciSnap()), /## CI — PR \\#7 · try 2[\s\S]*\| ✗ \| \[CI \/ test\]\(https:\/\/github.com\/example\/repo\/actions\/runs\/2\) \| failed \|/);
+  assert.equal(currentStage(s), "CI");
+});
+
+test("the run dashboard escapes text and offers the decisions", () => {
+  const html = runPage(ciSnap(), { live: true, now: Date.parse("2026-12-01T10:05:00Z") });
+  assert.ok(!html.includes("<img"), "the goal is escaped");
+  assert.ok(html.includes("Fix &lt;img src=x onerror=&quot;alert(1)&quot;&gt; handling"));
+  assert.match(html, /data-cmd="approve" data-arg="ap1">Send to developer</);
+  assert.match(html, /data-cmd="reject" data-arg="ap1">Leave it</);
+  assert.match(html, /data-cmd="openUrl" data-arg="https:\/\/github.com\/example\/repo\/actions\/runs\/2"/);
+  assert.match(html, /data-cmd="openFile" data-arg="a.go:3"/);
+  assert.match(html, /data-cmd="ciLog"/);
+  assert.match(html, /<span class="meter-label">Turns<\/span><span class="meter-value">3 <span class="muted">\/ 60/);
+  assert.match(html, /class="live"/);
+  assert.equal(ciCard(snap([])), "", "no CI card before publishing");
+});
+
+function teamInfo(): TeamInfo {
+  return {
+    path: "/repo/team.yaml",
+    exists: true,
+    hash: "h1",
+    valid: true,
+    choices: {
+      backends: ["claude-code", "codex", "coderabbit", "mock"],
+      roles: ["planner", "developer", "reviewer"],
+      data_policy: ["mixed", "local_only"],
+      review_quorum: ["all", "majority", "any"],
+      on_failure: ["ask", "auto", "off"],
+      coderabbit: ["off", "wait", "request"],
+      gate: ["critical", "major", "minor", "trivial", "info"],
+      mode: ["container", "local"],
+      network: ["none", "bridge"],
+      effort: { "claude-code": ["low", "high"], codex: ["low", "high", "ultra"] },
+    },
+    team: {
+      schema_version: 1,
+      data_policy: "mixed",
+      agents: {
+        planner: { role: "planner", backend: "claude-code", model: "opus", effort: "high" },
+        reviewer: { role: "reviewer", backend: "coderabbit", options: { gate: "minor" } },
+      },
+      workflow: { approve_plan: true, checks: ["go test ./..."], ci: { watch: true, on_failure: "ask", max_fix_attempts: 2 } },
+      execution: { mode: "local" },
+      limits: { max_review_revisions: 3, max_total_turns: 60 },
+      inference: {},
+      publish: { remote: "origin" },
+      agent_order: ["planner", "reviewer"],
+      sources: {
+        "agents.planner.backend": "file:/repo/team.yaml",
+        "agents.planner.model": "file:/repo/team.yaml",
+        "agents.planner.effort": "file:/repo/team.yaml",
+        "agents.reviewer.backend": "file:/repo/team.yaml",
+        "agents.reviewer.options.gate": "file:/repo/team.yaml",
+        "limits.max_review_revisions": "file:/repo/team.yaml",
+        "limits.max_total_turns": "default",
+        "execution.mode": "env:CREW_EXECUTION_MODE",
+      },
+    },
+  };
+}
+
+test("the team settings page shows values, sources and backend-specific fields", () => {
+  const html = teamPage(teamInfo());
+  const field = (key: string) => {
+    const i = html.indexOf(`data-path="${esc(JSON.stringify(key.split(".")))}"`);
+    assert.ok(i >= 0, `no field ${key}`);
+    return html.slice(html.lastIndexOf("<div", i), html.indexOf('<p class="error-text">', i));
+  };
+  assert.match(field("limits.max_review_revisions"), /value="3"/);
+  assert.match(field("limits.max_review_revisions"), /data-reset/, "values set in the file can be reset");
+  assert.doesNotMatch(field("limits.max_total_turns"), /data-reset/, "defaults cannot");
+  assert.match(field("limits.max_total_turns"), />default</);
+  assert.doesNotMatch(field("agents.planner.backend"), /data-reset/, "the backend is required");
+  assert.doesNotMatch(field("agents.planner.backend"), /value="coderabbit"/, "only reviewers get CodeRabbit");
+  assert.match(field("agents.reviewer.backend"), /value="coderabbit" selected/);
+  assert.match(field("agents.reviewer.model"), /class="field hidden"/, "CodeRabbit takes no model");
+  assert.match(field("agents.reviewer.options.gate"), /value="minor" selected/);
+  assert.match(field("agents.planner.options.gate"), /class="field hidden"/);
+  assert.match(field("agents.planner.effort"), /value="high" selected/);
+  assert.match(field("execution.mode"), /CREW_EXECUTION_MODE/);
+  assert.match(field("workflow.checks"), />go test \.\/\.\.\.<\/textarea>/);
+  assert.match(field("workflow.approve_plan"), / checked/);
+  assert.ok(field("workflow.checks").includes(`data-orig="${esc(JSON.stringify(["go test ./..."]))}"`));
+
+  const missing = teamPage({ ...teamInfo(), exists: false, valid: false, team: null });
+  assert.match(missing, /data-cmd="init"/);
+  const broken = teamPage({ ...teamInfo(), valid: false, problems: ["agents.x.backend: unknown <backend>"] });
+  assert.match(broken, /Problems in the team file[\s\S]*unknown &lt;backend&gt;/);
+});
+
+test("the Tools section edits MCP servers by kind", () => {
+  const info = teamInfo();
+  const team = info.team!;
+  team.mcp_servers = {
+    jenkins: { url: "https://ci.example.org/mcp-server/mcp", basic_auth: { user: "${JENKINS_USER}", password: "${JENKINS_API_TOKEN}" }, allow: ["get*", "search*"] },
+    github: { command: "github-mcp-server", args: ["stdio"], env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}", A: "1" } },
+  };
+  team.sources = {
+    ...team.sources,
+    "mcp_servers.jenkins.url": "file:/repo/team.yaml",
+    "mcp_servers.jenkins.basic_auth.user": "file:/repo/team.yaml",
+    "mcp_servers.github.env.A": "file:/repo/team.yaml",
+  };
+  const html = teamPage(info);
+  const at = (key: string[]) => html.indexOf(`data-path="${esc(JSON.stringify(key))}"`);
+  const field = (...key: string[]) => {
+    const i = at(key);
+    assert.ok(i >= 0, `no field ${key.join(".")}`);
+    return html.slice(html.lastIndexOf("<div", i), html.indexOf('<p class="error-text">', i));
+  };
+  assert.match(html, /data-jump="tools"/);
+  assert.match(html, /<section class="card settings" id="tools"><h2>Tools \(MCP servers\) <span class="count">2<\/span>/);
+  for (const kind of ["jenkins", "github", "other"]) {
+    assert.ok(html.includes(`data-cmd="addServer" data-arg="${kind}"`), `add ${kind}`);
+  }
+  assert.ok(html.indexOf('data-server="github"') < html.indexOf('data-server="jenkins"'), "servers in name order");
+  assert.match(html, /data-cmd="listTools" data-arg="jenkins"/);
+  assert.match(html, /data-server="jenkins"[^>]*>[\s\S]*?data-remove-server/);
+
+  // An HTTP server gets URL, basic auth and headers; a command server gets command, args and env.
+  assert.match(field("mcp_servers", "jenkins", "url"), /value="https:\/\/ci\.example\.org\/mcp-server\/mcp"/);
+  assert.doesNotMatch(field("mcp_servers", "jenkins", "url"), /data-reset/, "the URL is required");
+  assert.match(field("mcp_servers", "jenkins", "basic_auth", "password"), /data-ref/);
+  assert.ok(field("mcp_servers", "jenkins", "basic_auth", "password").includes("value=\"${JENKINS_API_TOKEN}\""));
+  assert.match(field("mcp_servers", "jenkins", "headers"), /data-kind="map"/);
+  assert.equal(at(["mcp_servers", "jenkins", "command"]), -1);
+  assert.equal(at(["mcp_servers", "github", "url"]), -1);
+  assert.match(field("mcp_servers", "github", "command"), /value="github-mcp-server"/);
+  assert.ok(field("mcp_servers", "github", "env").includes(">A=1\nGITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_PERSONAL_ACCESS_TOKEN}</textarea>"), "env lines in key order");
+  assert.match(field("mcp_servers", "github", "env"), /data-sep="="/);
+  assert.match(field("mcp_servers", "github", "env"), /data-reset/, "a map with entries from the file can be reset");
+  assert.match(field("mcp_servers", "github", "env"), /class="badge set"/);
+  assert.match(field("mcp_servers", "jenkins", "allow"), />get\*\nsearch\*<\/textarea>/);
+  assert.match(html, /Reads <code>JENKINS_USER<\/code>, <code>JENKINS_API_TOKEN<\/code>/);
+
+  delete team.mcp_servers;
+  assert.match(teamPage(info), /No servers yet/);
 });

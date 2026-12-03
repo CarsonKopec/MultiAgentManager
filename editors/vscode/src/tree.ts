@@ -4,20 +4,34 @@ import * as vscode from "vscode";
 import {
   Agent,
   Approval,
+  CIStatus,
   Question,
   RunSummary,
   Snapshot,
   Stage,
   Task,
+  Tone,
   agentName,
   approvalLabel,
+  checkLabel,
+  checkMark,
+  ciDone,
+  ciMark,
+  currentStage,
+  duration,
   firstLine,
   groupByStage,
   isTerminal,
+  prLabel,
   runIcon,
+  runTone,
+  severityTone,
+  shortRev,
+  stageMark,
   stageState,
   taskIcon,
   taskTitle,
+  taskTone,
 } from "./model";
 import { pipeline } from "./render";
 import { CrewState } from "./state";
@@ -29,24 +43,28 @@ export type Node =
   | { kind: "task"; run: string; task: string }
   | { kind: "agents"; run: string }
   | { kind: "agent"; run: string; agent: string }
+  | { kind: "ci"; run: string }
+  | { kind: "check"; run: string; index: number }
+  | { kind: "coderabbit"; run: string }
+  | { kind: "comment"; run: string; index: number }
   | { kind: "approval"; run: string; approval: string }
   | { kind: "question"; run: string; question: string }
   | { kind: "info"; run?: string; text: string; icon?: string; command?: vscode.Command };
 
 const MAX_RUNS = 30;
 
-function stateColor(s: string): vscode.ThemeColor | undefined {
-  switch (s) {
-    case "completed":
-    case "pass":
+export function toneColor(t: Tone): vscode.ThemeColor | undefined {
+  switch (t) {
+    case "good":
       return new vscode.ThemeColor("testing.iconPassed");
-    case "failed":
-    case "blocked":
-    case "changes_requested":
+    case "bad":
+      return new vscode.ThemeColor("testing.iconFailed");
+    case "warn":
       return new vscode.ThemeColor("problemsWarningIcon.foreground");
-    case "running":
-    case "reviewing":
+    case "active":
       return new vscode.ThemeColor("charts.blue");
+    case "dim":
+      return new vscode.ThemeColor("disabledForeground");
   }
   return undefined;
 }
@@ -83,7 +101,17 @@ export class Items {
     const it = new vscode.TreeItem(runLabel(r), expand ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
     it.id = `run/${r.run.id}`;
     const waiting = r.pending_approvals + r.open_human_questions;
+    const snap = this.state.snapshots.get(r.run.id);
     const parts = [r.run.status as string];
+    if (snap?.ci) {
+      const m = ciMark(snap.ci);
+      parts.push(`CI ${m.sym} ${m.word}`);
+    } else if (snap && !isTerminal(r.run.status)) {
+      const stage = currentStage(snap);
+      if (stage) {
+        parts.push(stage);
+      }
+    }
     if (!isTerminal(r.run.status) && !live && r.runner !== "running") {
       parts.push("runner stopped");
     }
@@ -92,14 +120,21 @@ export class Items {
     }
     parts.push(relTime(r.run.created_at));
     it.description = parts.join(" · ");
-    it.iconPath = new vscode.ThemeIcon(waiting > 0 ? "bell-dot" : runIcon(r.run.status, live), stateColor(r.run.status));
+    it.iconPath =
+      waiting > 0
+        ? new vscode.ThemeIcon("bell-dot", toneColor("warn"))
+        : snap?.ci?.state === "failed" && !isTerminal(r.run.status)
+          ? new vscode.ThemeIcon("error", toneColor("bad"))
+          : new vscode.ThemeIcon(runIcon(r.run.status, live), toneColor(runTone(r.run.status)));
     it.contextValue = `run.${isTerminal(r.run.status) ? "done" : "active"}.${r.run.status}`;
     const tip = new vscode.MarkdownString(undefined, true);
     tip.appendMarkdown(`**${escapeMd(firstLine(r.run.goal, 200))}**\n\n`);
     tip.appendMarkdown(`\`${r.run.id}\` · ${r.run.status}${r.run.status_reason ? " — " + escapeMd(r.run.status_reason) : ""}\n\n`);
-    const snap = this.state.snapshots.get(r.run.id);
     if (snap) {
       tip.appendMarkdown(`${escapeMd(pipeline(snap))}\n\n`);
+    }
+    if (r.run.pr_url) {
+      tip.appendMarkdown(`Pull request: ${escapeMd(r.run.pr_url)}\n\n`);
     }
     tip.appendMarkdown(`Branch \`${r.run.branch}\` · ${r.run.total_turns} turns${r.run.cost_known ? ` · $${r.run.cost_usd.toFixed(2)}` : ""}\n\n`);
     tip.appendMarkdown(`${escapeMd(r.run.repo_path)}`);
@@ -112,7 +147,8 @@ export class Items {
     const it = new vscode.TreeItem(approvalLabel(a), vscode.TreeItemCollapsibleState.None);
     it.id = `${withRun ? "inbox/" : ""}approval/${run}/${a.id}`;
     it.description = `${a.requester}${withRun ? " · " + this.runName(run) : ""}`;
-    it.iconPath = new vscode.ThemeIcon(a.kind === "plan" ? "checklist" : a.kind === "publish" ? "cloud-upload" : "tools", new vscode.ThemeColor("notificationsWarningIcon.foreground"));
+    const icon = { plan: "checklist", publish: "cloud-upload", ci_fix: "github-action", tool: "tools" }[a.kind] ?? "tools";
+    it.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor("notificationsWarningIcon.foreground"));
     it.contextValue = "approval";
     const tip = new vscode.MarkdownString();
     tip.appendMarkdown(`**${escapeMd(approvalLabel(a))}** (${a.kind} approval)\n\n`);
@@ -193,11 +229,55 @@ export class RunsProvider implements vscode.TreeDataProvider<Node> {
         const active = st === "active" || st === "needs attention" || st === "waiting";
         const it = new vscode.TreeItem(n.stage, active ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         it.id = `stage/${n.run}/${n.stage}`;
-        it.description = `${st}${ts.length > 1 ? ` · ${ts.length} tasks` : ""}`;
-        it.iconPath = new vscode.ThemeIcon(
-          st === "done" ? "pass" : st === "active" ? "sync~spin" : st === "needs attention" ? "warning" : st === "waiting" ? "watch" : "circle-large-outline",
-          stateColor(st === "done" ? "completed" : st === "needs attention" ? "blocked" : st === "active" ? "running" : ""),
-        );
+        const done = ts.filter((t) => t.state === "completed").length;
+        it.description = `${st}${ts.length > 1 ? ` · ${done}/${ts.length}` : ""}`;
+        const m = stageMark(st);
+        it.iconPath = new vscode.ThemeIcon(m.icon, toneColor(m.tone));
+        return it;
+      }
+      case "ci":
+        return s?.ci ? ciItem(s, s.ci) : new vscode.TreeItem("CI");
+      case "check": {
+        const c = s?.ci?.checks?.[n.index];
+        if (!s || !c) {
+          return new vscode.TreeItem("check");
+        }
+        const m = checkMark(c);
+        const it = new vscode.TreeItem(checkLabel(c), vscode.TreeItemCollapsibleState.None);
+        it.id = `check/${n.run}/${checkLabel(c)}/${n.index}`;
+        it.description = [m.word, c.required ? "" : "optional", duration(c.started_at, c.completed_at)].filter(Boolean).join(" · ");
+        it.iconPath = new vscode.ThemeIcon(m.icon, toneColor(m.tone));
+        it.tooltip = [checkLabel(c), c.description ?? "", c.link ?? ""].filter(Boolean).join("\n");
+        it.contextValue = c.link ? "check.link" : "check";
+        if (c.link) {
+          it.command = { command: "crew.openLink", title: "Open Check", arguments: [c.link] };
+        }
+        return it;
+      }
+      case "coderabbit": {
+        const ci = s?.ci;
+        const comments = ci?.comments ?? [];
+        const it = new vscode.TreeItem("CodeRabbit", comments.length ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.None);
+        it.id = `coderabbit/${n.run}`;
+        const reviewed = ci?.coderabbit === "reviewed";
+        it.description = reviewed ? (comments.length ? `${comments.length} comment${comments.length === 1 ? "" : "s"}` : "no comments") : ci?.coderabbit === "requested" ? "review requested" : "waiting for its review";
+        it.iconPath = new vscode.ThemeIcon(reviewed ? "comment-discussion" : "loading~spin", toneColor(!reviewed ? "active" : comments.length ? "warn" : "good"));
+        return it;
+      }
+      case "comment": {
+        const f = s?.ci?.comments?.[n.index];
+        if (!f) {
+          return new vscode.TreeItem("comment");
+        }
+        const loc = f.file ? `${f.file}${f.line ? ":" + f.line : ""}` : "";
+        const it = new vscode.TreeItem(loc || firstLine(f.text, 70), vscode.TreeItemCollapsibleState.None);
+        it.id = `comment/${n.run}/${n.index}`;
+        it.description = loc ? `${f.severity} · ${firstLine(f.text, 90)}` : f.severity;
+        it.iconPath = new vscode.ThemeIcon("comment", toneColor(severityTone(f.severity)));
+        it.tooltip = new vscode.MarkdownString(`**${escapeMd(f.severity)}**${loc ? ` \`${loc}\`` : ""}\n\n${escapeMd(f.text)}`);
+        if (f.file) {
+          it.command = { command: "crew.openFileAt", title: "Open", arguments: [n.run, loc] };
+        }
         return it;
       }
       case "task": {
@@ -262,11 +342,33 @@ export class RunsProvider implements vscode.TreeDataProvider<Node> {
         for (const stage of groupByStage(s.tasks ?? []).keys()) {
           out.push({ kind: "stage", run: n.run, stage });
         }
+        if (s.ci) {
+          out.push({ kind: "ci", run: n.run });
+        }
         if ((s.agents ?? []).length > 0) {
           out.push({ kind: "agents", run: n.run });
         }
         return out;
       }
+      case "ci": {
+        const ci = s?.ci;
+        if (!ci) {
+          return [];
+        }
+        const out: Node[] = (ci.checks ?? []).map((_, index) => ({ kind: "check", run: n.run, index }));
+        if (ci.coderabbit) {
+          out.push({ kind: "coderabbit", run: n.run });
+        }
+        if (ci.log_artifact) {
+          out.push({ kind: "info", run: n.run, text: "Failure log", icon: "output", command: { command: "crew.showCILog", title: "Show CI Log", arguments: [{ kind: "run", run: n.run } satisfies Node] } });
+        }
+        if ((ci.checks ?? []).length === 0 && !ci.coderabbit) {
+          out.push({ kind: "info", run: n.run, text: ci.state === "waiting" ? "No checks reported yet" : "No checks ran", icon: "info" });
+        }
+        return out;
+      }
+      case "coderabbit":
+        return (s?.ci?.comments ?? []).map((_, index) => ({ kind: "comment", run: n.run, index }));
       case "pending":
         return s ? pendingOf(s).map((p) => (p.approval ? { kind: "approval", run: n.run, approval: p.approval.id } : { kind: "question", run: n.run, question: p.question!.id })) : [];
       case "stage":
@@ -330,7 +432,7 @@ function taskItem(s: Snapshot, t: Task, n: Node): vscode.TreeItem {
   it.id = `task/${s.run.id}/${t.id}`;
   const owner = agentName(s.agents, t.owner_agent_id);
   it.description = [t.state.replace(/_/g, " "), owner, t.revision > 1 ? `rev ${t.revision}` : ""].filter(Boolean).join(" · ");
-  it.iconPath = new vscode.ThemeIcon(taskIcon(t.state), stateColor(t.state));
+  it.iconPath = new vscode.ThemeIcon(taskIcon(t.state), toneColor(taskTone(t.state)));
   it.contextValue = `task.${t.kind}.${t.state}`;
   const tip = new vscode.MarkdownString();
   tip.appendMarkdown(`**#${t.seq} ${escapeMd(taskTitle(t))}** (${t.kind})\n\n${t.state}${t.state_reason ? " — " + escapeMd(t.state_reason) : ""}\n\n`);
@@ -347,9 +449,38 @@ function agentItem(s: Snapshot, a: Agent, run: string): vscode.TreeItem {
   it.id = `agent/${run}/${a.id}`;
   const task = s.tasks?.find((t) => t.id === a.current_task);
   it.description = [a.role, a.backend + (a.model ? `/${a.model}` : ""), a.state.replace(/_/g, " "), task ? `#${task.seq}` : ""].filter(Boolean).join(" · ");
-  it.iconPath = new vscode.ThemeIcon(a.state === "running" ? "sync~spin" : a.state.startsWith("waiting") ? "watch" : a.state === "blocked" ? "warning" : "person");
+  const roleIcon = { planner: "lightbulb", developer: "code", reviewer: "eye" }[a.role] ?? "person";
+  it.iconPath =
+    a.state === "running"
+      ? new vscode.ThemeIcon("sync~spin", toneColor("active"))
+      : a.state.startsWith("waiting")
+        ? new vscode.ThemeIcon("watch", toneColor("warn"))
+        : a.state === "blocked"
+          ? new vscode.ThemeIcon("warning", toneColor("warn"))
+          : new vscode.ThemeIcon(roleIcon);
   it.contextValue = "agent";
   it.tooltip = `${a.name} (${a.role}) — ${a.backend}${a.model ? " " + a.model : ""}, ${a.location}, ${a.permissions}\n${a.turn_count} turns${a.cost_known ? `, $${a.cost_usd.toFixed(2)}` : ""}${a.state_reason ? "\n" + a.state_reason : ""}`;
+  return it;
+}
+
+function ciItem(s: Snapshot, ci: CIStatus): vscode.TreeItem {
+  const m = ciMark(ci);
+  const open = !ciDone(ci) || ci.state === "failed";
+  const it = new vscode.TreeItem(`CI · ${prLabel(ci)}`, open ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+  it.id = `ci/${s.run.id}`;
+  it.description = `${m.word}${ci.attempt > 1 ? ` · try ${ci.attempt}` : ""}`;
+  it.iconPath = new vscode.ThemeIcon(m.icon, toneColor(m.tone));
+  it.contextValue = ci.log_artifact ? "ci.log" : "ci";
+  const tip = new vscode.MarkdownString();
+  tip.appendMarkdown(`**CI on ${escapeMd(prLabel(ci))}** — ${escapeMd(m.word)}${ci.attempt > 1 ? ` (try ${ci.attempt})` : ""}\n\n`);
+  if (ci.summary) {
+    tip.appendMarkdown(`${escapeMd(ci.summary)}\n\n`);
+  }
+  if (ci.error) {
+    tip.appendMarkdown(`${escapeMd(ci.error)}\n\n`);
+  }
+  tip.appendMarkdown(`Commit \`${shortRev(ci.commit)}\` · ${escapeMd(ci.pr_url)}`);
+  it.tooltip = tip;
   return it;
 }
 

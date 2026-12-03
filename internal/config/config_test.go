@@ -150,3 +150,42 @@ func TestEffortValidation(t *testing.T) {
 		t.Fatalf("gemini-cli takes no effort: %v", err)
 	}
 }
+
+func TestCIDefaultsAndValidation(t *testing.T) {
+	team, err := Parse([]byte(base), "spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := team.Workflow.CI
+	if !team.Workflow.Watching() || ci.TimeoutMinutes != 60 || ci.PollSeconds != 30 || ci.OnFailure != "ask" || ci.MaxFixAttempts != 2 || ci.CodeRabbit != "off" {
+		t.Fatalf("CI defaults: %+v", ci)
+	}
+	off := strings.Replace(base, "  approve_publication: true\n", "  approve_publication: true\n  ci:\n    watch: false\n", 1)
+	if team, err := Parse([]byte(off), "off"); err != nil || team.Workflow.Watching() {
+		t.Fatalf("watch false: %v", err)
+	}
+	bad := strings.Replace(base, "  approve_publication: true\n", "  approve_publication: true\n  ci:\n    on_failure: sometimes\n    coderabbit: maybe\n", 1)
+	_, err = Parse([]byte(bad), "bad")
+	if err == nil || !strings.Contains(err.Error(), "workflow.ci.on_failure") || !strings.Contains(err.Error(), "workflow.ci.coderabbit") {
+		t.Fatalf("expected CI validation errors, got %v", err)
+	}
+}
+
+func TestCodeRabbitBackend(t *testing.T) {
+	y := strings.Replace(base, "    backend: gemini-cli\n", "    backend: coderabbit\n    options:\n      gate: minor\n", 1)
+	team, err := Parse([]byte(y), "rabbit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if team.Agents["reviewer"].MaxTurnMinutes != 45 || team.AgentLocation("reviewer") != "cloud" {
+		t.Fatalf("coderabbit defaults: %+v", team.Agents["reviewer"])
+	}
+	y = strings.Replace(base, "    backend: codex\n", "    backend: coderabbit\n", 1)
+	if _, err := Parse([]byte(y), "dev"); err == nil || !strings.Contains(err.Error(), "only reviews code") {
+		t.Fatalf("a coderabbit developer must be rejected: %v", err)
+	}
+	y = strings.Replace(base, "    backend: gemini-cli\n", "    backend: coderabbit\n    options:\n      gate: severe\n", 1)
+	if _, err := Parse([]byte(y), "gate"); err == nil || !strings.Contains(err.Error(), "options.gate") {
+		t.Fatalf("a bad gate must be rejected: %v", err)
+	}
+}

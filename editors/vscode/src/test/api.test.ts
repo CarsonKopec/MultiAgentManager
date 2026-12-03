@@ -13,6 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { CrewClient } from "../api";
+import { serverChanges, serverTemplate } from "../model";
 import { AgentEvent, Approval, parseDiffFiles } from "../model";
 import { renderPlan, renderRun, renderTimeline } from "../render";
 
@@ -148,5 +149,95 @@ test("crew api: start, watch, approve, reply, complete, read back", { skip: !bin
         console.log(`left ${tmp}: ${(err as Error).message}`);
       }
     }
+  }
+});
+
+test("crew api: read and edit the team file", { skip: !bin && "set CREW_BIN to a crew binary", timeout: 60_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crew-vscode-team-"));
+  const repo = path.join(tmp, "repo");
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  const file = path.join(repo, "team.yaml");
+  const text = [
+    "# The team for this repository.",
+    "schema_version: 1",
+    "",
+    "agents:",
+    "  planner:",
+    "    backend: mock",
+    "  developer:",
+    "    backend: mock",
+    "  reviewer:",
+    "    backend: mock",
+    "",
+    "limits:",
+    "  max_review_revisions: 3 # keep it short",
+    "",
+  ].join("\r\n");
+  fs.writeFileSync(file, text);
+  const client = new CrewClient({ path: bin!, home: path.join(tmp, "home"), cwd: repo });
+  try {
+    const info = await client.team(repo);
+    assert.equal(info.exists, true);
+    assert.equal(info.valid, true, (info.problems ?? []).join("; "));
+    assert.equal(path.resolve(info.path), path.resolve(file));
+    assert.equal(info.team?.limits.max_review_revisions, 3);
+    assert.match(info.team?.sources?.["limits.max_review_revisions"] ?? "", /^file:/);
+    assert.equal(info.team?.sources?.["limits.max_total_turns"], "default");
+    assert.deepEqual(info.team?.agent_order, ["planner", "developer", "reviewer"]);
+    assert.ok(info.choices.backends.includes("coderabbit"));
+
+    const saved = await client.setTeam(
+      repo,
+      [
+        { path: ["limits", "max_review_revisions"], value: 5 },
+        { path: ["workflow", "ci", "on_failure"], value: "auto" },
+        { path: ["workflow", "checks"], value: ["npm test"] },
+      ],
+      info.hash,
+    );
+    assert.equal(saved.team?.limits.max_review_revisions, 5);
+    assert.equal((saved.team?.workflow.ci as Record<string, unknown>).on_failure, "auto");
+    const after = fs.readFileSync(file, "utf8");
+    assert.match(after, /^# The team for this repository\.\r\n/, "comments stay");
+    assert.match(after, /max_review_revisions: 5 # keep it short\r\n/, "values change in place");
+    assert.match(after, /workflow:\r\n {2}ci:\r\n {4}on_failure: auto\r\n {2}checks: \[npm test\]\r\n/);
+    assert.equal(after.split("\n").length, after.split("\r\n").length, "line endings stay CRLF");
+
+    // A stale hash, an invalid value and a removal.
+    await assert.rejects(client.setTeam(repo, [{ path: ["limits", "max_total_turns"], value: 9 }], info.hash), /changed on disk/);
+    await assert.rejects(client.setTeam(repo, [{ path: ["workflow", "review_quorum"], value: "most" }], saved.hash), /review_quorum/);
+    assert.equal(fs.readFileSync(file, "utf8"), after, "a refused change writes nothing");
+    const reset = await client.setTeam(repo, [{ path: ["limits", "max_review_revisions"], value: null }], saved.hash);
+    assert.equal(reset.team?.sources?.["limits.max_review_revisions"], "default");
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /max_review_revisions/);
+
+    // MCP servers from the templates, written as blocks.
+    const servers = await client.setTeam(
+      repo,
+      [...serverChanges("jenkins", serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp")), ...serverChanges("github", serverTemplate("github-hosted"))],
+      reset.hash,
+    );
+    assert.equal(servers.valid, true, (servers.problems ?? []).join("; "));
+    assert.equal(servers.team?.mcp_servers?.jenkins?.basic_auth?.password, "${JENKINS_API_TOKEN}");
+    assert.equal(servers.team?.mcp_servers?.github?.headers?.Authorization, "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}");
+    const withServers = fs.readFileSync(file, "utf8");
+    assert.match(withServers, /mcp_servers:\r\n {2}jenkins:\r\n {4}url: https:\/\/ci\.example\.org\/mcp-server\/mcp\r\n {4}basic_auth:\r\n {6}password: \$\{JENKINS_API_TOKEN\}\r\n {6}user: \$\{JENKINS_USER\}\r\n/);
+    await assert.rejects(
+      client.setTeam(repo, [{ path: ["mcp_servers", "jenkins", "basic_auth", "password"], value: "hunter2" }], servers.hash),
+      /password/,
+      "a literal password is refused",
+    );
+    const env = await client.setTeam(repo, [{ path: ["mcp_servers", "jenkins"], value: null }, { path: ["mcp_servers", "github", "headers"], value: null }], servers.hash);
+    assert.equal(env.team?.mcp_servers?.jenkins, undefined);
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /jenkins|headers/);
+
+    const none = await client.team(tmp);
+    assert.equal(none.exists, false);
+    assert.equal(path.basename(none.path), "team.yaml");
+  } finally {
+    client.dispose();
+    await new Promise((r) => setTimeout(r, 500));
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });

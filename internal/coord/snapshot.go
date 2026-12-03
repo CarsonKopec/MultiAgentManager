@@ -20,6 +20,7 @@ type Snapshot struct {
 	Plans      []*model.Plan     `json:"plans"`
 	Checks     []*model.Check    `json:"checks"`
 	Reviews    []*model.Review   `json:"reviews"`
+	CI         *model.CIStatus   `json:"ci,omitempty"`
 	LastSeq    int64             `json:"last_seq"`
 	ActiveOps  int               `json:"active_operations"`
 	Limits     map[string]any    `json:"limits"`
@@ -43,6 +44,7 @@ func BuildSnapshot(q *store.Q, runID string) (*Snapshot, error) {
 	s.Plans, _ = q.ListPlans(runID)
 	s.Checks, _ = q.ListChecks(runID)
 	s.Reviews, _ = q.ListReviews(runID)
+	s.CI = LatestCI(q, runID)
 	var cfg struct {
 		DataPolicy string `json:"data_policy"`
 		Execution  struct {

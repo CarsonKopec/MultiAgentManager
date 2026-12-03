@@ -43,7 +43,13 @@ const apiVersion = 1
 //	                          without a runner is read from the store unless start
 //	                          asks to start one (unfinished runs only).
 //	unwatch {run}
-//	artifacts {run}           recorded artifacts (reports, check output)
+//	artifacts {run}           recorded artifacts (reports, check output, CI logs)
+//	team {repo, path?}        the repository's team file: {path, exists, hash, valid,
+//	                          problems, team (effective values), choices}
+//	set_team {repo, path?, changes: [{path: [keys…], value}], if_hash?}
+//	                          change values in place (a null value removes the key);
+//	                          comments and formatting stay. Refused when the result
+//	                          is invalid or the file changed since if_hash.
 //	<method> {run, …}         forwarded to the run's runner: snapshot, timeline, events,
 //	                          diff, artifact, create_task, message, reply, decide, pause,
 //	                          resume, cancel, retry, reassign, extend, config, export.
@@ -127,6 +133,10 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.runs(p.Repo, p.Limit)
 	case "start":
 		return s.start(params)
+	case "team":
+		return s.team(params)
+	case "set_team":
+		return s.setTeam(params)
 	case "artifacts":
 		return s.artifacts(p.Run)
 	case "watch":

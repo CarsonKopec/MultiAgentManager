@@ -35,9 +35,11 @@ const (
 	BackendMock   = "mock"
 	// BackendAntigravity is Google Antigravity CLI (agy) in headless stream-json mode.
 	BackendAntigravity = "antigravity"
+	// BackendCodeRabbit is the CodeRabbit CLI as an automated reviewer.
+	BackendCodeRabbit = "coderabbit"
 )
 
-var Backends = []string{BackendClaude, BackendCodex, BackendGemini, BackendAntigravity, BackendGrok, BackendOllama, BackendMock}
+var Backends = []string{BackendClaude, BackendCodex, BackendGemini, BackendAntigravity, BackendGrok, BackendOllama, BackendCodeRabbit, BackendMock}
 
 // Roles and permission profiles.
 const (
@@ -92,6 +94,9 @@ type Agent struct {
 	Options      map[string]any `yaml:"options,omitempty" json:"options,omitempty"`
 	ContextSize  int            `yaml:"context_tokens,omitempty" json:"context_tokens,omitempty"`
 	Script       string         `yaml:"script,omitempty" json:"script,omitempty"` // mock backend scenario
+	// MaxTurnMinutes overrides limits.max_turn_minutes for this agent
+	// (CodeRabbit reviews take longer than a model turn).
+	MaxTurnMinutes int `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes,omitempty"`
 }
 
 type Workflow struct {
@@ -103,6 +108,33 @@ type Workflow struct {
 	// all (default), majority, or any of the submitted verdicts must approve.
 	ReviewQuorum  string `yaml:"review_quorum,omitempty" json:"review_quorum"`
 	RequireChecks *bool  `yaml:"require_checks,omitempty" json:"require_checks"`
+	// CI watches the pull request's checks after crew publishes it.
+	CI CI `yaml:"ci,omitempty" json:"ci"`
+}
+
+// CI configures watching the published pull request's CI checks.
+type CI struct {
+	// Watch keeps the run open after the draft pull request opens and
+	// follows its checks until they finish.
+	Watch          *bool `yaml:"watch,omitempty" json:"watch"`
+	TimeoutMinutes int   `yaml:"timeout_minutes,omitempty" json:"timeout_minutes"`
+	PollSeconds    int   `yaml:"poll_seconds,omitempty" json:"poll_seconds"`
+	// Required names the checks that decide the result; empty means every
+	// check except skipped ones.
+	Required []string `yaml:"required,omitempty" json:"required,omitempty"`
+	// OnFailure: ask (approval before sending the failure to the developer),
+	// auto (send it right away) or off (finish the run).
+	OnFailure      string `yaml:"on_failure,omitempty" json:"on_failure"`
+	MaxFixAttempts int    `yaml:"max_fix_attempts,omitempty" json:"max_fix_attempts"`
+	// CodeRabbit: off, wait (wait for the CodeRabbit app's review of the
+	// pull request and treat its comments as findings) or request (also ask
+	// for that review with an @coderabbitai comment).
+	CodeRabbit string `yaml:"coderabbit,omitempty" json:"coderabbit"`
+}
+
+// Watching reports whether CI is watched after publication.
+func (w Workflow) Watching() bool {
+	return w.DraftPullRequest && (w.CI.Watch == nil || *w.CI.Watch)
 }
 
 type Execution struct {
@@ -253,6 +285,31 @@ func (t *Team) ApplyDefaults() {
 		t.Workflow.RequireChecks = boolp(true)
 		t.setDefault("workflow.require_checks")
 	}
+	ci := &t.Workflow.CI
+	if ci.Watch == nil {
+		ci.Watch = boolp(true)
+		t.setDefault("workflow.ci.watch")
+	}
+	if ci.TimeoutMinutes == 0 {
+		ci.TimeoutMinutes = 60
+		t.setDefault("workflow.ci.timeout_minutes")
+	}
+	if ci.PollSeconds == 0 {
+		ci.PollSeconds = 30
+		t.setDefault("workflow.ci.poll_seconds")
+	}
+	if ci.OnFailure == "" {
+		ci.OnFailure = "ask"
+		t.setDefault("workflow.ci.on_failure")
+	}
+	if ci.MaxFixAttempts == 0 {
+		ci.MaxFixAttempts = 2
+		t.setDefault("workflow.ci.max_fix_attempts")
+	}
+	if ci.CodeRabbit == "" {
+		ci.CodeRabbit = "off"
+		t.setDefault("workflow.ci.coderabbit")
+	}
 	e := &t.Execution
 	if e.Mode == "" {
 		e.Mode = "container"
@@ -330,6 +387,10 @@ func (t *Team) ApplyDefaults() {
 		if a.Backend == BackendOllama && a.Endpoint == "" {
 			a.Endpoint = DefaultOllamaEndpoint
 			t.setDefault("agents." + name + ".endpoint")
+		}
+		if a.Backend == BackendCodeRabbit && a.MaxTurnMinutes == 0 {
+			a.MaxTurnMinutes = 45
+			t.setDefault("agents." + name + ".max_turn_minutes")
 		}
 		if a.Backend == BackendGrok {
 			if a.Endpoint == "" {
@@ -487,6 +548,20 @@ func (t *Team) Validate() error {
 			if _, err := url.Parse(a.Endpoint); err != nil || !strings.HasPrefix(a.Endpoint, "http") {
 				add("%s.endpoint: invalid URL %q", where, a.Endpoint)
 			}
+		case BackendCodeRabbit:
+			if a.Role != RoleReviewer {
+				add("%s.backend: coderabbit only reviews code; use it for a reviewer agent", where)
+			}
+			if a.Model != "" {
+				add("%s.model: the coderabbit backend does not take a model", where)
+			}
+			if g, ok := a.Options["gate"]; ok {
+				switch g {
+				case "critical", "major", "minor", "trivial", "info":
+				default:
+					add("%s.options.gate must be critical, major, minor, trivial or info (got %v)", where, g)
+				}
+			}
 		case BackendMock:
 			switch a.Script {
 			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report":
@@ -499,6 +574,9 @@ func (t *Team) Validate() error {
 		}
 		if a.APIKeyEnv != "" && a.Backend != BackendGrok {
 			add("%s.api_key_env: only used by the grok backend", where)
+		}
+		if a.MaxTurnMinutes < 0 {
+			add("%s.max_turn_minutes must be positive", where)
 		}
 	}
 	for _, r := range []string{RolePlanner, RoleDeveloper, RoleReviewer} {
@@ -513,6 +591,20 @@ func (t *Team) Validate() error {
 	case "all", "majority", "any":
 	default:
 		add("workflow.review_quorum must be all, majority or any (got %q)", t.Workflow.ReviewQuorum)
+	}
+	ci := t.Workflow.CI
+	switch ci.OnFailure {
+	case "ask", "auto", "off":
+	default:
+		add("workflow.ci.on_failure must be ask, auto or off (got %q)", ci.OnFailure)
+	}
+	switch ci.CodeRabbit {
+	case "off", "wait", "request":
+	default:
+		add("workflow.ci.coderabbit must be off, wait or request (got %q)", ci.CodeRabbit)
+	}
+	if ci.TimeoutMinutes < 1 || ci.PollSeconds < 1 || ci.MaxFixAttempts < 0 {
+		add("workflow.ci: timeout_minutes and poll_seconds must be positive, max_fix_attempts zero or more")
 	}
 	e := t.Execution
 	if e.Mode != "container" && e.Mode != "local" {
@@ -725,6 +817,9 @@ func (t *Team) Effective() string {
 		if a.APIKeyEnv != "" {
 			line(p+".api_key_env", a.APIKeyEnv+" (reference only)")
 		}
+		if a.MaxTurnMinutes > 0 {
+			line(p+".max_turn_minutes", a.MaxTurnMinutes)
+		}
 		line(p+".permissions", a.Permissions)
 		fmt.Fprintf(&b, "  %-52s %s\n", p+".location", t.AgentLocation(n))
 	}
@@ -737,6 +832,20 @@ func (t *Team) Effective() string {
 	}
 	if len(t.Workflow.Checks) > 0 {
 		line("workflow.checks", strings.Join(t.Workflow.Checks, " ; "))
+	}
+	if t.Workflow.DraftPullRequest {
+		ci := t.Workflow.CI
+		line("workflow.ci.watch", *ci.Watch)
+		if *ci.Watch {
+			line("workflow.ci.timeout_minutes", ci.TimeoutMinutes)
+			line("workflow.ci.poll_seconds", ci.PollSeconds)
+			if len(ci.Required) > 0 {
+				line("workflow.ci.required", strings.Join(ci.Required, ", "))
+			}
+			line("workflow.ci.on_failure", ci.OnFailure)
+			line("workflow.ci.max_fix_attempts", ci.MaxFixAttempts)
+			line("workflow.ci.coderabbit", ci.CodeRabbit)
+		}
 	}
 	line("execution.mode", t.Execution.Mode)
 	line("execution.image", t.Execution.Image)

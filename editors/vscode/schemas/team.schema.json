@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://crew.local/schema/team/v1.json",
+  "title": "crew team configuration",
+  "description": "Version 1 of the crew team configuration. Unknown fields are rejected.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "agents"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "data_policy": { "enum": ["mixed", "local_only"], "default": "mixed" },
+    "agents": {
+      "type": "object",
+      "minProperties": 3,
+      "additionalProperties": { "$ref": "#/$defs/agent" }
+    },
+    "workflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "approve_plan": { "type": "boolean", "default": true },
+        "draft_pull_request": { "type": "boolean", "default": false },
+        "approve_publication": { "type": "boolean", "default": true },
+        "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
+        "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." },
+        "review_quorum": { "enum": ["all", "majority", "any"], "default": "all", "description": "With several reviewer agents, how many submitted verdicts must approve." },
+        "ci": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Watch the draft pull request's CI checks after publishing.",
+          "properties": {
+            "watch": { "type": "boolean", "default": true, "description": "Keep the run open until the pull request's checks finish." },
+            "timeout_minutes": { "type": "integer", "minimum": 1, "default": 60, "description": "Stop watching after this long." },
+            "poll_seconds": { "type": "integer", "minimum": 1, "default": 30, "description": "How often to read the checks." },
+            "required": { "type": "array", "items": { "type": "string" }, "description": "Checks that decide the result. Empty: every check except skipped ones." },
+            "on_failure": { "enum": ["ask", "auto", "off"], "default": "ask", "description": "ask: approval before sending the failure to the developer; auto: send it right away; off: finish the run." },
+            "max_fix_attempts": { "type": "integer", "minimum": 0, "default": 2, "description": "How many times a CI failure goes back to the developer." },
+            "coderabbit": { "enum": ["off", "wait", "request"], "default": "off", "description": "wait: treat the CodeRabbit app's pull request comments as findings; request: also ask for its review with an @coderabbitai comment." }
+          }
+        }
+      }
+    },
+    "execution": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "enum": ["container", "local"], "default": "container" },
+        "image": { "type": "string", "default": "debian:bookworm-slim" },
+        "network": { "enum": ["none", "bridge"] },
+        "max_concurrent_turns": { "type": "integer", "minimum": 1, "maximum": 16, "default": 2 },
+        "max_writers_per_run": { "const": 1, "default": 1 },
+        "command_timeout_seconds": { "type": "integer", "minimum": 1, "default": 600 },
+        "max_output_kb": { "type": "integer", "minimum": 1, "default": 256 },
+        "cpus": { "type": "string" },
+        "memory": { "type": "string" }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_total_turns": { "type": "integer", "minimum": 1, "default": 60 },
+        "max_review_revisions": { "type": "integer", "minimum": 1, "default": 3 },
+        "max_run_minutes": { "type": "integer", "minimum": 1, "default": 60 },
+        "question_timeout_minutes": { "type": "integer", "minimum": 1, "default": 30 },
+        "max_turn_minutes": { "type": "integer", "minimum": 1, "default": 20 },
+        "max_steps_per_turn": { "type": "integer", "minimum": 1, "default": 40 },
+        "max_idle_turns": { "type": "integer", "minimum": 1, "default": 3 },
+        "max_cost_usd": { "type": "number", "minimum": 0 }
+      }
+    },
+    "inference": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_concurrent_requests_per_ollama_endpoint": { "type": "integer", "minimum": 1, "default": 1 },
+        "approved_local_endpoints": { "type": "array", "items": { "type": "string", "format": "uri" } }
+      }
+    },
+    "publish": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "remote": { "type": "string", "default": "origin" },
+        "base": { "type": "string" },
+        "token_env": { "type": "string", "description": "Name of the environment variable holding a narrowly scoped publishing token." }
+      }
+    },
+    "mcp_servers": {
+      "type": "object",
+      "description": "External MCP servers (GitHub, Jenkins, ...). Agents see their tools as <server>__<tool>; every call goes through crew's policy.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,15}$" },
+      "additionalProperties": { "$ref": "#/$defs/mcp_server" }
+    }
+  },
+  "$defs": {
+    "mcp_server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "type": "string", "description": "Executable of a stdio server." },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment for a stdio server. Reference secrets as ${NAME}." },
+        "url": { "type": "string", "format": "uri", "description": "Streamable HTTP endpoint." },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "HTTP headers; credentials as ${NAME}, e.g. Bearer ${GITHUB_TOKEN}." },
+        "basic_auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["user", "password"],
+          "properties": { "user": { "type": "string" }, "password": { "type": "string", "pattern": "\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}", "description": "An environment variable reference such as ${JENKINS_API_TOKEN}." } }
+        },
+        "agents": { "type": "array", "items": { "type": "string" }, "description": "Agent names or roles that may use the server (default: all)." },
+        "allow": { "type": "array", "items": { "type": "string" }, "description": "Tool-name globs that run without asking." },
+        "approve": { "type": "array", "items": { "type": "string" }, "description": "Tool-name globs that always ask the human." },
+        "deny": { "type": "array", "items": { "type": "string" }, "description": "Tool-name globs that are hidden." },
+        "read_only": { "type": "boolean", "default": false, "description": "Hide every tool that would need approval." },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 },
+        "local": { "type": "boolean", "default": false, "description": "The server and everything it reaches stay on this machine (required under local_only)." }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend"],
+      "properties": {
+        "role": { "enum": ["planner", "developer", "reviewer"] },
+        "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "coderabbit", "mock"] },
+        "model": { "type": "string" },
+        "effort": { "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort (claude-code, codex, antigravity; ultra is codex only)." },
+        "endpoint": { "type": "string", "format": "uri" },
+        "api_key_env": { "type": "string", "description": "Secret reference. Never a key value." },
+        "permissions": { "enum": ["plan", "develop", "review"] },
+        "instructions": { "type": "string" },
+        "options": { "type": "object" },
+        "context_tokens": { "type": "integer", "minimum": 2048 },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report"] },
+        "max_turn_minutes": { "type": "integer", "minimum": 1, "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45)." }
+      }
+    }
+  }
+}

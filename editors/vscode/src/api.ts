@@ -12,6 +12,8 @@ import type {
   RunSummary,
   Snapshot,
   StartResult,
+  TeamChange,
+  TeamInfo,
   VersionInfo,
 } from "./model";
 
@@ -278,6 +280,19 @@ export class CrewClient extends EventEmitter {
 
   extend(run: string, turns: number, minutes: number, revisions: number): Promise<void> {
     return this.request("extend", { run, turns, minutes, revisions });
+  }
+
+  /** The repository's team file with its effective values. */
+  team(repo: string, path = ""): Promise<TeamInfo> {
+    return this.request("team", { repo, path });
+  }
+
+  /**
+   * Changes values in the team file in place. ifHash (from team) makes crew
+   * refuse when the file changed on disk since; an invalid result is refused.
+   */
+  setTeam(repo: string, changes: TeamChange[], ifHash = "", path = ""): Promise<TeamInfo> {
+    return this.request("set_team", { repo, path, changes, if_hash: ifHash });
   }
 
   dispose(): void {

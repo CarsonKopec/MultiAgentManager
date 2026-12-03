@@ -1,8 +1,8 @@
 {
   "name": "crew",
   "displayName": "crew",
-  "description": "Supervise crew's AI agent teams from the editor: runs, tasks, approvals, questions, diffs and reports.",
-  "version": "0.2.0",
+  "description": "Supervise crew's AI agent teams from the editor: runs, tasks, approvals, questions, diffs, CI and team settings.",
+  "version": "0.3.1",
   "publisher": "crew",
   "engines": {
     "vscode": "^1.90.0"
@@ -55,18 +55,25 @@
     "viewsWelcome": [
       {
         "view": "crew.runs",
-        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun)\nA run needs a team file. [Create team.yaml](command:crew.init) · [Check setup](command:crew.doctor)"
+        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun)\nA run needs a team file. [Create team.yaml](command:crew.init) · [Edit team settings](command:crew.editTeam) · [Check setup](command:crew.doctor)"
       },
       {
         "view": "crew.inbox",
-        "contents": "Nothing is waiting for you. Plan approvals, publish approvals, tool approvals and agent questions show up here."
+        "contents": "Nothing is waiting for you. Plan, publish, tool and CI-fix approvals and agent questions show up here."
       }
     ],
     "commands": [
       { "command": "crew.newRun", "title": "Start a Run…", "category": "crew", "icon": "$(add)" },
       { "command": "crew.newRunWithFile", "title": "Start a crew Run with This File…", "category": "crew" },
       { "command": "crew.refresh", "title": "Refresh", "category": "crew", "icon": "$(refresh)" },
-      { "command": "crew.showRun", "title": "Show Run Overview", "category": "crew", "icon": "$(info)" },
+      { "command": "crew.showRun", "title": "Show Run Overview", "category": "crew", "icon": "$(dashboard)" },
+      { "command": "crew.showRunMarkdown", "title": "Show Run Overview as Markdown", "category": "crew" },
+      { "command": "crew.editTeam", "title": "Edit Team Settings…", "category": "crew", "icon": "$(settings-gear)" },
+      { "command": "crew.showCILog", "title": "Show CI Log", "category": "crew", "icon": "$(output)" },
+      { "command": "crew.openPullRequest", "title": "Open Pull Request", "category": "crew", "icon": "$(git-pull-request)" },
+      { "command": "crew.openLink", "title": "Open in Browser", "category": "crew", "icon": "$(link-external)" },
+      { "command": "crew.openFileAt", "title": "Open File", "category": "crew" },
+      { "command": "crew.listTools", "title": "List MCP Server Tools", "category": "crew", "icon": "$(tools)" },
       { "command": "crew.showApproval", "title": "Show Approval Details", "category": "crew" },
       { "command": "crew.openInTerminal", "title": "Open in Terminal UI", "category": "crew", "icon": "$(terminal)" },
       { "command": "crew.showTimeline", "title": "Show Conversation", "category": "crew", "icon": "$(comment-discussion)" },
@@ -92,7 +99,8 @@
     "menus": {
       "view/title": [
         { "command": "crew.newRun", "when": "view == crew.runs", "group": "navigation@1" },
-        { "command": "crew.refresh", "when": "view == crew.runs || view == crew.inbox", "group": "navigation@2" }
+        { "command": "crew.refresh", "when": "view == crew.runs || view == crew.inbox", "group": "navigation@2" },
+        { "command": "crew.editTeam", "when": "view == crew.runs", "group": "navigation@3" }
       ],
       "view/item/context": [
         { "command": "crew.approve", "when": "viewItem == approval", "group": "inline@1" },
@@ -126,10 +134,20 @@
         { "command": "crew.copyId", "when": "viewItem =~ /^task\\./", "group": "9_copy@1" },
 
         { "command": "crew.message", "when": "viewItem == agent", "group": "inline@1" },
-        { "command": "crew.message", "when": "viewItem == agent", "group": "1_act@1" }
+        { "command": "crew.message", "when": "viewItem == agent", "group": "1_act@1" },
+
+        { "command": "crew.openPullRequest", "when": "viewItem =~ /^ci/", "group": "inline@1" },
+        { "command": "crew.showCILog", "when": "viewItem == ci.log", "group": "inline@2" },
+        { "command": "crew.openPullRequest", "when": "viewItem =~ /^ci/", "group": "1_show@1" },
+        { "command": "crew.showCILog", "when": "viewItem == ci.log", "group": "1_show@2" },
+        { "command": "crew.openLink", "when": "viewItem == check.link", "group": "inline@1" }
       ],
       "explorer/context": [
-        { "command": "crew.newRunWithFile", "when": "!explorerResourceIsFolder", "group": "7_crew@1" }
+        { "command": "crew.newRunWithFile", "when": "!explorerResourceIsFolder", "group": "7_crew@1" },
+        { "command": "crew.editTeam", "when": "resourceFilename =~ /^team\\.ya?ml$/", "group": "7_crew@2" }
+      ],
+      "editor/title": [
+        { "command": "crew.editTeam", "when": "resourceScheme == file && resourceFilename =~ /^team\\.ya?ml$/", "group": "navigation" }
       ],
       "editor/title/context": [
         { "command": "crew.newRunWithFile", "when": "resourceScheme == file", "group": "7_crew@1" }
@@ -142,9 +160,18 @@
         { "command": "crew.reply", "when": "false" },
         { "command": "crew.retry", "when": "false" },
         { "command": "crew.reassign", "when": "false" },
-        { "command": "crew.copyId", "when": "false" }
+        { "command": "crew.copyId", "when": "false" },
+        { "command": "crew.openLink", "when": "false" },
+        { "command": "crew.openFileAt", "when": "false" },
+        { "command": "crew.listTools", "when": "false" }
       ]
     },
+    "yamlValidation": [
+      {
+        "fileMatch": ["team.yaml", "team.yml", ".crew/team.yaml"],
+        "url": "./schemas/team.schema.json"
+      }
+    ],
     "configuration": {
       "title": "crew",
       "properties": {
@@ -168,15 +195,16 @@
         "crew.notifications": {
           "type": "boolean",
           "default": true,
-          "description": "Show a notification when an agent asks you a question or an approval is requested."
+          "description": "Show a notification when an agent asks you a question, an approval is requested, or CI on a run's pull request finishes."
         }
       }
     }
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "vscode:prepublish": "npm run compile",
+    "compile": "node scripts/sync-schema.js && tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "test": "tsc -p ./ && node --test \"out/test/**/*.test.js\"",
+    "test": "npm run compile && node --test \"out/test/**/*.test.js\"",
     "package": "npx --yes @vscode/vsce package --skip-license --allow-missing-repository"
   },
   "devDependencies": {

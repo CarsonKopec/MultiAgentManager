@@ -90,7 +90,7 @@ export interface Question {
 export interface Approval {
   id: string;
   task_id?: string;
-  kind: "plan" | "publish" | "tool";
+  kind: "plan" | "publish" | "tool" | "ci_fix";
   action: string;
   target: string;
   args?: unknown;
@@ -176,11 +176,326 @@ export interface Snapshot {
   plans: Plan[] | null;
   checks: Check[] | null;
   reviews: Review[] | null;
+  /** CI on the published pull request, once crew watches it. */
+  ci?: CIStatus;
   last_seq: number;
   limits?: Record<string, unknown>;
   data_policy: string;
   execution_mode: string;
   now: string;
+}
+
+// ---- CI on the published pull request ---------------------------------------
+
+export type CIState = "waiting" | "running" | "passed" | "failed" | "timed_out" | "no_checks" | "merged" | "closed" | "superseded" | "cancelled" | "error";
+
+export type CICheckStatus = "queued" | "running" | "passed" | "failed" | "cancelled" | "skipped";
+
+export interface CICheck {
+  name: string;
+  workflow?: string;
+  status: CICheckStatus;
+  /** As GitHub reports it (SUCCESS, FAILURE, …). */
+  conclusion?: string;
+  link?: string;
+  description?: string;
+  /** Whether the check decides the result. */
+  required: boolean;
+  started_at?: string;
+  completed_at?: string;
+}
+
+export interface CIStatus {
+  pr_url: string;
+  pr?: number;
+  commit: string;
+  /** 1 for the first publication, +1 per CI fix. */
+  attempt: number;
+  state: CIState;
+  summary?: string;
+  checks: CICheck[] | null;
+  /** "" (not used), requested, waiting or reviewed. */
+  coderabbit?: string;
+  comments?: Finding[] | null;
+  log_artifact?: string;
+  error?: string;
+  started_at: string;
+  updated_at: string;
+  finished_at?: string;
+}
+
+/** Tones map to theme colors in the tree and the webviews. */
+export type Tone = "good" | "bad" | "warn" | "active" | "dim" | "none";
+
+export interface Mark {
+  /** A one-character symbol for text: ✓ ✗ ● ◐ ○ ! – */
+  sym: string;
+  word: string;
+  tone: Tone;
+  /** A codicon name for tree items. */
+  icon: string;
+}
+
+export function ciDone(ci: CIStatus): boolean {
+  return ci.state !== "waiting" && ci.state !== "running";
+}
+
+/** Tallies the deciding checks the way crew does. */
+export function ciCounts(ci: CIStatus): { passed: number; failed: number; pending: number; total: number } {
+  const out = { passed: 0, failed: 0, pending: 0, total: 0 };
+  for (const c of ci.checks ?? []) {
+    if (!c.required) {
+      continue;
+    }
+    out.total++;
+    if (c.status === "passed" || c.status === "skipped") {
+      out.passed++;
+    } else if (c.status === "failed" || c.status === "cancelled") {
+      out.failed++;
+    } else {
+      out.pending++;
+    }
+  }
+  return out;
+}
+
+/** Summarizes CI the way the TUI's pipeline does: "◐ waiting", "● 3/5", "✗ failed". */
+export function ciMark(ci: CIStatus): Mark {
+  const n = ciCounts(ci);
+  switch (ci.state) {
+    case "waiting":
+      return { sym: "◐", word: "waiting for checks", tone: "warn", icon: "watch" };
+    case "running": {
+      let word = `${n.passed}/${n.total}`;
+      if (n.failed > 0) {
+        word += ` (${n.failed} failed)`;
+      }
+      if (n.pending === 0 && ci.coderabbit && ci.coderabbit !== "reviewed") {
+        word += " · CodeRabbit…";
+      }
+      return { sym: "●", word, tone: "active", icon: "sync~spin" };
+    }
+    case "passed":
+      return { sym: "✓", word: n.total ? `passed ${n.passed}/${n.total}` : "passed", tone: "good", icon: "pass" };
+    case "failed":
+      return { sym: "✗", word: "failed", tone: "bad", icon: "error" };
+    case "timed_out":
+      return { sym: "!", word: "timed out", tone: "warn", icon: "watch" };
+    case "no_checks":
+      return { sym: "○", word: "no checks", tone: "dim", icon: "circle-large-outline" };
+    case "merged":
+      return { sym: "✓", word: "merged", tone: "good", icon: "git-merge" };
+    case "closed":
+      return { sym: "✗", word: "closed", tone: "dim", icon: "circle-slash" };
+    case "superseded":
+      return { sym: "○", word: "branch moved", tone: "dim", icon: "git-branch" };
+    case "error":
+      return { sym: "!", word: "unknown", tone: "bad", icon: "warning" };
+    case "cancelled":
+      return { sym: "✗", word: "cancelled", tone: "dim", icon: "circle-slash" };
+  }
+  return { sym: "○", word: ci.state, tone: "dim", icon: "circle-large-outline" };
+}
+
+export function checkMark(c: CICheck): Mark {
+  switch (c.status) {
+    case "passed":
+      return { sym: "✓", word: "passed", tone: "good", icon: "pass" };
+    case "failed":
+      // FAILURE reads as "failed"; TIMED_OUT, STARTUP_FAILURE and the like say more.
+      return { sym: "✗", word: !c.conclusion || c.conclusion === "FAILURE" ? "failed" : c.conclusion.toLowerCase().replace(/_/g, " "), tone: "bad", icon: "error" };
+    case "cancelled":
+      return { sym: "✗", word: "cancelled", tone: "dim", icon: "circle-slash" };
+    case "skipped":
+      return { sym: "–", word: "skipped", tone: "dim", icon: "debug-step-over" };
+    case "running":
+      return { sym: "●", word: "running", tone: "active", icon: "sync~spin" };
+  }
+  return { sym: "○", word: "queued", tone: "none", icon: "circle-large-outline" };
+}
+
+export function checkLabel(c: CICheck): string {
+  return c.workflow ? `${c.workflow} / ${c.name}` : c.name;
+}
+
+export function prLabel(ci: CIStatus): string {
+  return ci.pr ? `PR #${ci.pr}` : "pull request";
+}
+
+/** "1m 05s" between two times, or since start when the check still runs. */
+export function duration(from?: string, to?: string, now = Date.now()): string {
+  if (!from) {
+    return "";
+  }
+  const a = new Date(from).getTime();
+  const b = to ? new Date(to).getTime() : now;
+  if (isNaN(a) || isNaN(b) || b < a) {
+    return "";
+  }
+  const s = Math.round((b - a) / 1000);
+  if (s < 60) {
+    return `${s}s`;
+  }
+  const m = Math.floor(s / 60);
+  if (m < 60) {
+    return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  }
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+}
+
+// ---- team settings (crew api team / set_team) -----------------------------------
+
+export interface TeamAgent {
+  role: string;
+  backend: string;
+  model?: string;
+  effort?: string;
+  endpoint?: string;
+  api_key_env?: string;
+  permissions?: string;
+  instructions?: string;
+  options?: Record<string, unknown>;
+  context_tokens?: number;
+  max_turn_minutes?: number;
+}
+
+/** A team file's effective values; JSON keys match the YAML keys. */
+export interface Team {
+  schema_version: number;
+  data_policy: string;
+  agents: Record<string, TeamAgent>;
+  workflow: Record<string, unknown>;
+  execution: Record<string, unknown>;
+  limits: Record<string, unknown>;
+  inference: Record<string, unknown>;
+  publish: Record<string, unknown>;
+  mcp_servers?: Record<string, MCPServer> | null;
+  agent_order: string[] | null;
+  /** Where each value came from: "file:<path>", "default", "env:<VAR>". */
+  sources?: Record<string, string>;
+}
+
+export interface TeamChoices {
+  backends: string[];
+  roles: string[];
+  data_policy: string[];
+  review_quorum: string[];
+  on_failure: string[];
+  coderabbit: string[];
+  gate: string[];
+  mode: string[];
+  network: string[];
+  effort: Record<string, string[]>;
+}
+
+export interface TeamInfo {
+  path: string;
+  exists: boolean;
+  hash?: string;
+  valid: boolean;
+  problems?: string[] | null;
+  team?: Team | null;
+  choices: TeamChoices;
+}
+
+/** One value to set; a null value removes the key so the default applies. */
+export interface TeamChange {
+  path: string[];
+  value: unknown;
+}
+
+/** An external MCP server (GitHub, Jenkins, …) the team's agents may use. */
+export interface MCPServer {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  basic_auth?: { user: string; password: string } | null;
+  agents?: string[];
+  allow?: string[];
+  approve?: string[];
+  deny?: string[];
+  read_only?: boolean;
+  timeout_seconds?: number;
+  local?: boolean;
+}
+
+/** Server names as crew accepts them. */
+export const MCP_SERVER_NAME = /^[a-z][a-z0-9-]{0,15}$/;
+
+export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "http" | "stdio";
+
+/**
+ * A new server's settings. Credentials are only ever ${NAME} references to
+ * environment variables, which crew resolves when it connects.
+ */
+export function serverTemplate(kind: ServerTemplate, target = ""): MCPServer {
+  switch (kind) {
+    case "jenkins":
+      // Jenkins' "MCP Server" plugin; read-type tools run without asking.
+      return {
+        url: target || "https://jenkins.example.com/mcp-server/mcp",
+        basic_auth: { user: "${JENKINS_USER}", password: "${JENKINS_API_TOKEN}" },
+        allow: ["get*", "search*", "find*", "whoAmI"],
+      };
+    case "github-hosted":
+      return { url: "https://api.githubcopilot.com/mcp/", headers: { Authorization: "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}" } };
+    case "github-local":
+      return {
+        command: "github-mcp-server",
+        args: ["stdio", "--toolsets", "repos,issues,pull_requests,actions"],
+        env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}" },
+      };
+    case "github-docker":
+      return {
+        command: "docker",
+        args: ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server"],
+        env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}" },
+      };
+    case "http":
+      return { url: target };
+    case "stdio": {
+      const [command, ...args] = splitCommand(target);
+      return args.length ? { command, args } : { command };
+    }
+  }
+}
+
+/** The changes that write a server into the team file, one per field. */
+export function serverChanges(name: string, s: MCPServer): TeamChange[] {
+  const out: TeamChange[] = [];
+  for (const [k, v] of Object.entries(s)) {
+    if (v !== undefined && v !== null) {
+      out.push({ path: ["mcp_servers", name, k], value: v });
+    }
+  }
+  return out;
+}
+
+/** Splits a command line on spaces, keeping "quoted parts" together. */
+export function splitCommand(line: string): string[] {
+  const out: string[] = [];
+  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(line))) {
+    out.push(m[1] ?? m[2] ?? m[3]);
+  }
+  return out;
+}
+
+/** The ${NAME} environment variables a server's settings reference. */
+export function serverEnvRefs(s: MCPServer): string[] {
+  const vals = [s.command, s.url, ...(s.args ?? []), ...Object.values(s.env ?? {}), ...Object.values(s.headers ?? {}), s.basic_auth?.user, s.basic_auth?.password];
+  const out: string[] = [];
+  for (const v of vals) {
+    for (const m of (v ?? "").matchAll(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g)) {
+      if (!out.includes(m[1])) {
+        out.push(m[1]);
+      }
+    }
+  }
+  return out;
 }
 
 /** A run as `crew api runs` lists it (runner.Status). */
@@ -352,8 +667,108 @@ export function approvalLabel(a: Approval): string {
       return `Publish: ${a.action}`;
     case "tool":
       return `Run ${a.action}`;
+    case "ci_fix":
+      return a.action; // "Send the CI failure on PR #7 (test) to developer for a fix"
   }
   return a.action;
+}
+
+/** The stage a run is in now, for one-line summaries. */
+export function currentStage(s: Snapshot): string {
+  if (s.ci && !ciDone(s.ci)) {
+    return "CI";
+  }
+  let last = "";
+  for (const [stage, ts] of groupByStage(s.tasks ?? [])) {
+    const st = stageState(ts);
+    if (st === "active" || st === "needs attention" || st === "waiting") {
+      return stage;
+    }
+    if (st !== "done") {
+      last ||= stage;
+    }
+  }
+  return last;
+}
+
+// ---- tones ------------------------------------------------------------------
+
+export function runTone(s: RunStatus): Tone {
+  switch (s) {
+    case "running":
+      return "active";
+    case "paused":
+    case "blocked":
+      return "warn";
+    case "completed":
+      return "good";
+    case "failed":
+      return "bad";
+    case "cancelled":
+    case "cancelling":
+      return "dim";
+  }
+  return "none";
+}
+
+export function taskTone(s: TaskState): Tone {
+  switch (s) {
+    case "running":
+    case "reviewing":
+      return "active";
+    case "waiting":
+    case "changes_requested":
+    case "blocked":
+      return "warn";
+    case "completed":
+      return "good";
+    case "failed":
+      return "bad";
+    case "cancelled":
+      return "dim";
+  }
+  return "none";
+}
+
+/** One-character marks for task states. */
+export const TASK_SYM: Record<TaskState, string> = {
+  queued: "○",
+  running: "●",
+  waiting: "◐",
+  ready_for_review: "◎",
+  reviewing: "◉",
+  changes_requested: "↻",
+  blocked: "!",
+  completed: "✓",
+  failed: "✗",
+  cancelled: "–",
+};
+
+export function stageMark(state: string): Mark {
+  switch (state) {
+    case "done":
+      return { sym: "✓", word: "done", tone: "good", icon: "pass" };
+    case "active":
+      return { sym: "●", word: "active", tone: "active", icon: "sync~spin" };
+    case "needs attention":
+      return { sym: "!", word: "needs attention", tone: "warn", icon: "warning" };
+    case "waiting":
+      return { sym: "◐", word: "waiting", tone: "warn", icon: "watch" };
+  }
+  return { sym: "○", word: state, tone: "none", icon: "circle-large-outline" };
+}
+
+export function severityTone(s: string): Tone {
+  switch (s.toLowerCase()) {
+    case "critical":
+    case "blocker":
+    case "major":
+      return "bad";
+    case "minor":
+    case "warning":
+      return "warn";
+  }
+  return "dim";
 }
 
 /** Files changed in a unified diff, in order. */

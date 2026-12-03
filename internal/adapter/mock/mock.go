@@ -44,6 +44,7 @@ var (
 	reGoal     = regexp.MustCompile(`(?s)## Goal\n(.*?)\n\n`)
 	reRevision = regexp.MustCompile(`Changes were requested on revision (\d+)`)
 	reReply    = regexp.MustCompile(`REPLY to q-[a-z0-9]+ from [^:]+: (.*)`)
+	reCIFix    = regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
 )
 
 type turn struct {
@@ -156,6 +157,9 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 			heading = "# " + answer
 		}
 		content := fmt.Sprintf("%s\n\nGoal: %s\n\nRevision: %d\n", heading, goal, rev+1)
+		if m := reCIFix.FindStringSubmatch(req.Prompt); m != nil {
+			content += fmt.Sprintf("\nCI fix for attempt %s.\n", m[1])
+		}
 		t.call("write_file", map[string]any{"path": "CREW_MOCK.md", "content": content})
 		t.call("run_check", map[string]any{"command": "git status --short"})
 		if _, ok := t.call("submit_for_review", map[string]any{"summary": "Added CREW_MOCK.md with the goal; criteria 1-3 satisfied."}); ok {

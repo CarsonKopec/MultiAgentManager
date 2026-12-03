@@ -117,6 +117,15 @@ func (c *Coordinator) DecideApproval(id string, approve bool, note, edited, acto
 				return nil
 			}
 			return t.finishRun(model.RunCompleted, "completed; draft pull request declined by "+actor)
+		case model.ApproveCIFix:
+			if approve {
+				return t.ciFixFor(ap.Revision)
+			}
+			run, err := t.GetRun(c.RunID)
+			if err != nil {
+				return err
+			}
+			return t.finishRun(model.RunCompleted, fmt.Sprintf("completed; draft pull request %s; CI failed and %s chose not to fix it", run.PRURL, actor))
 		case model.ApproveTool:
 			// The waiting tool call observes the decision.
 		}

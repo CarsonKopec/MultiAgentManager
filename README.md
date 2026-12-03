@@ -1,6 +1,6 @@
 # crew — a terminal for AI agent teams
 
-`crew` assigns software engineering work to a team of AI agents (planner, developer, reviewer) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Google Antigravity CLI (`agy`), Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
+`crew` assigns software engineering work to a team of AI agents (planner, developer, reviewer) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Google Antigravity CLI (`agy`), Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request whose CI crew follows (a failure goes back to the developer). CodeRabbit can review as one of the team's reviewers or on the pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
 
 This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go with Bubble Tea and SQLite, as the spec proposes.
 
@@ -49,7 +49,7 @@ Plan ✓ done  ›  Build ● active rev 1  ›  Review ○ pending  ›  Result
 ╰──────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-The second line follows the run through its stages, tasks are grouped by stage, and an agent's consecutive tool calls fold into one summary line (`x` shows each call with its input and output).
+The second line follows the run through its stages, tasks are grouped by stage, and an agent's consecutive tool calls fold into one summary line (`x` shows each call with its input and output). Once crew opens a draft pull request, a CI stage joins the line (`CI ● 3/5`, `CI ✗ failed try 2`) and the left pane lists every check and CodeRabbit's comments.
 
 | Key | Action |
 | --- | --- |
@@ -87,13 +87,16 @@ State is always shown as text labels, not only color. Untrusted output (model te
 
 [`editors/vscode`](editors/vscode/README.md) puts crew in VS Code (and Cursor, Windsurf, VSCodium):
 
-- a Runs view with each run's tasks grouped by stage and its agents;
-- a "Needs you" view with approvals and agent questions, plus notifications with Approve / Reject / Reply buttons;
+- a Runs view with each run's tasks grouped by stage, its agents, and the pull request's CI checks and CodeRabbit comments;
+- a run dashboard: the stages, decisions waiting for you with their buttons, tasks, CI, usage against the run's limits, and agents;
+- a "Needs you" view with approvals and agent questions, plus notifications with Approve / Reject / Reply buttons and CI results;
+- a team settings editor (*crew: Edit Team Settings…*, or the gear on `team.yaml`) for agents, workflow, CI, limits such as review revisions, execution and publishing; it changes values in place and keeps the file's comments;
+- MCP servers in the same editor: *Add Jenkins…*, *Add GitHub…* or any other server from a template, each server's policy and connection settings, and *List tools* (`crew mcp`); credentials stay `${NAME}` references;
 - task conversations and plans rendered as Markdown;
 - changes in the diff editor (base ↔ candidate commit, or ↔ the worktree while work is in progress);
 - "Start a crew Run with This File…" on any file, which attaches it with `@path`.
 
-It talks to `crew api` and never resumes a stopped run on its own; a runner starts only when you act on the run. To build it: `cd editors/vscode`, `npm install`, `npm run compile`, then press F5 in VS Code. `npm run package` makes a `.vsix`.
+It talks to `crew api` and never resumes a stopped run on its own; a runner starts only when you act on the run. `crew api` also serves `team` and `set_team`, which read the team file with each value's source and change values in place (comments and formatting stay; an invalid result or a file that changed since it was read is refused). To build the extension: `cd editors/vscode`, `npm install`, `npm run compile`, then press F5 in VS Code. `npm run package` makes a `.vsix`.
 
 ### CI (Jenkins etc.)
 
@@ -155,6 +158,41 @@ Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and p
 `effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
 
 Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report`.
+
+Any agent can set `max_turn_minutes` to override `limits.max_turn_minutes` for its own turns.
+
+## Pull requests and CI
+
+With `workflow.draft_pull_request: true`, crew pushes the approved branch and opens a draft pull request. It then keeps the run open and follows the pull request's checks with `gh` (which must be signed in) until they finish:
+
+```yaml
+workflow:
+  draft_pull_request: true
+  ci:
+    watch: true            # default; false ends the run once the pull request is open
+    on_failure: ask        # ask (default) | auto | off
+    max_fix_attempts: 2
+    required: [build, test]  # checks that decide the result; default: every check except skipped ones
+    timeout_minutes: 60
+    poll_seconds: 30
+    coderabbit: off        # off | wait | request (see below)
+```
+
+When a deciding check fails, crew saves the failed jobs' log (`gh run view --log-failed`). With `on_failure: ask` you decide in the TUI (`i`), with `crew approve`, or in VS Code whether to send the failure to the developer. With `auto` it goes straight to the developer, and with `off` the run ends. The developer gets a "Fix CI" task with the failing checks and the log attached. The fix goes through review and checks like any candidate, is pushed to the same branch (updating the pull request), and crew watches CI again. After `max_fix_attempts` fixes, or if you decline, the run completes with the pull request open and the reason saying CI failed. A run also ends when the checks pass, when no check appears within five minutes, at the timeout, or when the pull request is merged or closed or someone else pushes to its branch. While crew only waits for CI, the run's turn and time limits don't count down, and when a fix starts, `max_run_minutes` is extended by the time spent waiting.
+
+### CodeRabbit
+
+CodeRabbit can take part in two ways.
+
+**As a reviewer agent.** `backend: coderabbit` runs the [CodeRabbit CLI](https://docs.coderabbit.ai/cli) (`coderabbit review --agent`) on each candidate commit against the run's base commit. Findings at or above `options.gate` (`critical`, `major` (default), `minor`, `trivial` or `info`) request changes, and the developer gets them with CodeRabbit's suggested fixes; otherwise it approves. It takes no `model`, and its turns may take 45 minutes unless `max_turn_minutes` says otherwise. It can't run checks, so the configured `workflow.checks` must still pass on the revision. Next to a model reviewer it forms a review panel (`review_quorum`). Sign in once with `coderabbit auth login`; crew never handles the token, and `crew doctor` checks the CLI and the login. A review the CLI skips fails the turn instead of approving.
+
+```yaml
+agents:
+  reviewer:   { backend: claude-code, model: opus }
+  coderabbit: { role: reviewer, backend: coderabbit, options: { gate: major } }
+```
+
+**On the pull request.** With `workflow.ci.coderabbit: wait`, crew also waits for the CodeRabbit GitHub app's review of the pushed commit. Its inline comments count like a failed check and go to the developer as findings. `request` also asks for the review with an `@coderabbitai review` comment, once per commit; use it when the app skips draft pull requests (its `reviews.auto_review.drafts` setting).
 
 ## External tools: GitHub, Jenkins and other MCP servers
 
@@ -258,6 +296,8 @@ Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extensio
 | 14. Restart between tool execution and result | Tested: effect detected, mutation not repeated |
 | 15. Two agents share an Ollama endpoint | Tested: concurrency limit holds, queued request cancellable |
 | External MCP servers (GitHub, Jenkins, …) | Tested against in-process HTTP and stdio MCP servers: tool policy, approval flow, idempotent repeats, declines, timeouts recorded as uncertain, secret env vars not inherited; `crew mcp` and `doctor --online` checked against a stdio server. Not run against the real GitHub or Jenkins servers |
-| `crew api` and the VS Code extension | The extension's API client is tested against a real `crew api` with a scripted team (start with `@file`, live events, plan approval, reply, completion, offline reads). The extension UI has not been exercised in a running VS Code |
+| CI watching and CI fixes | Tested end to end against a fake `gh` and a local bare remote: a failing check becomes an approval, then a "Fix CI" task that is reviewed and pushed to the same pull request and watched again; declining finishes the run; CodeRabbit app comments on the pull request reach the developer. Not run against real GitHub Actions or the CodeRabbit GitHub app |
+| CodeRabbit reviewer | Contract-tested against a fake `coderabbit` CLI that emits the documented `--agent` JSON events (findings and the gate, clean approval, sign-in and skipped-review failures, detached checkouts). Not run against the real CodeRabbit service |
+| `crew api` and the VS Code extension | The extension's API client is tested against a real `crew api` with a scripted team (start with `@file`, live events, plan approval, reply, completion, offline reads) and with team file edits (comments and CRLF kept, stale hash and invalid values refused, reset to default). The dashboard and settings pages are unit-tested and were checked in a browser with sample data; the extension has not been exercised in a running VS Code |
 
 Not yet done (and honest about it): live qualification of Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.

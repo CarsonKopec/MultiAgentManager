@@ -51,6 +51,36 @@ func TestPipeline(t *testing.T) {
 	}
 }
 
+func TestPipelineShowsCI(t *testing.T) {
+	ci := &model.CIStatus{PR: 7, State: model.CIRunning, Attempt: 2, Checks: []model.CICheck{
+		{Name: "build", Workflow: "CI", Status: model.CICheckPassed, Required: true},
+		{Name: "test", Workflow: "CI", Status: model.CICheckRunning, Required: true},
+		{Name: "docs", Status: model.CICheckSkipped},
+	}}
+	m := &Model{snap: &coord.Snapshot{Run: &model.Run{Status: model.RunRunning}, CI: ci, Tasks: []*model.Task{
+		{Seq: 1, Kind: model.KindPlan, State: model.TaskCompleted},
+	}}}
+	if got := plain(m.pipeline()); !strings.Contains(got, "Review ○ pending  ›  CI ● 1/2 try 2  ›  Result") {
+		t.Errorf("pipeline %q", got)
+	}
+	panel := plain(m.renderCI(60))
+	for _, want := range []string{"CI · PR #7 · try 2", "✓ CI / build", "◐ CI / test", "– docs"} {
+		if !strings.Contains(panel, want) {
+			t.Errorf("CI panel lacks %q:\n%s", want, panel)
+		}
+	}
+	ci.State = model.CIFailed
+	ci.Checks[1].Status, ci.Checks[1].Conclusion = model.CICheckFailed, "FAILURE"
+	ci.CodeRabbit, ci.Comments = "reviewed", []model.Finding{{Text: "x"}}
+	if got := plain(m.pipeline()); !strings.Contains(got, "CI ✗ failed") {
+		t.Errorf("pipeline %q", got)
+	}
+	panel = plain(m.renderCI(60))
+	if !strings.Contains(panel, "✗ CI / test failure") || !strings.Contains(panel, "CodeRabbit 1 comment(s)") {
+		t.Errorf("CI panel:\n%s", panel)
+	}
+}
+
 func TestToolCallsCollapse(t *testing.T) {
 	at := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	ev := func(seq int64, actor string, p model.TurnToolPayload) *model.Event {

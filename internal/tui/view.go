@@ -208,6 +208,9 @@ func (m *Model) renderLeft(w, h int) string {
 			b.WriteString("    " + sDim.Render(sanitize.OneLine(taskTitle(t), w-5)) + "\n")
 		}
 	}
+	if ci := m.renderCI(w); ci != "" {
+		b.WriteString("\n" + ci)
+	}
 	return clip(b.String(), h)
 }
 

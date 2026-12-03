@@ -295,6 +295,9 @@ const (
 	ApprovePlan    ApprovalKind = "plan"
 	ApprovePublish ApprovalKind = "publish"
 	ApproveTool    ApprovalKind = "tool"
+	// ApproveCIFix sends a failed CI run on the pull request back to the
+	// developer.
+	ApproveCIFix ApprovalKind = "ci_fix"
 )
 
 type ApprovalStatus string
@@ -438,7 +441,7 @@ type ToolCall struct {
 type ExternalAction struct {
 	ID             string          `json:"id"`
 	RunID          string          `json:"run_id"`
-	Kind           string          `json:"kind"` // push | pull_request
+	Kind           string          `json:"kind"` // push | pull_request | ci
 	IdempotencyKey string          `json:"idempotency_key"`
 	Status         string          `json:"status"` // pending | in_progress | succeeded | failed | uncertain
 	Request        json.RawMessage `json:"request"`
@@ -492,6 +495,7 @@ const (
 	EvReview           = "review.recorded"
 	EvPolicyDenied     = "policy.denied"
 	EvExternal         = "external.action"
+	EvCI               = "ci.status"
 	EvWorkspace        = "workspace.state"
 	EvLimit            = "limit.reached"
 	EvLog              = "log"
@@ -504,4 +508,93 @@ type TurnToolPayload struct {
 	Output string `json:"output,omitempty"`
 	Status string `json:"status,omitempty"`
 	CallID string `json:"call_id,omitempty"`
+}
+
+// ---- CI on the published pull request -------------------------------------
+
+// CI states.
+const (
+	CIWaiting    = "waiting"    // no checks reported yet
+	CIRunning    = "running"    // checks in progress
+	CIPassed     = "passed"     // every deciding check passed
+	CIFailed     = "failed"     // a deciding check failed, or CodeRabbit left comments
+	CITimedOut   = "timed_out"  // still running when workflow.ci.timeout_minutes passed
+	CINoChecks   = "no_checks"  // no check appeared on the pull request
+	CIMerged     = "merged"     // the pull request was merged while watching
+	CIClosed     = "closed"     // the pull request was closed while watching
+	CISuperseded = "superseded" // someone else pushed to the branch
+	CICancelled  = "cancelled"
+	CIError      = "error" // the checks could not be read
+)
+
+// CI check statuses.
+const (
+	CICheckQueued    = "queued"
+	CICheckRunning   = "running"
+	CICheckPassed    = "passed"
+	CICheckFailed    = "failed"
+	CICheckCancelled = "cancelled"
+	CICheckSkipped   = "skipped"
+)
+
+// CIStatus is the state of the CI checks on one published commit.
+type CIStatus struct {
+	PRURL   string `json:"pr_url"`
+	PR      int    `json:"pr,omitempty"`
+	Commit  string `json:"commit"`
+	Attempt int    `json:"attempt"` // 1 for the first publication, +1 per CI fix
+	State   string `json:"state"`
+	Summary string `json:"summary,omitempty"`
+	// Checks lists every check run and commit status on the commit.
+	Checks []CICheck `json:"checks"`
+	// CodeRabbit is "" (not used), requested, waiting or reviewed.
+	CodeRabbit string `json:"coderabbit,omitempty"`
+	// Comments are CodeRabbit's review comments on the commit.
+	Comments    []Finding  `json:"comments,omitempty"`
+	LogArtifact string     `json:"log_artifact,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+}
+
+// Done reports whether watching has ended.
+func (s *CIStatus) Done() bool {
+	switch s.State {
+	case CIWaiting, CIRunning, "":
+		return false
+	}
+	return true
+}
+
+// Counts tallies the deciding checks.
+func (s *CIStatus) Counts() (passed, failed, pending, total int) {
+	for _, c := range s.Checks {
+		if !c.Required {
+			continue
+		}
+		total++
+		switch c.Status {
+		case CICheckPassed, CICheckSkipped:
+			passed++
+		case CICheckFailed, CICheckCancelled:
+			failed++
+		default:
+			pending++
+		}
+	}
+	return
+}
+
+// CICheck is one check run or commit status on the pull request.
+type CICheck struct {
+	Name        string     `json:"name"`
+	Workflow    string     `json:"workflow,omitempty"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion,omitempty"` // as GitHub reports it
+	Link        string     `json:"link,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Required    bool       `json:"required"` // decides the result
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
 }

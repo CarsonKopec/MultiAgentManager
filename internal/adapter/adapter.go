@@ -92,6 +92,7 @@ type TurnRequest struct {
 	Role          string
 	Agent         config.Agent
 	Workdir       string
+	Base          string // the run's base commit
 	Writable      bool
 	Purpose       string
 	SystemPrompt  string

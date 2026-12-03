@@ -6,8 +6,13 @@ import {
   Snapshot,
   Task,
   agentName,
+  checkLabel,
+  checkMark,
+  ciMark,
+  duration,
   firstLine,
   groupByStage,
+  prLabel,
   shortRev,
   stageState,
   taskTitle,
@@ -60,8 +65,47 @@ export function pipeline(s: Snapshot): string {
     }
     parts.push(p);
   }
+  if (s.ci) {
+    const m = ciMark(s.ci);
+    parts.push(`CI ${m.sym} ${m.word}${s.ci.attempt > 1 ? ` try ${s.ci.attempt}` : ""}`);
+  }
   parts.push(`Result ${s.run.status}`);
   return parts.join(" › ");
+}
+
+/** The CI section of a run overview. */
+function renderCI(s: Snapshot, out: string[]): void {
+  const ci = s.ci;
+  if (!ci) {
+    return;
+  }
+  const m = ciMark(ci);
+  out.push(`## CI — ${md(prLabel(ci))}${ci.attempt > 1 ? ` · try ${ci.attempt}` : ""}`, "");
+  out.push(`**${m.sym} ${md(m.word)}**${ci.summary ? " — " + md(ci.summary) : ""} · commit \`${shortRev(ci.commit)}\` · ${ci.pr_url}`, "");
+  if (ci.error) {
+    out.push(`> ${md(ci.error)}`, "");
+  }
+  const checks = ci.checks ?? [];
+  if (checks.length > 0) {
+    out.push("| | Check | Result | Time |", "|---|---|---|---|");
+    for (const c of checks) {
+      const cm = checkMark(c);
+      const name = c.link ? `[${md(checkLabel(c))}](${c.link})` : md(checkLabel(c));
+      out.push(`| ${cm.sym} | ${name}${c.required ? "" : " *(optional)*"} | ${md(cm.word)} | ${duration(c.started_at, c.completed_at)} |`);
+    }
+    out.push("");
+  }
+  if (ci.coderabbit) {
+    const comments = ci.comments ?? [];
+    out.push(`**CodeRabbit:** ${ci.coderabbit}${comments.length ? ` · ${comments.length} comment${comments.length === 1 ? "" : "s"}` : ""}`, "");
+    for (const f of comments) {
+      const loc = f.file ? ` \`${f.file}${f.line ? ":" + f.line : ""}\`` : "";
+      out.push(`- **${md(f.severity)}**${loc}: ${md(firstLine(f.text, 300))}`);
+    }
+    if (comments.length) {
+      out.push("");
+    }
+  }
 }
 
 /** A run overview: goal, pipeline, tasks, pending decisions. */
@@ -107,6 +151,7 @@ export function renderRun(s: Snapshot): string {
     }
     out.push("");
   }
+  renderCI(s, out);
   return out.join("\n");
 }
 

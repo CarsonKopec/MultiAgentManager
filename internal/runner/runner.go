@@ -28,6 +28,7 @@ import (
 	// Register backend adapters.
 	_ "crew/internal/adapter/antigravity"
 	_ "crew/internal/adapter/claudecode"
+	_ "crew/internal/adapter/coderabbit"
 	_ "crew/internal/adapter/codex"
 	_ "crew/internal/adapter/gemini"
 	_ "crew/internal/adapter/managed"
@@ -209,6 +210,8 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	if ap := r.C.PendingExternal(); ap != "" {
 		go r.C.Publish(ctx, ap)
+	} else if id := r.C.PendingCI(); id != "" {
+		go r.C.WatchCI(ctx, id)
 	}
 
 	tick := time.NewTicker(2 * time.Second)
@@ -405,8 +408,17 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 	return p, false, err
 }
 
+// turnMinutes is an agent's turn time limit.
+func (r *Runner) turnMinutes(agentID string) int {
+	if a := r.Cfg.Agents[r.C.AgentName(agentID)]; a != nil && a.MaxTurnMinutes > 0 {
+		return a.MaxTurnMinutes
+	}
+	return r.Cfg.Limits.MaxTurnMinutes
+}
+
 func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
-	lease := time.Duration(r.Cfg.Limits.MaxTurnMinutes+5) * time.Minute
+	minutes := r.turnMinutes(cand.AgentID)
+	lease := time.Duration(minutes+5) * time.Minute
 	ts, err := r.C.BeginTurn(cand.AgentID, cand.TaskID, cand.Purpose, lease)
 	if err != nil {
 		return err
@@ -425,7 +437,7 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 	}
 	native := ad.Capabilities().ToolInterface == "mcp"
 	caller := coord.Caller{Agent: ts.Agent, TurnID: ts.Turn.ID, TaskID: cand.TaskID, Workdir: workdir, Writable: writable, Native: native}
-	tctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Cfg.Limits.MaxTurnMinutes)*time.Minute)
+	tctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
 	at := &activeTurn{ts: ts, caller: caller, cancel: cancel, token: ids.Token(), writer: writable, started: time.Now(),
 		backend: acfg.Backend, textSeen: map[string]bool{}, done: make(chan struct{})}
 	r.mu.Lock()
@@ -435,7 +447,7 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 
 	req := adapter.TurnRequest{
 		RunID: r.RunID, TurnID: ts.Turn.ID, AgentName: ts.Agent.Name, Role: ts.Agent.Role, Agent: *acfg,
-		Workdir: workdir, Writable: writable, Purpose: ts.Purpose,
+		Workdir: workdir, Writable: writable, Purpose: ts.Purpose, Base: r.C.Base,
 		SystemPrompt:  r.C.SystemPrompt(ts.Agent, native),
 		Prompt:        r.Red.String(r.C.TurnPrompt(ctx, ts, workdir, writable)),
 		NativeSession: ts.Agent.SessionID,
@@ -457,7 +469,7 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 			out.FailureKind = adapter.KindOf(err)
 			if errors.Is(tctx.Err(), context.DeadlineExceeded) {
 				out.FailureKind = coord.FailTimeout
-				out.Err = fmt.Errorf("turn exceeded max_turn_minutes (%d): %w", r.Cfg.Limits.MaxTurnMinutes, err)
+				out.Err = fmt.Errorf("turn exceeded max_turn_minutes (%d): %w", minutes, err)
 			} else if errors.Is(tctx.Err(), context.Canceled) {
 				out.FailureKind = coord.FailCancelled
 			}

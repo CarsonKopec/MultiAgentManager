@@ -84,7 +84,8 @@ func stageMark(ts []*model.Task) (string, string) {
 }
 
 // pipeline renders the run's progress through its stages, for example
-// "Plan ✓ done › Build ● active rev 2 › Review ○ pending › Result ○".
+// "Plan ✓ done › Build ● active rev 2 › Review ○ pending › Result ○". Once
+// the pull request is published, a CI stage follows Review.
 func (m *Model) pipeline() string {
 	by := map[stage][]*model.Task{}
 	for _, t := range m.snap.Tasks {
@@ -120,6 +121,14 @@ func (m *Model) pipeline() string {
 	if n := len(by[stageOther]); n > 0 {
 		sym, word := stageMark(by[stageOther])
 		parts = append(parts, sBold.Render("Other")+" "+sym+" "+sDim.Render(fmt.Sprintf("%s ×%d", word, n)))
+	}
+	if ci := m.snap.CI; ci != nil {
+		sym, word := ciMark(ci)
+		part := sBold.Render("CI") + " " + sym + " " + sDim.Render(word)
+		if ci.Attempt > 1 {
+			part += sDim.Render(fmt.Sprintf(" try %d", ci.Attempt))
+		}
+		parts = append(parts, part)
 	}
 	parts = append(parts, sBold.Render("Result")+" "+result)
 	return strings.Join(parts, sDim.Render("  ›  "))

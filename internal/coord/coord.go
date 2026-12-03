@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"crew/internal/config"
@@ -49,6 +50,9 @@ type Coordinator struct {
 	approvalWait   map[string]chan struct{}
 
 	pubLock sync.Mutex // serializes publication attempts
+
+	ciMu     sync.Mutex  // one CI watcher at a time
+	ciActive atomic.Bool // a CI watcher is running
 }
 
 // New builds a coordinator for a run loaded from the store.

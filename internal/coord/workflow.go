@@ -150,16 +150,45 @@ func (t *Txn) afterTaskTerminal() error {
 		}
 		return t.finishRun(model.RunFailed, "no implementation task completed")
 	}
-	if t.c.Cfg.Workflow.DraftPullRequest && run.PRURL == "" {
-		if diff, err := t.c.WS.Diff(context.Background(), t.c.Base, final.ReviewedCommit); err == nil && strings.TrimSpace(diff) == "" {
+	// A pull request that already exists gets the newly reviewed commit (a
+	// CI fix, or a task added while CI ran) pushed to it.
+	pushed := ""
+	if run.PRURL != "" {
+		pushed = t.lastPushed()
+	}
+	if t.c.Cfg.Workflow.DraftPullRequest && (run.PRURL == "" || (pushed != "" && final.ReviewedCommit != pushed)) {
+		from := t.c.Base
+		if pushed != "" {
+			from = pushed
+		}
+		if diff, err := t.c.WS.Diff(context.Background(), from, final.ReviewedCommit); err == nil && strings.TrimSpace(diff) == "" {
+			if run.PRURL != "" {
+				if t.c.WatchingCI() {
+					return nil
+				}
+				return t.finishRun(model.RunCompleted, "completed; draft pull request "+run.PRURL+"; nothing new to push")
+			}
 			return t.finishRun(model.RunCompleted, "completed; the result is a report, so there is nothing to publish")
 		}
 		if t.c.Cfg.DataPolicy == "local_only" {
 			return t.finishRun(model.RunCompleted, "completed; publication is disabled by data policy local_only")
 		}
-		args, _ := json.Marshal(map[string]any{"remote": t.c.Cfg.Publish.Remote, "branch": t.c.Branch, "base": t.c.Cfg.Publish.Base, "title": strings.TrimPrefix(final.Title, "Implement: ")})
+		// The review and the reviewer's turn both end here; ask once.
+		if aps, err := t.ListApprovals(t.c.RunID, false); err == nil {
+			for _, a := range aps {
+				if a.Kind == model.ApprovePublish && a.Revision == final.ReviewedCommit && (a.Status == model.ApprovalPending || a.Status == model.ApprovalApproved) {
+					return nil
+				}
+			}
+		}
+		title := strings.TrimPrefix(strings.TrimPrefix(final.Title, "Implement: "), ciFixPrefix)
+		action := fmt.Sprintf("Push %s and open a draft pull request", t.c.Branch)
+		if run.PRURL != "" {
+			action = fmt.Sprintf("Push %s to %s (updates %s)", short(final.ReviewedCommit), t.c.Branch, run.PRURL)
+		}
+		args, _ := json.Marshal(map[string]any{"remote": t.c.Cfg.Publish.Remote, "branch": t.c.Branch, "base": t.c.Cfg.Publish.Base, "title": title})
 		ap := &model.Approval{ID: ids.New("ap"), RunID: t.c.RunID, TaskID: final.ID, Kind: model.ApprovePublish,
-			Action: fmt.Sprintf("Push %s and open a draft pull request", t.c.Branch), Target: t.c.Cfg.Publish.Remote,
+			Action: action, Target: t.c.Cfg.Publish.Remote,
 			Args: args, Revision: final.ReviewedCommit, Requester: "coordinator", Status: model.ApprovalPending}
 		if *t.c.Cfg.Workflow.ApprovePublication {
 			return t.requestApproval(ap, 24*time.Hour)
@@ -171,6 +200,12 @@ func (t *Txn) afterTaskTerminal() error {
 		_ = t.Tx.DecideApproval(ap.ID, model.ApprovalApproved, "policy", "approve_publication: false", "")
 		t.After(func() { go t.c.Publish(context.Background(), ap.ID) })
 		return nil
+	}
+	if run.PRURL != "" {
+		if t.c.WatchingCI() {
+			return nil // the CI watcher finishes the run
+		}
+		return t.finishRun(model.RunCompleted, "completed; draft pull request "+run.PRURL)
 	}
 	return t.finishRun(model.RunCompleted, "all tasks completed")
 }

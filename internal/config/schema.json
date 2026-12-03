@@ -23,7 +23,21 @@
         "approve_publication": { "type": "boolean", "default": true },
         "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
         "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." },
-        "review_quorum": { "enum": ["all", "majority", "any"], "default": "all", "description": "With several reviewer agents, how many submitted verdicts must approve." }
+        "review_quorum": { "enum": ["all", "majority", "any"], "default": "all", "description": "With several reviewer agents, how many submitted verdicts must approve." },
+        "ci": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Watch the draft pull request's CI checks after publishing.",
+          "properties": {
+            "watch": { "type": "boolean", "default": true, "description": "Keep the run open until the pull request's checks finish." },
+            "timeout_minutes": { "type": "integer", "minimum": 1, "default": 60, "description": "Stop watching after this long." },
+            "poll_seconds": { "type": "integer", "minimum": 1, "default": 30, "description": "How often to read the checks." },
+            "required": { "type": "array", "items": { "type": "string" }, "description": "Checks that decide the result. Empty: every check except skipped ones." },
+            "on_failure": { "enum": ["ask", "auto", "off"], "default": "ask", "description": "ask: approval before sending the failure to the developer; auto: send it right away; off: finish the run." },
+            "max_fix_attempts": { "type": "integer", "minimum": 0, "default": 2, "description": "How many times a CI failure goes back to the developer." },
+            "coderabbit": { "enum": ["off", "wait", "request"], "default": "off", "description": "wait: treat the CodeRabbit app's pull request comments as findings; request: also ask for its review with an @coderabbitai comment." }
+          }
+        }
       }
     },
     "execution": {
@@ -110,7 +124,7 @@
       "required": ["backend"],
       "properties": {
         "role": { "enum": ["planner", "developer", "reviewer"] },
-        "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "mock"] },
+        "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "coderabbit", "mock"] },
         "model": { "type": "string" },
         "effort": { "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort (claude-code, codex, antigravity; ultra is codex only)." },
         "endpoint": { "type": "string", "format": "uri" },
@@ -119,7 +133,8 @@
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report"] }
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report"] },
+        "max_turn_minutes": { "type": "integer", "minimum": 1, "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45)." }
       }
     }
   }

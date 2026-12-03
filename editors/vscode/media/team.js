@@ -1,0 +1,451 @@
+// The team settings page's script: tracks unsaved edits, validates them,
+// and sends them to the extension, which writes them with `crew api set_team`.
+// @ts-check
+(function () {
+  // eslint-disable-next-line no-undef
+  const vscode = acquireVsCodeApi();
+  const main = /** @type {HTMLElement} */ (document.getElementById("main"));
+  const banner = /** @type {HTMLElement} */ (document.getElementById("banner"));
+  const bar = /** @type {HTMLElement} */ (document.getElementById("savebar"));
+  const count = /** @type {HTMLElement} */ (document.getElementById("dirty-count"));
+  const saveBtn = /** @type {HTMLButtonElement} */ (document.getElementById("save"));
+  const toast = /** @type {HTMLElement} */ (document.getElementById("toast"));
+
+  /** @type {{effort?: Record<string, string[]>}} */
+  let choices = {};
+  let hash = "";
+  let saving = false;
+  let filter = "";
+  /** @type {Map<HTMLElement, {value: unknown, reset?: boolean, auto?: boolean}>} */
+  const dirty = new Map();
+
+  /** @returns {HTMLElement[]} */
+  function fields(root = main) {
+    return Array.from(root.querySelectorAll(".field"));
+  }
+
+  /** @param {HTMLElement} f @returns {any} */
+  function inputOf(f) {
+    return f.querySelector("input, select, textarea");
+  }
+
+  /** @param {HTMLElement} f */
+  function pathOf(f) {
+    return /** @type {string[]} */ (JSON.parse(f.dataset.path || "[]"));
+  }
+
+  /** The field's value as it would be written; null removes the key. @param {HTMLElement} f */
+  function read(f) {
+    const el = inputOf(f);
+    switch (f.dataset.kind) {
+      case "bool":
+        return el.checked;
+      case "int":
+      case "number": {
+        const t = el.value.trim();
+        return t === "" ? null : Number(t);
+      }
+      case "list": {
+        const lines = el.value
+          .split(/\r?\n/)
+          .map((/** @type {string} */ s) => s.trim())
+          .filter(Boolean);
+        return lines.length ? lines : null;
+      }
+      case "textarea": {
+        const t = el.value.replace(/\s+$/, "");
+        return t === "" ? null : t;
+      }
+      case "map": {
+        const sep = (f.dataset.sep || "=").trim();
+        /** @type {Record<string, string>} */
+        const m = {};
+        for (const line of el.value.split(/\r?\n/)) {
+          const i = line.indexOf(sep);
+          if (line.trim() && i > 0) {
+            m[line.slice(0, i).trim()] = line.slice(i + sep.length).trim();
+          }
+        }
+        /** @type {Record<string, string>} */
+        const sorted = {};
+        for (const k of Object.keys(m).sort()) {
+          sorted[k] = m[k];
+        }
+        return Object.keys(sorted).length ? sorted : null;
+      }
+    }
+    const t = el.value.trim();
+    return t === "" ? null : t;
+  }
+
+  /** @param {HTMLElement} f @param {unknown} v */
+  function problem(f, v) {
+    const kind = f.dataset.kind;
+    if (kind === "map") {
+      const sep = (f.dataset.sep || "=").trim();
+      const bad = inputOf(f)
+        .value.split(/\r?\n/)
+        .find((/** @type {string} */ l) => l.trim() && l.indexOf(sep) <= 0);
+      if (bad) {
+        return `Write each line as name${sep === "=" ? "=" : ": "}value (“${bad.trim().slice(0, 40)}”).`;
+      }
+    }
+    if (f.dataset.ref !== undefined && typeof v === "string" && !/\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(v)) {
+      return "Reference an environment variable, such as ${JENKINS_API_TOKEN}, not the secret itself.";
+    }
+    if ((kind === "int" || kind === "number") && v !== null) {
+      const n = /** @type {number} */ (v);
+      if (!Number.isFinite(n)) {
+        return "Enter a number.";
+      }
+      if (kind === "int" && !Number.isInteger(n)) {
+        return "Enter a whole number.";
+      }
+      if (f.dataset.min !== undefined && n < Number(f.dataset.min)) {
+        return `Enter ${f.dataset.min} or more, or leave it empty for the default.`;
+      }
+    }
+    return "";
+  }
+
+  /** @param {HTMLElement} f */
+  function removed(f) {
+    return !!f.closest(".server-card.removed");
+  }
+
+  /** @param {HTMLElement} f */
+  function blocking(f) {
+    return f.classList.contains("invalid") && !f.classList.contains("hidden") && !removed(f);
+  }
+
+  /** @param {HTMLElement} f */
+  function update(f) {
+    if (f.classList.contains("reset") || removed(f)) {
+      return;
+    }
+    const v = read(f);
+    const err = problem(f, v);
+    f.classList.toggle("invalid", !!err);
+    const et = f.querySelector(".error-text");
+    if (et) {
+      et.textContent = err;
+    }
+    if (JSON.stringify(v) === f.dataset.orig) {
+      dirty.delete(f);
+    } else {
+      dirty.set(f, { value: v });
+    }
+    f.classList.toggle("dirty", dirty.has(f));
+    if (f.dataset.kind === "bool") {
+      const t = f.querySelector(".switch-text");
+      if (t) {
+        t.textContent = v ? "on" : "off";
+      }
+    }
+    refreshBar();
+  }
+
+  /** @param {HTMLElement} f @param {boolean} on @param {boolean} [auto] */
+  function setReset(f, on, auto) {
+    const el = inputOf(f);
+    if (on) {
+      dirty.set(f, { value: null, reset: true, auto: !!auto });
+      f.classList.add("reset", "dirty");
+      f.classList.remove("invalid");
+      el.disabled = true;
+    } else {
+      dirty.delete(f);
+      f.classList.remove("reset", "dirty");
+      el.disabled = false;
+      update(f);
+    }
+    refreshBar();
+  }
+
+  /** Shows the fields that apply to an agent's backend. @param {HTMLElement} card */
+  function applyBackend(card) {
+    const bf = fields(card).find((f) => pathOf(f).slice(-1)[0] === "backend");
+    if (!bf) {
+      return;
+    }
+    const backend = /** @type {string} */ (read(bf) ?? "");
+    for (const f of fields(card)) {
+      const only = f.dataset.only ? f.dataset.only.split(",") : null;
+      const not = f.dataset.not ? f.dataset.not.split(",") : null;
+      const hide = !!((only && !only.includes(backend)) || (not && not.includes(backend)));
+      f.classList.toggle("hidden", hide);
+      const st = dirty.get(f);
+      // A value set for another backend would make the team invalid.
+      if (hide && f.querySelector("[data-reset]") && !(st && st.reset)) {
+        setReset(f, true, true);
+      } else if (!hide && st && st.reset && st.auto) {
+        setReset(f, false);
+      }
+      if (f.dataset.effort !== undefined && !hide && !f.classList.contains("reset")) {
+        const sel = /** @type {HTMLSelectElement} */ (inputOf(f));
+        const cur = sel.value;
+        const list = (choices.effort && choices.effort[backend]) || [];
+        sel.textContent = "";
+        sel.add(new Option("default", ""));
+        for (const c of list) {
+          sel.add(new Option(c, c));
+        }
+        sel.value = list.includes(cur) ? cur : "";
+        update(f);
+      }
+    }
+  }
+
+  function refreshBar() {
+    const n = dirty.size;
+    bar.classList.toggle("show", n > 0);
+    count.textContent = `${n} unsaved change${n === 1 ? "" : "s"}`;
+    const bad = fields().some(blocking);
+    saveBtn.disabled = saving || bad;
+    saveBtn.textContent = saving ? "Saving…" : "Save";
+  }
+
+  /** The unsaved changes, or undefined after pointing at an invalid value. */
+  function collect() {
+    const bad = fields().find(blocking);
+    if (bad) {
+      bad.scrollIntoView({ block: "center" });
+      inputOf(bad).focus();
+      return undefined;
+    }
+    const changes = [];
+    for (const [f, st] of dirty) {
+      if (!f.classList.contains("server-card") && removed(f)) {
+        continue;
+      }
+      changes.push({ path: pathOf(f), value: st.value });
+    }
+    return changes;
+  }
+
+  function save() {
+    if (saving || dirty.size === 0) {
+      return;
+    }
+    const changes = collect();
+    if (!changes) {
+      return;
+    }
+    saving = true;
+    refreshBar();
+    vscode.postMessage({ cmd: "save", changes, hash });
+  }
+
+  /** Marks a server for removal, or takes the mark back. @param {HTMLElement} card */
+  function toggleServer(card) {
+    const on = !card.classList.contains("removed");
+    card.classList.toggle("removed", on);
+    if (on) {
+      dirty.set(card, { value: null });
+      for (const f of fields(card)) {
+        dirty.delete(f);
+        f.classList.remove("dirty", "invalid");
+      }
+    } else {
+      dirty.delete(card);
+      for (const f of fields(card)) {
+        if (f.classList.contains("reset")) {
+          dirty.set(f, { value: null, reset: true });
+          f.classList.add("dirty");
+        } else {
+          update(f);
+        }
+      }
+    }
+    const b = card.querySelector("[data-remove-server]");
+    if (b) {
+      b.textContent = on ? "Keep" : "Remove";
+    }
+    refreshBar();
+  }
+
+  function discard() {
+    vscode.postMessage({ cmd: "reload" });
+  }
+
+  /** @param {string} text @param {"bad"|"warn"|"good"} tone @param {{label: string, cmd: string}} [action] */
+  function showBanner(text, tone, action) {
+    banner.textContent = "";
+    banner.className = `banner tone-${tone}`;
+    const t = document.createElement("div");
+    t.className = "text";
+    t.textContent = text;
+    banner.append(t);
+    if (action) {
+      const b = document.createElement("button");
+      b.className = "btn secondary small";
+      b.textContent = action.label;
+      b.addEventListener("click", () => vscode.postMessage({ cmd: action.cmd }));
+      banner.append(b);
+    }
+    const x = document.createElement("button");
+    x.className = "icon-btn";
+    x.title = "Dismiss";
+    x.textContent = "✕";
+    x.addEventListener("click", hideBanner);
+    banner.append(x);
+    banner.classList.remove("hidden");
+    banner.scrollIntoView({ block: "nearest" });
+  }
+
+  function hideBanner() {
+    banner.classList.add("hidden");
+  }
+
+  function applyFilter() {
+    const q = filter.trim().toLowerCase();
+    let any = false;
+    for (const f of fields()) {
+      const hit = !q || (f.dataset.search || "").includes(q);
+      f.classList.toggle("filtered", !hit);
+      any ||= hit && !f.classList.contains("hidden");
+    }
+    for (const box of Array.from(main.querySelectorAll(".agent-card, .card.settings"))) {
+      const shown = fields(/** @type {HTMLElement} */ (box)).some((f) => !f.classList.contains("filtered") && !f.classList.contains("hidden"));
+      box.classList.toggle("filtered", !!q && !shown);
+    }
+    main.querySelector(".none-match")?.classList.toggle("hidden", any || !q);
+  }
+
+  window.addEventListener("message", (e) => {
+    const m = e.data;
+    if (!m) {
+      return;
+    }
+    switch (m.type) {
+      case "render":
+        main.innerHTML = m.html;
+        hash = m.hash || "";
+        choices = m.choices || {};
+        saving = false;
+        dirty.clear();
+        if (!m.keepBanner) {
+          hideBanner();
+        }
+        {
+          const fi = /** @type {HTMLInputElement | null} */ (document.getElementById("filter"));
+          if (fi) {
+            fi.value = filter;
+          }
+        }
+        applyFilter();
+        refreshBar();
+        break;
+      case "saved":
+        toast.textContent = m.text || "Saved";
+        toast.classList.add("show");
+        setTimeout(() => toast.classList.remove("show"), 1800);
+        break;
+      case "error":
+        saving = false;
+        refreshBar();
+        showBanner(m.text, "bad", m.reload ? { label: "Reload", cmd: "reload" } : undefined);
+        break;
+      case "changed":
+        if (dirty.size > 0) {
+          showBanner("The team file changed on disk. Reload to see the new values; your unsaved changes here will be lost.", "warn", { label: "Reload", cmd: "reload" });
+        } else {
+          vscode.postMessage({ cmd: "reload" });
+        }
+        break;
+    }
+  });
+
+  main.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) {
+      return;
+    }
+    if (t.id === "filter") {
+      filter = /** @type {HTMLInputElement} */ (t).value;
+      applyFilter();
+      return;
+    }
+    const f = t.closest(".field");
+    if (f instanceof HTMLElement) {
+      update(f);
+    }
+  });
+
+  main.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement)) {
+      return;
+    }
+    const f = t.closest(".field");
+    if (!(f instanceof HTMLElement)) {
+      return;
+    }
+    update(f);
+    const card = f.closest(".agent-card");
+    if (card instanceof HTMLElement && pathOf(f).slice(-1)[0] === "backend") {
+      applyBackend(card);
+      applyFilter();
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    const t = e.target instanceof Element ? e.target : null;
+    if (!t) {
+      return;
+    }
+    const rm = t.closest("[data-remove-server]");
+    if (rm) {
+      e.preventDefault();
+      const card = rm.closest(".server-card");
+      if (card instanceof HTMLElement) {
+        toggleServer(card);
+      }
+      return;
+    }
+    const reset = t.closest("[data-reset]");
+    if (reset) {
+      e.preventDefault();
+      const f = reset.closest(".field");
+      if (f instanceof HTMLElement) {
+        setReset(f, !f.classList.contains("reset"));
+      }
+      return;
+    }
+    const jump = t.closest("[data-jump]");
+    if (jump instanceof HTMLElement) {
+      e.preventDefault();
+      document.getElementById(jump.dataset.jump || "")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    const cmd = t.closest("[data-cmd]");
+    if (cmd instanceof HTMLElement && main.contains(cmd)) {
+      e.preventDefault();
+      if (cmd.dataset.cmd === "reload" && dirty.size > 0) {
+        showBanner(`Reloading discards ${dirty.size} unsaved change${dirty.size === 1 ? "" : "s"}.`, "warn", { label: "Discard and reload", cmd: "reload" });
+        return;
+      }
+      if (cmd.dataset.cmd === "addServer") {
+        // Unsaved edits are saved together with the new server.
+        const changes = collect();
+        if (changes) {
+          vscode.postMessage({ cmd: "addServer", arg: cmd.dataset.arg, changes, hash });
+        }
+        return;
+      }
+      vscode.postMessage({ cmd: cmd.dataset.cmd, arg: cmd.dataset.arg });
+    }
+  });
+
+  saveBtn.addEventListener("click", save);
+  document.getElementById("discard")?.addEventListener("click", discard);
+
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault();
+      save();
+    }
+  });
+
+  vscode.postMessage({ cmd: "ready" });
+})();

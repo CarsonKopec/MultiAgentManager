@@ -6,7 +6,8 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { API_VERSION, CrewClient } from "./api";
 import { CrewDocuments, GIT_SCHEME, GitContent, SCHEME, docUri, gitUri, openMarkdown } from "./docs";
-import { Approval, Artifact, Question, Run, Snapshot, Task, approvalLabel, firstLine, isTerminal, parseDiffFiles, shortRev, taskTitle } from "./model";
+import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, approvalLabel, checkLabel, ciDone, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle } from "./model";
+import { RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
 import { CrewState } from "./state";
 import { InboxProvider, Node, RunsProvider, runLabel } from "./tree";
 
@@ -38,9 +39,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const inboxView = vscode.window.createTreeView("crew.inbox", { treeDataProvider: inbox });
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.name = "crew";
+  const runPanels = new RunPanels(ctx.extensionUri, state, report);
+  const teamPanels = new TeamPanels(ctx.extensionUri, state, log);
   ctx.subscriptions.push(
     state,
     docs,
+    runPanels,
+    teamPanels,
     runsView,
     inboxView,
     status,
@@ -82,15 +87,78 @@ export function activate(ctx: vscode.ExtensionContext): void {
       }
       if (event.type === "approval.requested" && event.payload?.id) {
         const a = event.payload as Approval;
+        if (a.kind === "ci_fix") {
+          ciAsked.add(`${run}/${a.revision ?? ""}`);
+        }
         void notifyApproval(run, a);
       } else if (event.type === "question.created" && event.payload?.addressee === "human") {
         const q = event.payload as Question;
         void notifyQuestion(run, q);
+      } else if (event.type === "ci.status" && event.payload?.state) {
+        void notifyCI(run, event.payload as CIStatus);
       }
     }),
   );
 
+  /** CI results already announced, by run, commit and state. */
+  const ciSeen = new Set<string>();
+  /** Failed commits crew asked about (a ci_fix approval says it all). */
+  const ciAsked = new Set<string>();
+
+  async function notifyCI(run: string, ci: CIStatus): Promise<void> {
+    const key = `${run}/${ci.commit}/${ci.state}`;
+    if (!ciDone(ci) || ciSeen.has(key) || ci.state === "cancelled") {
+      return;
+    }
+    ciSeen.add(key);
+    const pr = prLabel(ci);
+    const openPR = "Open Pull Request";
+    const showRun = "Show Run";
+    let pick: string | undefined;
+    switch (ci.state) {
+      case "failed": {
+        // The ci_fix approval, when crew asks, arrives with this event.
+        await new Promise((r) => setTimeout(r, 1500));
+        if (ciAsked.has(`${run}/${ci.commit}`)) {
+          return;
+        }
+        const failed = (ci.checks ?? []).filter((c) => c.status === "failed").map(checkLabel);
+        const names = failed.length ? ` (${failed.slice(0, 3).join(", ")}${failed.length > 3 ? ", …" : ""})` : "";
+        const log = ci.log_artifact ? ["Show Log"] : [];
+        pick = await vscode.window.showWarningMessage(`crew: CI failed on ${pr}${names}.${ci.summary ? " " + ci.summary : ""}`, showRun, openPR, ...log);
+        if (pick === "Show Log") {
+          await vscode.commands.executeCommand("crew.showCILog", { kind: "run", run } satisfies Node);
+        }
+        break;
+      }
+      case "passed":
+        pick = await vscode.window.showInformationMessage(`crew: CI passed on ${pr}.`, openPR, showRun);
+        break;
+      case "merged":
+        pick = await vscode.window.showInformationMessage(`crew: ${pr} was merged.`, openPR);
+        break;
+      default:
+        pick = await vscode.window.showWarningMessage(`crew: stopped watching CI on ${pr}: ${ci.summary || ci.state.replace(/_/g, " ")}.`, showRun, openPR);
+    }
+    if (pick === openPR) {
+      await openLink(ci.pr_url);
+    } else if (pick === showRun) {
+      runPanels.show(run);
+    }
+  }
+
   async function notifyApproval(run: string, a: Approval): Promise<void> {
+    if (a.kind === "ci_fix") {
+      const pick = await vscode.window.showWarningMessage(`crew: CI failed. ${a.action}?`, "Send to Developer", "Leave It", "Show Run");
+      if (pick === "Send to Developer") {
+        await vscode.commands.executeCommand("crew.approve", { kind: "approval", run, approval: a.id } satisfies Node);
+      } else if (pick === "Leave It") {
+        await vscode.commands.executeCommand("crew.reject", { kind: "approval", run, approval: a.id } satisfies Node);
+      } else if (pick === "Show Run") {
+        runPanels.show(run);
+      }
+      return;
+    }
     const show = a.kind === "plan" ? "Show Plan" : "Show Details";
     const pick = await vscode.window.showInformationMessage(`crew: ${a.requester} requests approval — ${approvalLabel(a)}`, "Approve", "Reject", show);
     if (pick === "Approve") {
@@ -113,15 +181,19 @@ export function activate(ctx: vscode.ExtensionContext): void {
 
   // ---- helpers --------------------------------------------------------------
 
+  function report(err: unknown): void {
+    const msg = (err as Error)?.message ?? String(err);
+    log(`error: ${msg}`);
+    void vscode.window.showErrorMessage(`crew: ${msg}`);
+  }
+
   /** Runs an action and reports its failure. */
   function act<A extends unknown[]>(fn: (...args: A) => Promise<unknown>): (...args: A) => Promise<void> {
     return async (...args: A) => {
       try {
         await fn(...args);
       } catch (err) {
-        const msg = (err as Error).message ?? String(err);
-        log(`error: ${msg}`);
-        void vscode.window.showErrorMessage(`crew: ${msg}`);
+        report(err);
       }
     };
   }
@@ -236,7 +308,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const warn = res.warnings.length ? ` ${res.warnings.length} warning(s) in the crew log.` : "";
     const pick = await vscode.window.showInformationMessage(`crew: run ${res.run_id} started on ${res.branch}.${attached}${warn}`, "Show Run", "Open in Terminal UI");
     if (pick === "Show Run") {
-      await openMarkdown(docUri(res.run_id, "run"));
+      runPanels.show(res.run_id);
     } else if (pick === "Open in Terminal UI") {
       terminal(`crew ${res.run_id}`, ["attach", res.run_id], folder.uri.fsPath);
     }
@@ -259,8 +331,89 @@ export function activate(ctx: vscode.ExtensionContext): void {
   reg("crew.showRun", async (n?: Node) => {
     const run = await pickRun(n);
     if (run) {
+      runPanels.show(run);
+    }
+  });
+
+  reg("crew.showRunMarkdown", async (n?: Node) => {
+    const run = await pickRun(n);
+    if (run) {
       await openMarkdown(docUri(run, "run"));
     }
+  });
+
+  reg("crew.showCILog", async (n?: Node) => {
+    const run = await pickRun(n);
+    if (!run) {
+      return;
+    }
+    const s = await snapshot(run);
+    const id = s.ci?.log_artifact;
+    if (!id) {
+      void vscode.window.showInformationMessage("crew: this run has no CI failure log.");
+      return;
+    }
+    const doc = await vscode.workspace.openTextDocument(docUri(run, "artifact", id, "log"));
+    try {
+      await vscode.languages.setTextDocumentLanguage(doc, "log");
+    } catch {
+      /* plain text then */
+    }
+    await vscode.window.showTextDocument(doc, { preview: true });
+  });
+
+  reg("crew.openPullRequest", async (n?: Node) => {
+    const run = await pickRun(n, (r) => !!r.pr_url);
+    if (!run) {
+      return;
+    }
+    const s = await snapshot(run);
+    const url = s.ci?.pr_url || s.run.pr_url;
+    if (!url) {
+      void vscode.window.showInformationMessage("crew: this run has not opened a pull request.");
+      return;
+    }
+    await openLink(url);
+  });
+
+  reg("crew.openLink", async (target?: string | Node) => {
+    if (typeof target === "string") {
+      await openLink(target);
+    } else if (target?.kind === "check") {
+      const link = state.snapshots.get(target.run)?.ci?.checks?.[target.index]?.link;
+      if (link) {
+        await openLink(link);
+      }
+    }
+  });
+
+  reg("crew.openFileAt", async (run?: string, loc?: string) => {
+    if (run && loc) {
+      await openRunFile(state, run, loc);
+    }
+  });
+
+  reg("crew.editTeam", async (target?: vscode.Uri | string) => {
+    let repo = "";
+    let file = "";
+    if (typeof target === "string" && target) {
+      repo = target;
+    } else if (target instanceof vscode.Uri && target.scheme === "file") {
+      // A team file from the explorer or an editor title.
+      file = target.fsPath;
+      repo = vscode.workspace.getWorkspaceFolder(target)?.uri.fsPath ?? path.dirname(file);
+    } else {
+      const folders = (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === "file");
+      if (folders.length === 0) {
+        throw new Error("open a folder first");
+      }
+      const folder = folders.length === 1 ? folders[0] : await vscode.window.showWorkspaceFolderPick({ placeHolder: "Edit the team settings of…" });
+      if (!folder) {
+        return;
+      }
+      repo = folder.uri.fsPath;
+    }
+    await teamPanels.show(repo, file);
   });
 
   reg("crew.showPlan", async (n?: Node) => {
@@ -425,8 +578,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
       return;
     }
     const note = await vscode.window.showInputBox({
-      title: `Reject: ${approvalLabel(a)}`,
-      prompt: a.kind === "plan" ? "What should the planner change? The agent sees this note." : "Why? The agent sees this note.",
+      title: a.kind === "ci_fix" ? "Leave the CI failure unfixed" : `Reject: ${approvalLabel(a)}`,
+      prompt:
+        a.kind === "plan"
+          ? "What should the planner change? The agent sees this note."
+          : a.kind === "ci_fix"
+            ? "The run finishes with CI failing. Add a note for the record (optional)."
+            : "Why? The agent sees this note.",
       ignoreFocusOut: true,
     });
     if (note === undefined) {
@@ -574,6 +732,22 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const id = n?.kind === "task" ? n.task : n?.run;
     if (id) {
       await vscode.env.clipboard.writeText(id);
+    }
+  });
+
+  reg("crew.listTools", async (repo?: string, server?: string, file?: string) => {
+    if (!repo || !server) {
+      return;
+    }
+    output.show(true);
+    log(`crew mcp ${server}`);
+    const args = ["mcp", ...(file ? ["--team", file] : []), server];
+    const res = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `crew: connecting to ${server}…` }, () => runCrew(args, repo));
+    output.appendLine(res.out);
+    if (res.code === 0) {
+      void vscode.window.showInformationMessage(`crew: connected to ${server}. Its tools and their policy (run, ask or hidden) are in the crew output.`);
+    } else {
+      void vscode.window.showWarningMessage(`crew: could not list ${server}'s tools; see the crew output.`);
     }
   });
 

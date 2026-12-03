@@ -339,13 +339,26 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 			if task, err := t.GetTask(a.TaskID); err == nil && task.State == model.TaskWaiting {
 				_ = t.Transition(task, model.TaskBlocked, reason, "coordinator")
 			}
-			if a.Kind == model.ApprovePublish && run.Status == model.RunRunning {
+			if (a.Kind == model.ApprovePublish || a.Kind == model.ApproveCIFix) && run.Status == model.RunRunning {
 				_ = t.SetRunStatus(c.RunID, model.RunBlocked, reason)
 				t.Emit(model.EvRunStatus, "", "", "coordinator", reason, map[string]any{"status": model.RunBlocked})
 			}
 		}
 		if run.Status != model.RunRunning {
 			return nil
+		}
+		// With every task finished the run is only waiting (on publication,
+		// CI or a decision); the limits bound agent work, not waiting.
+		if tasks, err := t.ListTasks(c.RunID); err == nil && len(tasks) > 0 {
+			waiting := activeTurns == 0
+			for _, task := range tasks {
+				if !task.State.Terminal() {
+					waiting = false
+				}
+			}
+			if waiting {
+				return nil
+			}
 		}
 		var limit string
 		switch {

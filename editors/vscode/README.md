@@ -1,6 +1,6 @@
 # crew for VS Code
 
-Supervise [crew](../../README.md) runs from the editor: start a run, watch its
+Supervise crew runs from the editor: start a run, watch its
 tasks move through Plan, Build and Review, answer agents' questions, approve
 plans and actions, and look at the changes in VS Code's diff editor.
 

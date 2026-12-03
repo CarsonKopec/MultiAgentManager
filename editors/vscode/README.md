@@ -32,7 +32,9 @@ It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
   default applies. Saving changes only those lines, so comments and
   formatting stay, and crew refuses a result that is invalid or a file that
   changed on disk meanwhile. Changes apply to runs started afterwards; use
-  *Extend Limits* to give a running run more room.
+  *Extend Limits* to give a running run more room. VS Code's Settings page
+  (search for `crew`) has a *Limits* entry whose link opens this form at the
+  Limits section.
 - **Tools (MCP servers).** The settings form's *Tools* section adds MCP
   servers from templates: *Add Jenkins…* asks for the endpoint of the
   Jenkins MCP Server plugin and reads the credentials from `JENKINS_USER`

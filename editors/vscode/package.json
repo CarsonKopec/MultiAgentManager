@@ -2,7 +2,7 @@
   "name": "crew",
   "displayName": "crew",
   "description": "Supervise crew's AI agent teams from the editor: runs, tasks, approvals, questions, diffs, CI and team settings.",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "publisher": "crew",
   "engines": {
     "vscode": "^1.90.0"
@@ -175,6 +175,12 @@
     "configuration": {
       "title": "crew",
       "properties": {
+        "crew.limits": {
+          "type": "null",
+          "default": null,
+          "order": 0,
+          "markdownDescription": "Run limits are kept in each repository's team file (`team.yaml`), so every run of the repository uses the same ones: total turns, review revisions, run and turn minutes, cost, idle turns, steps per turn and how long agents wait for your answers. **[Edit limits](command:crew.editTeam?%5B%22%22%2C%22limits%22%5D)** opens them in the team settings editor ([all team settings](command:crew.editTeam)). A run that is already going gets more room with *Extend…* on its dashboard."
+        },
         "crew.path": {
           "type": "string",
           "default": "crew",

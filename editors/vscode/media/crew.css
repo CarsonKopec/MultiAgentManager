@@ -838,6 +838,20 @@ textarea:focus {
   pointer-events: none;
 }
 
+.card.flash {
+  animation: flash 1.6s ease-out;
+}
+
+@keyframes flash {
+  0%,
+  40% {
+    box-shadow: 0 0 0 2px var(--focus);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
 /* ---- message composer ---- */
 
 body.has-composer {

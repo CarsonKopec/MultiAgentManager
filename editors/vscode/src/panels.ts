@@ -373,6 +373,8 @@ const SAVE_BAR = `<div id="savebar" class="savebar" role="region" aria-label="Un
 
 class TeamPanel {
   info?: TeamInfo;
+  /** A section to show once the page has loaded. */
+  pendingJump?: string;
   private saving = false;
   private watcher?: vscode.FileSystemWatcher;
   private diskTimer?: NodeJS.Timeout;
@@ -437,6 +439,11 @@ class TeamPanel {
     void this.panel.webview.postMessage({ type: "render", html: teamPage(info), hash: info.hash ?? "", choices: info.choices, keepBanner });
   }
 
+  /** Scrolls the page to a section, such as "limits". */
+  jump(section: string): void {
+    void this.panel.webview.postMessage({ type: "jump", section });
+  }
+
   /** Writes changes; the page shows the result or why it was refused. */
   private async save(changes: TeamChange[], hash: string, done: string): Promise<boolean> {
     this.saving = true;
@@ -468,6 +475,10 @@ class TeamPanel {
           this.post();
         } else {
           await this.load();
+        }
+        if (this.pendingJump) {
+          this.jump(this.pendingJump);
+          this.pendingJump = undefined;
         }
         return;
       case "reload":
@@ -626,14 +637,17 @@ export class TeamPanels implements vscode.Disposable {
     private readonly log: (line: string) => void,
   ) {}
 
-  /** Opens the settings of a repository's team file (or the given file). */
-  async show(repo: string, file = ""): Promise<void> {
+  /** Opens the settings of a repository's team file (or the given file), optionally at a section. */
+  async show(repo: string, file = "", section = ""): Promise<void> {
     const info = await this.state.client.team(repo, file);
     const key = process.platform === "win32" ? info.path.toLowerCase() : info.path;
     const open = this.panels.get(key);
     if (open) {
       // Keep unsaved edits; the file watcher reports changes on disk.
       open.panel.reveal(undefined, false);
+      if (section) {
+        open.jump(section);
+      }
       return;
     }
     const panel = vscode.window.createWebviewPanel("crew.team", `crew: team · ${path.basename(path.dirname(info.path))}`, vscode.ViewColumn.Active, {
@@ -646,6 +660,7 @@ export class TeamPanels implements vscode.Disposable {
     panel.webview.html = shell(panel.webview, this.ext, "team.js", "crew team settings", SAVE_BAR);
     const tp = new TeamPanel(panel, repo, info.path, this.state, this.log);
     tp.info = info;
+    tp.pendingJump = section || undefined;
     this.panels.set(key, tp);
     panel.onDidDispose(() => this.panels.delete(key));
   }

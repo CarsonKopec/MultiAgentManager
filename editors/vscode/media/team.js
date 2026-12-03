@@ -312,6 +312,35 @@
     main.querySelector(".none-match")?.classList.toggle("hidden", any || !q);
   }
 
+  /** @type {string} A section asked for before the page had rendered. */
+  let pendingJump = "";
+
+  /** Shows a section (clearing a filter that would hide it) and puts the cursor in its first field. @param {string} id */
+  function jumpTo(id) {
+    const sec = id ? document.getElementById(id) : null;
+    if (!sec) {
+      pendingJump = id;
+      return;
+    }
+    pendingJump = "";
+    if (filter) {
+      filter = "";
+      const fi = /** @type {HTMLInputElement | null} */ (document.getElementById("filter"));
+      if (fi) {
+        fi.value = "";
+      }
+      applyFilter();
+    }
+    sec.scrollIntoView({ block: "start" });
+    sec.classList.remove("flash");
+    void sec.offsetWidth;
+    sec.classList.add("flash");
+    const first = sec.querySelector(".field:not(.hidden) input, .field:not(.hidden) select, .field:not(.hidden) textarea");
+    if (first instanceof HTMLElement) {
+      first.focus({ preventScroll: true });
+    }
+  }
+
   window.addEventListener("message", (e) => {
     const m = e.data;
     if (!m) {
@@ -335,6 +364,12 @@
         }
         applyFilter();
         refreshBar();
+        if (pendingJump) {
+          jumpTo(pendingJump);
+        }
+        break;
+      case "jump":
+        jumpTo(m.section || "");
         break;
       case "saved":
         toast.textContent = m.text || "Saved";

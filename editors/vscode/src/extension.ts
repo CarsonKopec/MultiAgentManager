@@ -393,7 +393,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
   });
 
-  reg("crew.editTeam", async (target?: vscode.Uri | string) => {
+  // Links (such as the one in VS Code's Settings) pass a section: command:crew.editTeam?["","limits"].
+  reg("crew.editTeam", async (target?: vscode.Uri | string, section?: string) => {
     let repo = "";
     let file = "";
     if (typeof target === "string" && target) {
@@ -413,7 +414,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       }
       repo = folder.uri.fsPath;
     }
-    await teamPanels.show(repo, file);
+    await teamPanels.show(repo, file, typeof section === "string" ? section : "");
   });
 
   reg("crew.showPlan", async (n?: Node) => {

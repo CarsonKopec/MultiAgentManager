@@ -13,7 +13,7 @@ import (
 const createNewProcessGroup = 0x00000200
 
 func setProcessGroup(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewProcessGroup, HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewProcessGroup | createNoWindow, HideWindow: true}
 }
 
 // KillTree terminates a process and all of its descendants.
@@ -22,7 +22,7 @@ func KillTree(pid int) {
 		return
 	}
 	c := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(pid))
-	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow, HideWindow: true}
 	done := make(chan struct{})
 	go func() { _ = c.Run(); close(done) }()
 	select {
@@ -57,4 +57,14 @@ func Alive(pid int) bool {
 func Detach(cmd *exec.Cmd) {
 	const detachedProcess = 0x00000008
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedProcess | createNewProcessGroup, HideWindow: true}
+}
+
+const createNoWindow = 0x08000000
+
+// Background configures a helper command (git) to run without a console
+// window. The runner has no console, so every console program it starts
+// would otherwise get a console of its own: a window that flashes on the
+// desktop, and that can end the program with a close event mid-command.
+func Background(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNoWindow, HideWindow: true}
 }

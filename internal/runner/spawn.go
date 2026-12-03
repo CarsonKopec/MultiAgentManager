@@ -38,7 +38,14 @@ func Spawn(home, runID string) error {
 	}
 	defer logf.Close()
 	_ = os.Remove(filepath.Join(dir, "runner.json"))
+	if abs, err := filepath.Abs(home); err == nil {
+		home = abs
+	}
 	cmd := exec.Command(exe, "runner", "--run", runID)
+	// Run from the run directory: an inherited working directory would keep
+	// the operator's checkout busy (on Windows it cannot be renamed or
+	// deleted) for as long as the runner lives.
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CREW_HOME="+home)
 	cmd.Stdout = logf
 	cmd.Stderr = logf

@@ -10,8 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"crew/internal/execm"
 )
 
 // ErrNoChanges is returned when a candidate commit would be empty.
@@ -25,6 +28,7 @@ func Git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.quotepath=off"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	execm.Background(cmd)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -152,9 +156,50 @@ func (m *Manager) Checkout(ctx context.Context, name, commit string) (string, er
 		m.Remove(ctx, path)
 	}
 	if _, err := Git(ctx, m.Repo, "worktree", "add", "--detach", "-f", path, commit); err != nil {
-		return "", err
+		// A git that crashed or was killed mid-add leaves a half-registered
+		// worktree (locked, empty commondir) that fails every later add.
+		// Clear it and try once more.
+		if !m.forget(ctx, path) {
+			return "", err
+		}
+		if _, err := Git(ctx, m.Repo, "worktree", "add", "--detach", "-f", path, commit); err != nil {
+			return "", err
+		}
 	}
 	return path, nil
+}
+
+// forget removes path and the repository's worktree registration for it,
+// even a broken or locked one. It reports whether anything was removed.
+func (m *Manager) forget(ctx context.Context, path string) bool {
+	removed := false
+	if _, err := os.Stat(path); err == nil {
+		removed = os.RemoveAll(path) == nil
+	}
+	common, err := Git(ctx, m.Repo, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return removed
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(m.Repo, common)
+	}
+	want := filepath.Clean(filepath.Join(path, ".git"))
+	entries, _ := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, e := range entries {
+		admin := filepath.Join(common, "worktrees", e.Name())
+		b, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil {
+			continue
+		}
+		got := filepath.Clean(filepath.FromSlash(strings.TrimSpace(string(b))))
+		if got == want || (runtime.GOOS == "windows" && strings.EqualFold(got, want)) {
+			if os.RemoveAll(admin) == nil {
+				removed = true
+			}
+		}
+	}
+	_, _ = Git(ctx, m.Repo, "worktree", "prune")
+	return removed
 }
 
 // Remove deletes an isolated checkout.

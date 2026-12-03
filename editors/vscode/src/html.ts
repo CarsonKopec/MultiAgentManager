@@ -327,6 +327,11 @@ function meter(label: string, value: number, max: number, shown: string): string
 
 const ROLE_SYM: Record<string, string> = { planner: "◇", developer: "⌘", reviewer: "◎" };
 
+/** The symbol on an agent's avatar. */
+export function agentSym(a: Pick<Agent, "name" | "role">): string {
+  return ROLE_SYM[a.role] ?? a.name.slice(0, 1).toUpperCase();
+}
+
 function agentsCard(s: Snapshot): string {
   const agents = s.agents ?? [];
   if (agents.length === 0) {
@@ -343,7 +348,7 @@ function agentRow(s: Snapshot, a: Agent): string {
   const tone: Tone = a.state === "running" ? "active" : a.state === "blocked" ? "warn" : a.state.startsWith("waiting") ? "warn" : "none";
   const sub = [a.backend + (a.model ? ` · ${a.model}` : ""), `${a.turn_count} turn${a.turn_count === 1 ? "" : "s"}`, a.cost_known ? `$${a.cost_usd.toFixed(2)}` : "", task ? `on #${task.seq}` : ""].filter(Boolean).join(" · ");
   return `<div class="row" role="button" tabindex="0" data-cmd="messageAgent" data-arg="${esc(a.id)}" title="${esc(a.state_reason || `Message ${a.name}`)}">
-    <span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? a.name.slice(0, 1).toUpperCase())}</span>
+    <span class="avatar role-${esc(a.role)}">${esc(agentSym(a))}</span>
     <span class="row-main"><span class="row-title">${esc(a.name)} <span class="muted small">${esc(a.role)}</span></span><span class="row-sub">${esc(sub)}</span></span>
     <span class="pill small tone-${tone}">${esc(a.state.replace(/_/g, " "))}</span>
   </div>`;
@@ -711,3 +716,43 @@ ${problems}
 ${body.join("\n")}
 <p class="muted small none-match hidden">No setting matches the filter.</p>`;
 }
+
+// ---- message composer --------------------------------------------------------
+
+/** What the dashboard's message composer needs from a snapshot. */
+export interface ComposerData {
+  /** Whether the run still takes messages. */
+  active: boolean;
+  agents: { id: string; name: string; role: string; backend: string; state: string; sym: string }[];
+  /** Who an unaddressed message goes to: the agent at work, if any. */
+  preferred: string;
+}
+
+export function composerData(s: Snapshot): ComposerData {
+  const agents = s.agents ?? [];
+  const preferred = agents.find((a) => a.state === "running") ?? agents.find((a) => a.current_task) ?? agents[0];
+  return {
+    active: !isTerminal(s.run.status) && agents.length > 0,
+    agents: agents.map((a) => ({ id: a.id, name: a.name, role: a.role, backend: a.backend, state: a.state, sym: agentSym(a) })),
+    preferred: preferred?.name ?? "",
+  };
+}
+
+/** The composer bar under the run dashboard (outside <main>, so redraws keep the draft). */
+export const COMPOSER = `<div id="composer" class="composer hidden" role="region" aria-label="Message the agents">
+  <div class="composer-inner">
+    <div id="suggest" class="suggest hidden" role="listbox" aria-label="Mention an agent or attach a file"></div>
+    <div class="composer-head">
+      <span class="muted small">To</span>
+      <select id="to-pick" aria-label="Recipient" title="Who the message goes to; @mention agents in the message to choose several"></select>
+      <span id="to-chips" class="chips"></span>
+      <span id="about" class="about hidden"></span>
+    </div>
+    <div class="composer-row">
+      <textarea id="msg" rows="1" placeholder="Message the agents… type @ to mention one, or @path to attach a file" aria-label="Message" aria-autocomplete="list" aria-controls="suggest"></textarea>
+      <button id="send" class="btn primary" disabled title="Send (Enter)">Send</button>
+    </div>
+    <div class="composer-foot"><span id="composer-note" class="note"></span><span class="grow"></span><span class="muted small">Enter sends · Shift+Enter new line · Esc closes suggestions</span></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status"></div>`;

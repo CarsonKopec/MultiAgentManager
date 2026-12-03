@@ -484,6 +484,30 @@ export function splitCommand(line: string): string[] {
   return out;
 }
 
+/**
+ * Files whose path matches what follows "@", best first: names that start
+ * with it, paths that start with it, then names and paths that contain it.
+ */
+export function matchFiles(files: string[], query: string, limit = 8): string[] {
+  const q = query.replace(/\\/g, "/").toLowerCase();
+  if (!q) {
+    return [];
+  }
+  const scored: [number, string][] = [];
+  for (const f of files) {
+    const p = f.toLowerCase();
+    const base = p.slice(p.lastIndexOf("/") + 1);
+    const rank = base.startsWith(q) ? 0 : p.startsWith(q) ? 1 : base.includes(q) ? 2 : p.includes(q) ? 3 : -1;
+    if (rank >= 0) {
+      scored.push([rank * 1000 + Math.min(f.length, 999), f]);
+    }
+  }
+  return scored
+    .sort((a, b) => a[0] - b[0] || a[1].localeCompare(b[1]))
+    .slice(0, limit)
+    .map((x) => x[1]);
+}
+
 /** The ${NAME} environment variables a server's settings reference. */
 export function serverEnvRefs(s: MCPServer): string[] {
   const vals = [s.command, s.url, ...(s.args ?? []), ...Object.values(s.env ?? {}), ...Object.values(s.headers ?? {}), s.basic_auth?.user, s.basic_auth?.password];

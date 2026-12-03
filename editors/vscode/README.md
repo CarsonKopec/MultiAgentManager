@@ -66,8 +66,18 @@ It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
   with `@path`, e.g. `Implement @docs/spec.md`. Right-click a file in the
   explorer (or an editor tab) and choose *Start a crew Run with This File…* to
   start with `@that/file` filled in.
-- **Act on runs.** Add a task, message an agent, pause, resume, cancel, extend
-  limits, retry or reassign a blocked task, all from the context menu.
+- **Message the agents.** The run dashboard has a message box at the bottom.
+  Type `@` to pick an agent: `@developer` addresses one by name, `@reviewer`
+  every agent with that role, `@all` everyone, and a unique start such as
+  `@dev` is enough. A message that mentions several agents goes to each of
+  them; one that mentions no one goes to the agent shown under *To* (the one
+  at work, unless you pick another). After `@` you can also pick a repository
+  file, which crew attaches. Enter sends and Shift+Enter starts a new line.
+  The draft is kept while the dashboard redraws. *Message an Agent…* on an
+  agent or a task in the Runs view opens the box with that agent (and task)
+  chosen.
+- **Act on runs.** Add a task, pause, resume, cancel, extend limits, retry or
+  reassign a blocked task, all from the context menu.
 - **Terminal UI.** *Open in Terminal UI* runs `crew attach <run>` in an
   integrated terminal.
 

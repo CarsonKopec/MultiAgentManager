@@ -838,6 +838,201 @@ textarea:focus {
   pointer-events: none;
 }
 
+/* ---- message composer ---- */
+
+body.has-composer {
+  padding-bottom: 190px;
+}
+
+.composer {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+  border-top: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: 0 -2px 10px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+.composer-inner {
+  position: relative;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 8px 28px;
+}
+
+.composer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-bottom: 6px;
+}
+
+.composer-head select {
+  width: auto;
+  min-width: 170px;
+  padding: 2px 6px;
+}
+
+.chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 9px 1px 2px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 0.92em;
+}
+
+.about {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 55%;
+  margin-left: 6px;
+  padding: 1px 2px 1px 9px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--active) 14%, var(--card));
+  font-size: 0.92em;
+  white-space: nowrap;
+}
+
+.about .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.about .x {
+  flex: none;
+  padding: 0 6px;
+  border: 0;
+  color: var(--muted);
+  background: none;
+  font: inherit;
+  font-size: 1.15em;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.about .x:hover {
+  color: var(--fg);
+}
+
+.composer-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.composer-row textarea {
+  flex: 1;
+  min-height: 32px;
+  max-height: 220px;
+  padding: 6px 9px;
+  resize: none;
+  font-family: var(--vscode-font-family, system-ui, -apple-system, "Segoe UI", sans-serif);
+  font-size: var(--vscode-font-size, 13px);
+  line-height: 1.45;
+}
+
+.composer-row .btn {
+  height: 32px;
+}
+
+.composer-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 18px;
+  margin-top: 4px;
+}
+
+.composer-foot .note {
+  color: var(--muted);
+  font-size: 0.88em;
+}
+
+.composer-foot .note.bad {
+  color: var(--bad);
+}
+
+.avatar.mini {
+  width: 20px;
+  height: 20px;
+  font-size: 11px;
+}
+
+.avatar.file { --tone: var(--muted); }
+.avatar.group { --tone: var(--vscode-charts-green, #89d185); }
+
+.suggest {
+  position: absolute;
+  right: 28px;
+  bottom: 100%;
+  left: 28px;
+  max-height: 264px;
+  margin-bottom: 4px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--vscode-editorSuggestWidget-border, var(--border));
+  border-radius: 6px;
+  background: var(--vscode-editorSuggestWidget-background, var(--card));
+  box-shadow: 0 4px 14px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+
+.suggest .opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.suggest .opt:hover {
+  background: var(--hover);
+}
+
+.suggest .opt.sel {
+  color: var(--vscode-editorSuggestWidget-selectedForeground, var(--vscode-list-activeSelectionForeground, var(--fg)));
+  background: var(--vscode-editorSuggestWidget-selectedBackground, var(--vscode-list-activeSelectionBackground, #04395e));
+}
+
+.suggest .opt.sel .muted {
+  color: inherit;
+  opacity: 0.8;
+}
+
+.suggest .opt-main {
+  flex: none;
+  font-weight: 600;
+}
+
+.suggest .opt-sub {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.suggest .opt-head {
+  padding: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 0.8em;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 /* ---- save bar, banner, toast ---- */
 
 .savebar {

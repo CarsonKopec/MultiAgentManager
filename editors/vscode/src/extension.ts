@@ -617,6 +617,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     await state.afterAction(n.run);
   });
 
+  // Messages are written in the run dashboard's composer, where @mentions
+  // address agents and @path attaches files.
   reg("crew.message", async (n?: Node) => {
     const run = await pickRun(n, (r) => !isTerminal(r.status));
     if (!run) {
@@ -624,26 +626,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
     const s = await snapshot(run);
     const task = taskOf(s, n);
-    let to: string | undefined;
-    if (n?.kind === "agent") {
-      to = s.agents?.find((a) => a.id === n.agent)?.name;
-    } else {
-      to = await pickAgent(s, "Send a message to…", task?.owner_agent_id);
-    }
-    if (!to) {
-      return;
-    }
-    const text = await vscode.window.showInputBox({
-      title: `Message ${to}${task ? ` about #${task.seq}` : ""}`,
-      prompt: "Attach files with @path (relative to the repository)",
-      ignoreFocusOut: true,
-      validateInput: (v) => (v.trim() ? undefined : "Write a message"),
-    });
-    if (!text) {
-      return;
-    }
-    await state.client.message(run, to, text, task?.id ?? "");
-    await state.afterAction(run);
+    const agent = n?.kind === "agent" ? s.agents?.find((a) => a.id === n.agent)?.name : task ? s.agents?.find((a) => a.id === task.owner_agent_id)?.name : undefined;
+    runPanels.compose(run, { agent, task: task?.id });
   });
 
   reg("crew.addTask", async (n?: Node) => {

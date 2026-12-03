@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ciCard, esc, runPage, teamPage } from "../html";
+import { COMPOSER, ciCard, composerData, esc, runPage, teamPage } from "../html";
 import { AgentEvent, Snapshot, Task, TeamInfo, ciCounts, ciMark, currentStage, groupByStage, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
@@ -285,4 +285,21 @@ test("the Tools section edits MCP servers by kind", () => {
 
   delete team.mcp_servers;
   assert.match(teamPage(info), /No servers yet/);
+});
+
+test("the composer knows who can be messaged", () => {
+  const s = snap([task(1, "implement", "running", { owner_agent_id: "a2" })]);
+  s.agents = [
+    { id: "a1", name: "planner", role: "planner", backend: "claude-code", location: "cloud", permissions: "plan", state: "idle", turn_count: 1, cost_usd: 0, cost_known: true, tokens: 0 },
+    { id: "a2", name: "dev", role: "developer", backend: "codex", location: "cloud", permissions: "develop", state: "running", current_task: "t1", turn_count: 1, cost_usd: 0, cost_known: true, tokens: 0 },
+  ];
+  const c = composerData(s);
+  assert.equal(c.active, true);
+  assert.equal(c.preferred, "dev", "an unaddressed message goes to the agent at work");
+  assert.deepEqual(c.agents[1], { id: "a2", name: "dev", role: "developer", backend: "codex", state: "running", sym: "⌘" });
+  assert.equal(composerData({ ...s, run: { ...s.run, status: "completed" } }).active, false, "finished runs take no messages");
+  assert.equal(composerData({ ...s, agents: [] }).active, false);
+  for (const id of ["composer", "msg", "suggest", "to-pick", "to-chips", "send", "toast"]) {
+    assert.ok(COMPOSER.includes(`id="${id}"`), id);
+  }
 });

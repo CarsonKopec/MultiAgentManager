@@ -1,18 +1,19 @@
 // Webview panels: the run dashboard and the team settings editor. The markup
 // comes from html.ts; these classes wire it to crew api and VS Code commands.
 
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { esc, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, firstLine, serverChanges, serverEnvRefs, serverTemplate } from "./model";
+import { COMPOSER, composerData, esc, runPage, teamPage } from "./html";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, firstLine, isTerminal, matchFiles, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
-function shell(webview: vscode.Webview, ext: vscode.Uri, script: string, title: string, extra = ""): string {
+function shell(webview: vscode.Webview, ext: vscode.Uri, script: string | string[], title: string, extra = ""): string {
   const css = webview.asWebviewUri(vscode.Uri.joinPath(ext, "media", "crew.css"));
-  const js = webview.asWebviewUri(vscode.Uri.joinPath(ext, "media", script));
   const nonce = randomBytes(16).toString("base64");
+  const scripts = (Array.isArray(script) ? script : [script]).map((s) => `<script nonce="${nonce}" src="${webview.asWebviewUri(vscode.Uri.joinPath(ext, "media", s))}"></script>`);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -26,7 +27,7 @@ function shell(webview: vscode.Webview, ext: vscode.Uri, script: string, title: 
 <div id="banner" class="banner hidden"></div>
 <main id="main"><p class="muted">Loading…</p></main>
 ${extra}
-<script nonce="${nonce}" src="${js}"></script>
+${scripts.join("\n")}
 </body>
 </html>`;
 }
@@ -74,6 +75,45 @@ export async function openLink(url: string): Promise<void> {
 interface RunView {
   panel: vscode.WebviewPanel;
   timer?: NodeJS.Timeout;
+  ready?: boolean;
+  /** A request to open the composer, kept until the page has loaded. */
+  compose?: ComposeRequest;
+}
+
+/** Opens the dashboard's composer addressed to an agent, or about a task. */
+export interface ComposeRequest {
+  agent?: string;
+  task?: string;
+}
+
+interface RunMessage {
+  cmd?: string;
+  arg?: string;
+  text?: string;
+  to?: string[];
+  task?: string;
+}
+
+/** The repository's files for @path suggestions, from git, kept briefly. */
+const fileLists = new Map<string, { at: number; files: Promise<string[]> }>();
+
+function repoFiles(repo: string): Promise<string[]> {
+  const hit = fileLists.get(repo);
+  if (hit && Date.now() - hit.at < 30_000) {
+    return hit.files;
+  }
+  const files = new Promise<string[]>((resolve, reject) => {
+    execFile("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: repo, maxBuffer: 64 << 20, windowsHide: true }, (err, out) =>
+      err ? reject(err) : resolve([...new Set(out.split("\0").filter(Boolean))]),
+    );
+  });
+  fileLists.set(repo, { at: Date.now(), files });
+  files.catch(() => fileLists.delete(repo));
+  return files;
+}
+
+function names(list: string[]): string {
+  return list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
 export class RunPanels implements vscode.Disposable {
@@ -115,10 +155,10 @@ export class RunPanels implements vscode.Disposable {
       localResourceRoots: [vscode.Uri.joinPath(this.ext, "media")],
     });
     panel.iconPath = panelIcon(this.ext);
-    panel.webview.html = shell(panel.webview, this.ext, "run.js", "crew run");
+    panel.webview.html = shell(panel.webview, this.ext, ["mentions.js", "run.js"], "crew run", COMPOSER);
     const view: RunView = { panel };
     this.views.set(run, view);
-    panel.webview.onDidReceiveMessage((m: { cmd?: string; arg?: string }) => {
+    panel.webview.onDidReceiveMessage((m: RunMessage) => {
       void this.onMessage(run, m).catch(this.fail);
     });
     panel.onDidChangeViewState((e) => {
@@ -133,6 +173,74 @@ export class RunPanels implements vscode.Disposable {
     if (!this.state.snapshots.has(run)) {
       void this.state.load(run);
     }
+  }
+
+  /** Shows the run and puts the cursor in its message composer. */
+  compose(run: string, req: ComposeRequest = {}): void {
+    const s = this.state.snapshots.get(run) ?? this.state.summary(run);
+    if (s && isTerminal(s.run.status)) {
+      void vscode.window.showInformationMessage(`crew: the run has ${s.run.status}; its agents no longer take messages.`);
+      return;
+    }
+    this.show(run);
+    const v = this.views.get(run);
+    if (!v) {
+      return;
+    }
+    if (v.ready) {
+      this.postCompose(run, v, req);
+    } else {
+      v.compose = req;
+    }
+  }
+
+  private postCompose(run: string, v: RunView, req: ComposeRequest): void {
+    const task = req.task ? this.state.snapshots.get(run)?.tasks?.find((t) => t.id === req.task) : undefined;
+    void v.panel.webview.postMessage({ type: "compose", agent: req.agent, task: task ? { id: task.id, seq: task.seq, title: firstLine(taskTitle(task), 60) } : undefined });
+  }
+
+  /** Sends a message to each recipient the composer shows. */
+  private async send(run: string, m: RunMessage): Promise<void> {
+    const v = this.views.get(run);
+    const reply = (r: { ok: boolean; sent?: string[]; error?: string }) => void v?.panel.webview.postMessage({ type: "sendResult", ...r });
+    const text = (m.text ?? "").trim();
+    const known = new Set((this.state.snapshots.get(run)?.agents ?? []).map((a) => a.name));
+    const to = [...new Set(m.to ?? [])];
+    const stranger = to.find((n) => !known.has(n));
+    if (!text || to.length === 0 || stranger) {
+      reply({ ok: false, error: !text ? "Write a message first." : stranger ? `${stranger} is not an agent of this run.` : "Choose who the message is for." });
+      return;
+    }
+    const sent: string[] = [];
+    try {
+      for (const name of to) {
+        await this.state.client.message(run, name, text, m.task ?? "");
+        sent.push(name);
+      }
+    } catch (err) {
+      const why = (err as Error).message;
+      const rest = to.filter((n) => !sent.includes(n));
+      reply({ ok: false, sent, error: sent.length ? `Sent to ${names(sent)}, but not to ${names(rest)}: ${why}` : `Not sent: ${why}` });
+      return;
+    }
+    reply({ ok: true, sent });
+    await this.state.afterAction(run);
+  }
+
+  /** Suggests repository files for an @path being typed. */
+  private async files(run: string, query: string): Promise<void> {
+    const v = this.views.get(run);
+    const s = this.state.snapshots.get(run);
+    if (!v || !s) {
+      return;
+    }
+    let files: string[] = [];
+    try {
+      files = matchFiles(await repoFiles(s.run.repo_path), query);
+    } catch {
+      // Not a git checkout: no file suggestions; @path still works.
+    }
+    void v.panel.webview.postMessage({ type: "files", query, files });
   }
 
   private title(run: string): string {
@@ -158,16 +266,31 @@ export class RunPanels implements vscode.Disposable {
       return;
     }
     v.panel.title = this.title(run);
-    void v.panel.webview.postMessage({ type: "render", html: runPage(s, { live: this.state.live.has(run) }) });
+    void v.panel.webview.postMessage({ type: "render", html: runPage(s, { live: this.state.live.has(run) }), composer: composerData(s) });
   }
 
-  private async onMessage(run: string, m: { cmd?: string; arg?: string }): Promise<void> {
+  private async onMessage(run: string, m: RunMessage): Promise<void> {
     const arg = m.arg ?? "";
     const runNode: Node = { kind: "run", run };
     const exec = (cmd: string, node: Node = runNode) => vscode.commands.executeCommand(cmd, node);
     switch (m.cmd) {
-      case "ready":
+      case "ready": {
         this.render(run);
+        const v = this.views.get(run);
+        if (v) {
+          v.ready = true;
+          if (v.compose) {
+            this.postCompose(run, v, v.compose);
+            v.compose = undefined;
+          }
+        }
+        return;
+      }
+      case "send":
+        await this.send(run, m);
+        return;
+      case "files":
+        await this.files(run, arg);
         return;
       case "approve":
         await exec("crew.approve", { kind: "approval", run, approval: arg });
@@ -187,14 +310,20 @@ export class RunPanels implements vscode.Disposable {
       case "diff":
         await exec("crew.showDiff", arg ? { kind: "task", run, task: arg } : runNode);
         return;
-      case "messageAgent":
-        await exec("crew.message", { kind: "agent", run, agent: arg });
+      case "messageAgent": {
+        // The page handles this while the run takes messages.
+        const a = this.state.snapshots.get(run)?.agents?.find((x) => x.id === arg);
+        this.compose(run, { agent: a?.name });
         return;
+      }
       case "openUrl":
         await openLink(arg);
         return;
       case "openFile":
         await openRunFile(this.state, run, arg);
+        return;
+      case "message":
+        this.compose(run);
         return;
       case "copy":
         await vscode.env.clipboard.writeText(arg);
@@ -210,7 +339,6 @@ export class RunPanels implements vscode.Disposable {
       plan: "crew.showPlan",
       report: "crew.showReport",
       terminal: "crew.openInTerminal",
-      message: "crew.message",
       pause: "crew.pause",
       resume: "crew.resume",
       cancel: "crew.cancel",

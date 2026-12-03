@@ -89,6 +89,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 
 - a Runs view with each run's tasks grouped by stage, its agents, and the pull request's CI checks and CodeRabbit comments;
 - a run dashboard: the stages, decisions waiting for you with their buttons, tasks, CI, usage against the run's limits, and agents;
+- a message box on the dashboard: type `@` to mention agents (`@developer`, `@reviewer` for every reviewer, `@all`) or attach a file; a message that mentions several agents goes to each of them;
 - a "Needs you" view with approvals and agent questions, plus notifications with Approve / Reject / Reply buttons and CI results;
 - a team settings editor (*crew: Edit Team Settings…*, or the gear on `team.yaml`) for agents, workflow, CI, limits such as review revisions, execution and publishing; it changes values in place and keeps the file's comments;
 - MCP servers in the same editor: *Add Jenkins…*, *Add GitHub…* or any other server from a template, each server's policy and connection settings, and *List tools* (`crew mcp`); credentials stay `${NAME}` references;

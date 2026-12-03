@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
+import { MCP_SERVER_NAME, matchFiles, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -40,4 +40,12 @@ test("command lines and server names", () => {
   for (const bad of ["Jenkins", "2fa", "-x", "a_b", "abcdefghijklmnopq"]) {
     assert.ok(!MCP_SERVER_NAME.test(bad), bad);
   }
+});
+
+test("file suggestions rank names before paths", () => {
+  const files = ["docs/spec.md", "internal/spec/spec_test.go", "cmd/crew/status.go", "README.md", "docs/inspect.md", "spec.md"];
+  assert.deepEqual(matchFiles(files, "spec"), ["spec.md", "docs/spec.md", "internal/spec/spec_test.go", "docs/inspect.md"]);
+  assert.deepEqual(matchFiles(files, "docs\\SP"), ["docs/spec.md"], "backslashes and case do not matter");
+  assert.deepEqual(matchFiles(files, ""), []);
+  assert.equal(matchFiles(files, "s", 2).length, 2);
 });

@@ -81,6 +81,19 @@ State is always shown as text labels, not only color. Untrusted output (model te
 | `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
+| `crew api` | JSON-lines API on stdin/stdout for editor integrations (used by the VS Code extension) |
+
+### VS Code extension
+
+[`editors/vscode`](editors/vscode/README.md) puts crew in VS Code (and Cursor, Windsurf, VSCodium):
+
+- a Runs view with each run's tasks grouped by stage and its agents;
+- a "Needs you" view with approvals and agent questions, plus notifications with Approve / Reject / Reply buttons;
+- task conversations and plans rendered as Markdown;
+- changes in the diff editor (base ↔ candidate commit, or ↔ the worktree while work is in progress);
+- "Start a crew Run with This File…" on any file, which attaches it with `@path`.
+
+It talks to `crew api` and never resumes a stopped run on its own; a runner starts only when you act on the run. To build it: `cd editors/vscode`, `npm install`, `npm run compile`, then press F5 in VS Code. `npm run package` makes a `.vsix`.
 
 ### CI (Jenkins etc.)
 
@@ -219,7 +232,7 @@ flowchart TD
 * **Ollama**: per-endpoint concurrency limit (default 1, queued requests cancellable), probes for endpoint health, installed model and digest, tool capability and context length, plus an optional tool-call probe (`doctor --online`). Models are never pulled implicitly. Context construction reserves room for tool schemas and output; exhaustion, missing models, OOM and malformed tool calls become specific, recoverable blocked states.
 * **`data_policy: local_only`** rejects cloud backends, non-loopback endpoints (unless listed in `inference.approved_local_endpoints`), publication and container network access at validation time, and is re-checked before execution. The runner never escalates a local task to a cloud model.
 
-Package map: `cmd/crew` (CLI), `internal/integrations` (external MCP servers), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
+Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extension), `internal/integrations` (external MCP servers), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
 
 ## Verification status
 
@@ -245,5 +258,6 @@ Package map: `cmd/crew` (CLI), `internal/integrations` (external MCP servers), `
 | 14. Restart between tool execution and result | Tested: effect detected, mutation not repeated |
 | 15. Two agents share an Ollama endpoint | Tested: concurrency limit holds, queued request cancellable |
 | External MCP servers (GitHub, Jenkins, …) | Tested against in-process HTTP and stdio MCP servers: tool policy, approval flow, idempotent repeats, declines, timeouts recorded as uncertain, secret env vars not inherited; `crew mcp` and `doctor --online` checked against a stdio server. Not run against the real GitHub or Jenkins servers |
+| `crew api` and the VS Code extension | The extension's API client is tested against a real `crew api` with a scripted team (start with `@file`, live events, plan approval, reply, completion, offline reads). The extension UI has not been exercised in a running VS Code |
 
 Not yet done (and honest about it): live qualification of Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.

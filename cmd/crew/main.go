@@ -78,6 +78,8 @@ func run(args []string) int {
 		os.Stdout.Write(config.JSONSchema)
 	case "mcp":
 		err = cmdMCP(rest)
+	case "api":
+		err = cmdAPI(rest)
 	case "demo":
 		err = cmdDemo(rest)
 	case "runner":
@@ -149,6 +151,7 @@ Set up
   crew mcp [server...] [--team team.yaml] [--json]
                                         connect to the team's MCP servers (GitHub, Jenkins)
                                         and list each tool with its policy
+  crew api                              JSON-lines API on stdin/stdout for editor integrations
   crew version
 
 @path in a task, message or run description attaches that file (a spec, notes) for

@@ -1,0 +1,187 @@
+{
+  "name": "crew",
+  "displayName": "crew",
+  "description": "Supervise crew's AI agent teams from the editor: runs, tasks, approvals, questions, diffs and reports.",
+  "version": "0.2.0",
+  "publisher": "crew",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "keywords": [
+    "agents",
+    "multi-agent",
+    "code review",
+    "mcp"
+  ],
+  "main": "./out/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "crew runs agents and commands configured in the workspace's team.yaml."
+    },
+    "virtualWorkspaces": false
+  },
+  "activationEvents": [
+    "workspaceContains:team.yaml",
+    "workspaceContains:team.yml",
+    "workspaceContains:.crew/team.yaml"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "crew",
+          "title": "crew",
+          "icon": "media/crew.svg"
+        }
+      ]
+    },
+    "views": {
+      "crew": [
+        {
+          "id": "crew.inbox",
+          "name": "Needs you"
+        },
+        {
+          "id": "crew.runs",
+          "name": "Runs"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "crew.runs",
+        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun)\nA run needs a team file. [Create team.yaml](command:crew.init) · [Check setup](command:crew.doctor)"
+      },
+      {
+        "view": "crew.inbox",
+        "contents": "Nothing is waiting for you. Plan approvals, publish approvals, tool approvals and agent questions show up here."
+      }
+    ],
+    "commands": [
+      { "command": "crew.newRun", "title": "Start a Run…", "category": "crew", "icon": "$(add)" },
+      { "command": "crew.newRunWithFile", "title": "Start a crew Run with This File…", "category": "crew" },
+      { "command": "crew.refresh", "title": "Refresh", "category": "crew", "icon": "$(refresh)" },
+      { "command": "crew.showRun", "title": "Show Run Overview", "category": "crew", "icon": "$(info)" },
+      { "command": "crew.showApproval", "title": "Show Approval Details", "category": "crew" },
+      { "command": "crew.openInTerminal", "title": "Open in Terminal UI", "category": "crew", "icon": "$(terminal)" },
+      { "command": "crew.showTimeline", "title": "Show Conversation", "category": "crew", "icon": "$(comment-discussion)" },
+      { "command": "crew.showPlan", "title": "Show Plan", "category": "crew", "icon": "$(checklist)" },
+      { "command": "crew.showDiff", "title": "Show Changes", "category": "crew", "icon": "$(diff)" },
+      { "command": "crew.showReport", "title": "Show Report", "category": "crew", "icon": "$(output)" },
+      { "command": "crew.approve", "title": "Approve", "category": "crew", "icon": "$(check)" },
+      { "command": "crew.reject", "title": "Reject…", "category": "crew", "icon": "$(close)" },
+      { "command": "crew.reply", "title": "Reply…", "category": "crew", "icon": "$(reply)" },
+      { "command": "crew.message", "title": "Message an Agent…", "category": "crew", "icon": "$(mail)" },
+      { "command": "crew.addTask", "title": "Add a Task…", "category": "crew", "icon": "$(add)" },
+      { "command": "crew.pause", "title": "Pause Run", "category": "crew", "icon": "$(debug-pause)" },
+      { "command": "crew.resume", "title": "Resume Run", "category": "crew", "icon": "$(debug-start)" },
+      { "command": "crew.cancel", "title": "Cancel Run…", "category": "crew", "icon": "$(debug-stop)" },
+      { "command": "crew.retry", "title": "Retry Task", "category": "crew", "icon": "$(debug-restart)" },
+      { "command": "crew.reassign", "title": "Reassign Task…", "category": "crew" },
+      { "command": "crew.extend", "title": "Extend Limits…", "category": "crew" },
+      { "command": "crew.copyId", "title": "Copy ID", "category": "crew" },
+      { "command": "crew.doctor", "title": "Check Setup (crew doctor)", "category": "crew" },
+      { "command": "crew.init", "title": "Create team.yaml (crew init)", "category": "crew" },
+      { "command": "crew.showLog", "title": "Show Extension Log", "category": "crew" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "crew.newRun", "when": "view == crew.runs", "group": "navigation@1" },
+        { "command": "crew.refresh", "when": "view == crew.runs || view == crew.inbox", "group": "navigation@2" }
+      ],
+      "view/item/context": [
+        { "command": "crew.approve", "when": "viewItem == approval", "group": "inline@1" },
+        { "command": "crew.reject", "when": "viewItem == approval", "group": "inline@2" },
+        { "command": "crew.approve", "when": "viewItem == approval", "group": "1_act@1" },
+        { "command": "crew.reject", "when": "viewItem == approval", "group": "1_act@2" },
+        { "command": "crew.reply", "when": "viewItem == question", "group": "inline@1" },
+        { "command": "crew.reply", "when": "viewItem == question", "group": "1_act@1" },
+
+        { "command": "crew.showPlan", "when": "viewItem =~ /^run\\./", "group": "inline@1" },
+        { "command": "crew.openInTerminal", "when": "viewItem =~ /^run\\./", "group": "inline@2" },
+        { "command": "crew.showPlan", "when": "viewItem =~ /^run\\./", "group": "1_show@1" },
+        { "command": "crew.showDiff", "when": "viewItem =~ /^run\\./", "group": "1_show@2" },
+        { "command": "crew.showReport", "when": "viewItem =~ /^run\\./", "group": "1_show@3" },
+        { "command": "crew.openInTerminal", "when": "viewItem =~ /^run\\./", "group": "1_show@4" },
+        { "command": "crew.addTask", "when": "viewItem =~ /^run\\.active/", "group": "2_act@1" },
+        { "command": "crew.message", "when": "viewItem =~ /^run\\.active/", "group": "2_act@2" },
+        { "command": "crew.pause", "when": "viewItem == run.active.running", "group": "3_control@1" },
+        { "command": "crew.resume", "when": "viewItem =~ /^run\\.active\\.(paused|blocked)$/", "group": "3_control@1" },
+        { "command": "crew.extend", "when": "viewItem =~ /^run\\.active/", "group": "3_control@2" },
+        { "command": "crew.cancel", "when": "viewItem =~ /^run\\.active/", "group": "3_control@3" },
+        { "command": "crew.copyId", "when": "viewItem =~ /^run\\./", "group": "9_copy@1" },
+
+        { "command": "crew.showDiff", "when": "viewItem =~ /^task\\./", "group": "inline@1" },
+        { "command": "crew.showTimeline", "when": "viewItem =~ /^task\\./", "group": "1_show@1" },
+        { "command": "crew.showDiff", "when": "viewItem =~ /^task\\./", "group": "1_show@2" },
+        { "command": "crew.showReport", "when": "viewItem =~ /^task\\.implement/", "group": "1_show@3" },
+        { "command": "crew.message", "when": "viewItem =~ /^task\\./", "group": "2_act@1" },
+        { "command": "crew.retry", "when": "viewItem =~ /^task\\..*\\.(blocked|failed)$/", "group": "2_act@2" },
+        { "command": "crew.reassign", "when": "viewItem =~ /^task\\./", "group": "2_act@3" },
+        { "command": "crew.copyId", "when": "viewItem =~ /^task\\./", "group": "9_copy@1" },
+
+        { "command": "crew.message", "when": "viewItem == agent", "group": "inline@1" },
+        { "command": "crew.message", "when": "viewItem == agent", "group": "1_act@1" }
+      ],
+      "explorer/context": [
+        { "command": "crew.newRunWithFile", "when": "!explorerResourceIsFolder", "group": "7_crew@1" }
+      ],
+      "editor/title/context": [
+        { "command": "crew.newRunWithFile", "when": "resourceScheme == file", "group": "7_crew@1" }
+      ],
+      "commandPalette": [
+        { "command": "crew.newRunWithFile", "when": "resourceScheme == file" },
+        { "command": "crew.showApproval", "when": "false" },
+        { "command": "crew.approve", "when": "false" },
+        { "command": "crew.reject", "when": "false" },
+        { "command": "crew.reply", "when": "false" },
+        { "command": "crew.retry", "when": "false" },
+        { "command": "crew.reassign", "when": "false" },
+        { "command": "crew.copyId", "when": "false" }
+      ]
+    },
+    "configuration": {
+      "title": "crew",
+      "properties": {
+        "crew.path": {
+          "type": "string",
+          "default": "crew",
+          "description": "The crew executable. A bare name is looked up on PATH.",
+          "scope": "machine-overridable"
+        },
+        "crew.home": {
+          "type": "string",
+          "default": "",
+          "description": "State directory for runs (CREW_HOME). Empty uses crew's default (~/.crew).",
+          "scope": "machine-overridable"
+        },
+        "crew.allRepositories": {
+          "type": "boolean",
+          "default": false,
+          "description": "List runs from every repository, not only the open workspace folders."
+        },
+        "crew.notifications": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when an agent asks you a question or an approval is requested."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "test": "tsc -p ./ && node --test \"out/test/**/*.test.js\"",
+    "package": "npx --yes @vscode/vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/vscode": "~1.90.0",
+    "typescript": "~5.9.3"
+  }
+}

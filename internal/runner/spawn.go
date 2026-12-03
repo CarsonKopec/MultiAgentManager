@@ -104,6 +104,26 @@ func Offline(home, runID string, fn func(c *coord.Coordinator) error) error {
 	return fn(c)
 }
 
+// ReadOnly gives fn a coordinator for reading a run that has no live
+// runner (snapshots, diffs, artifacts). It takes no lease, so fn must not
+// change anything.
+func ReadOnly(home, runID string, fn func(c *coord.Coordinator) error) error {
+	st, err := OpenStore(home)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+	run, err := st.FindRun(runID)
+	if err != nil {
+		return err
+	}
+	cfg, err := config.FromSnapshot(run.ConfigJSON)
+	if err != nil {
+		return err
+	}
+	return fn(coord.New(st, run, cfg, events.New(), redact.New(), RunDir(home, run.ID), "read-only"))
+}
+
 // EnsureRunner starts a runner for a non-terminal run if none is serving.
 func EnsureRunner(home string, run *model.Run) error {
 	if run.Status.Terminal() {

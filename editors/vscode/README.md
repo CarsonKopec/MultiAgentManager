@@ -1,0 +1,92 @@
+# crew for VS Code
+
+Supervise [crew](../../README.md) runs from the editor: start a run, watch its
+tasks move through Plan, Build and Review, answer agents' questions, approve
+plans and actions, and look at the changes in VS Code's diff editor.
+
+It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
+
+## What you get
+
+- **Runs view.** This workspace's runs, newest first. Each run expands into
+  *Waiting for you*, its tasks grouped by stage (Plan, Build, Review, Other)
+  and its agents. Running runs update live.
+- **Needs you view.** Every pending plan, publish and tool approval and every
+  question an agent asked you, across runs. Approve, reject or reply inline.
+  A badge and the status bar show how many are waiting.
+- **Notifications.** When an approval is requested or an agent asks you
+  something, with Approve / Reject / Reply buttons. Turn them off with
+  `crew.notifications`.
+- **Conversations.** Click a task to open its conversation as Markdown: agent
+  messages, reports and reviews, with consecutive tool calls collapsed into one
+  line (expand it for each call's input and output).
+- **Changes.** *Show Changes* on a task or run lists the changed files. Pick
+  one to open it in the diff editor (base commit ↔ the candidate commit, or ↔
+  the run's worktree while work is in progress), all of them in the
+  multi-file diff editor, or the whole patch.
+- **Plans and reports.** *Show Plan* renders the latest plan with its
+  acceptance criteria; *Show Report* opens an advice task's report.
+- **Start runs.** *crew: Start a Run…* asks for the task. Attach specs or notes
+  with `@path`, e.g. `Implement @docs/spec.md`. Right-click a file in the
+  explorer (or an editor tab) and choose *Start a crew Run with This File…* to
+  start with `@that/file` filled in.
+- **Act on runs.** Add a task, message an agent, pause, resume, cancel, extend
+  limits, retry or reassign a blocked task, all from the context menu.
+- **Terminal UI.** *Open in Terminal UI* runs `crew attach <run>` in an
+  integrated terminal.
+
+## Requirements
+
+- crew 0.2 or later on `PATH` (or set `crew.path`).
+- A `team.yaml` in the workspace folder. *crew: Create team.yaml* runs
+  `crew init` with a preset you choose; *crew: Check Setup* runs `crew doctor`.
+- A trusted workspace: crew runs agents and commands from `team.yaml`, so the
+  extension stays off in Restricted Mode.
+
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `crew.path` | `crew` | The crew executable. |
+| `crew.home` | (crew's default, `~/.crew`) | State directory (`CREW_HOME`). |
+| `crew.allRepositories` | `false` | List runs from every repository, not only the open folders. |
+| `crew.notifications` | `true` | Notify on approvals and questions. |
+
+## How it works
+
+The extension starts `crew api`, a JSON-lines protocol on stdin/stdout, and
+does everything through it. Opening VS Code never resumes a stopped run: a run
+whose runner is not serving is read from crew's store, and a runner starts only
+when you act on the run (approve, reply, message, resume…). Credentials never
+pass through the extension: agents and MCP servers read them from the
+environment, as configured in `team.yaml`.
+
+## Development
+
+```powershell
+cd editors/vscode
+npm install
+npm run compile
+```
+
+Press F5 in VS Code with this folder open to launch an Extension Development
+Host, or package it:
+
+```powershell
+npm run package
+```
+
+Publishing to the Marketplace needs your own publisher ID in `package.json`
+(`publisher`) and a license file; see
+[Publishing Extensions](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
+
+Tests: `npm test` runs the rendering tests. The integration test drives
+`crew api` with a scripted team (start a run with an `@file`, approve the plan,
+answer the agent's question, follow it to completion, read it back) when
+`CREW_BIN` points at a crew binary:
+
+```powershell
+$env:CREW_BIN = "C:\path\to\crew.exe"; npm test
+```
+
+Set `CREW_KEEP=1` to keep a failing run's directories for inspection.

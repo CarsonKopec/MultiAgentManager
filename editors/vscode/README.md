@@ -70,14 +70,17 @@ npm run compile
 ```
 
 Press F5 in VS Code with this folder open to launch an Extension Development
-Host, or package it:
+Host, or package and install it:
 
 ```powershell
 npm run package
+code --install-extension crew-0.2.0.vsix
 ```
 
-Publishing to the Marketplace needs your own publisher ID in `package.json`
-(`publisher`) and a license file; see
+The package script passes `--skip-license --allow-missing-repository` so
+`vsce` doesn't stop to ask about the missing license file and repository
+field. Publishing to the Marketplace needs those for real: your own publisher
+ID in `package.json` (`publisher`), a license file and a repository; see
 [Publishing Extensions](https://code.visualstudio.com/api/working-with-extensions/publishing-extension).
 
 Tests: `npm test` runs the rendering tests. The integration test drives

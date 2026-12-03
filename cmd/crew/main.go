@@ -20,6 +20,7 @@ import (
 
 	"crew/internal/config"
 	"crew/internal/coord"
+	"crew/internal/integrations"
 	"crew/internal/docref"
 	"crew/internal/mcpbridge"
 	"crew/internal/model"
@@ -31,6 +32,8 @@ import (
 )
 
 const version = "0.2.0"
+
+func init() { integrations.ClientVersion = version }
 
 func main() {
 	code := run(os.Args[1:])
@@ -82,6 +85,8 @@ func run(args []string) int {
 		err = cmdExtend(rest)
 	case "config":
 		err = cmdConfig(rest)
+	case "mcp":
+		err = cmdMCP(rest)
 	case "schema":
 		os.Stdout.Write(config.JSONSchema)
 	case "demo":
@@ -149,6 +154,9 @@ Operator commands (also available in the TUI):
 Other:
   crew config [--team team.yaml]                  effective configuration and sources
   crew schema                                     team configuration JSON Schema
+  crew mcp [server...] [--team team.yaml] [--json]
+                                                  connect to the team's MCP servers (GitHub, Jenkins)
+                                                  and list each tool with its policy
   crew demo [--headless]                          sample repo with scripted agents
   crew version
 

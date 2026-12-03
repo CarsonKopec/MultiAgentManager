@@ -71,9 +71,39 @@
         "base": { "type": "string" },
         "token_env": { "type": "string", "description": "Name of the environment variable holding a narrowly scoped publishing token." }
       }
+    },
+    "mcp_servers": {
+      "type": "object",
+      "description": "External MCP servers (GitHub, Jenkins, ...). Agents see their tools as <server>__<tool>; every call goes through crew's policy.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,15}$" },
+      "additionalProperties": { "$ref": "#/$defs/mcp_server" }
     }
   },
   "$defs": {
+    "mcp_server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": { "type": "string", "description": "Executable of a stdio server." },
+        "args": { "type": "array", "items": { "type": "string" } },
+        "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Extra environment for a stdio server. Reference secrets as ${NAME}." },
+        "url": { "type": "string", "format": "uri", "description": "Streamable HTTP endpoint." },
+        "headers": { "type": "object", "additionalProperties": { "type": "string" }, "description": "HTTP headers; credentials as ${NAME}, e.g. Bearer ${GITHUB_TOKEN}." },
+        "basic_auth": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["user", "password"],
+          "properties": { "user": { "type": "string" }, "password": { "type": "string", "pattern": "\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}", "description": "An environment variable reference such as ${JENKINS_API_TOKEN}." } }
+        },
+        "agents": { "type": "array", "items": { "type": "string" }, "description": "Agent names or roles that may use the server (default: all)." },
+        "allow": { "type": "array", "items": { "type": "string" }, "description": "Tool-name globs that run without asking." },
+        "approve": { "type": "array", "items": { "type": "string" }, "description": "Tool-name globs that always ask the human." },
+        "deny": { "type": "array", "items": { "type": "string" }, "description": "Tool-name globs that are hidden." },
+        "read_only": { "type": "boolean", "default": false, "description": "Hide every tool that would need approval." },
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 },
+        "local": { "type": "boolean", "default": false, "description": "The server and everything it reaches stay on this machine (required under local_only)." }
+      }
+    },
     "agent": {
       "type": "object",
       "additionalProperties": false,

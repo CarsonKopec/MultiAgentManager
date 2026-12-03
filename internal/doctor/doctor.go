@@ -193,6 +193,7 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 	}
 
 	if team != nil {
+		checkMCP(ctx, r, team, online)
 		if team.Workflow.DraftPullRequest {
 			if out, err := exec.CommandContext(ctx, "gh", "auth", "status").CombinedOutput(); err != nil {
 				r.add("publish", "gh", "fail", "draft pull requests need an authenticated gh CLI: %s", firstLine(string(out)))

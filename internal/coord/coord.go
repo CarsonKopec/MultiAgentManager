@@ -16,6 +16,7 @@ import (
 	"crew/internal/config"
 	"crew/internal/events"
 	"crew/internal/ids"
+	"crew/internal/integrations"
 	"crew/internal/model"
 	"crew/internal/redact"
 	"crew/internal/store"
@@ -35,6 +36,8 @@ type Coordinator struct {
 	Repo     string
 	Base     string
 	Branch   string
+	// Ext holds the external MCP servers; nil when the team lists none.
+	Ext *integrations.Manager
 
 	mu     sync.Mutex
 	wakeFn func()

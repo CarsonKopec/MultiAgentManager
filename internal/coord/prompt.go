@@ -74,6 +74,7 @@ Your job as reviewer:
 - When the candidate is a report instead of a patch, verify its claims against the repository and judge it against the request and the acceptance criteria. Checks are not required to approve a report.
 `)
 	}
+	b.WriteString(c.externalSection(a))
 	if ac := c.AgentCfg(a.Name); ac != nil && strings.TrimSpace(ac.Instructions) != "" {
 		b.WriteString("\nAdditional instructions from the team configuration:\n")
 		b.WriteString(ac.Instructions)

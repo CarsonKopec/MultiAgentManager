@@ -19,6 +19,9 @@ import (
 // caller's credential and permission profile, never from the model output.
 func (c *Coordinator) CallTool(ctx context.Context, caller Caller, name string, raw json.RawMessage) tools.Result {
 	name = strings.TrimPrefix(name, "mcp__crew__")
+	if c.Ext.Owns(name) {
+		return c.callExternal(ctx, caller, name, raw)
+	}
 	def, ok := tools.Lookup(name)
 	if !ok {
 		return tools.Errorf("unknown tool %q", name)

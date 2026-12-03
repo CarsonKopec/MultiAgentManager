@@ -19,11 +19,11 @@ import (
 	"crew/internal/events"
 	"crew/internal/execm"
 	"crew/internal/ids"
+	"crew/internal/integrations"
 	"crew/internal/model"
 	"crew/internal/redact"
 	"crew/internal/rpc"
 	"crew/internal/store"
-	"crew/internal/tools"
 
 	// Register backend adapters.
 	_ "crew/internal/adapter/antigravity"
@@ -122,6 +122,9 @@ func Open(opt Options) (*Runner, error) {
 		active: map[string]*activeTurn{}, tokens: map[string]*activeTurn{}, wakeCh: make(chan struct{}, 1)}
 	r.C = coord.New(st, run, cfg, r.Bus, red, dir, r.Instance)
 	r.C.SetWake(r.wake)
+	if len(cfg.MCPServers) > 0 {
+		r.C.SetExternal(integrations.New(cfg.MCPServers, run.RepoPath, red, r.Log.Printf))
+	}
 	return r, nil
 }
 
@@ -145,6 +148,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return ErrLeaseHeld
 	}
 	defer r.St.ReleaseRunner(r.RunID, r.Instance)
+	defer r.C.Ext.Close() // stop external MCP servers
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -435,7 +439,7 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 		SystemPrompt:  r.C.SystemPrompt(ts.Agent, native),
 		Prompt:        r.Red.String(r.C.TurnPrompt(ctx, ts, workdir, writable)),
 		NativeSession: ts.Agent.SessionID,
-		Tools:         tools.For(ts.Agent.Permissions, !native),
+		Tools:         r.C.ToolsFor(ctx, ts.Agent, !native),
 		MaxSteps:      r.Cfg.Limits.MaxStepsPerTurn,
 		ScratchDir:    filepath.Join(r.RunDir, "tmp"),
 		Host:          &host{r: r, at: at},

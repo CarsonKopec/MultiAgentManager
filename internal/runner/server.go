@@ -161,7 +161,7 @@ func (r *Runner) serveAgent(ctx context.Context, s *rpc.Session, method string, 
 	}
 	switch method {
 	case "tools/list":
-		defs := tools.For(at.ts.Agent.Permissions, !at.caller.Native)
+		defs := r.C.ToolsFor(ctx, at.ts.Agent, !at.caller.Native)
 		out := make([]map[string]any, 0, len(defs))
 		for _, d := range defs {
 			out = append(out, map[string]any{"name": d.Name, "description": d.Description, "inputSchema": d.Schema})

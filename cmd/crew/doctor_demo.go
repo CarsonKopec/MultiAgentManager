@@ -62,7 +62,7 @@ func cmdDoctor(args []string) error {
 			fmt.Printf("  %s %-26s %s\n", mark, c.Name, c.Detail)
 		}
 		if !*online {
-			fmt.Println("\nUse --online to run live probes (tool-call probe for Ollama, model listing for xAI).")
+			fmt.Println("\nUse --online to run live probes (tool-call probe for Ollama, model listing for xAI, connections to MCP servers).")
 		}
 	}
 	if !rep.OK {

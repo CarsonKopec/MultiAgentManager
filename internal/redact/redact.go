@@ -108,5 +108,20 @@ func (r *Redactor) String(s string) string {
 	return s
 }
 
+// IsSecretName reports whether an environment variable name suggests that it
+// holds a secret.
+func IsSecretName(name string) bool { return secretEnvName.MatchString(name) }
+
+// LooksSecret reports whether s contains a value in a well-known secret
+// format or a password-style assignment.
+func LooksSecret(s string) bool {
+	for _, p := range patterns {
+		if p.MatchString(s) {
+			return true
+		}
+	}
+	return keyValue.MatchString(s)
+}
+
 // Bytes masks secrets in b.
 func (r *Redactor) Bytes(b []byte) []byte { return []byte(r.String(string(b))) }

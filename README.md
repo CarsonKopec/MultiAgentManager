@@ -74,6 +74,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 | `crew export <run> --format json [-o f]` | Redacted, revision-linked export |
 | `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
+| `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
 
 ### CI (Jenkins etc.)
 
@@ -136,6 +137,44 @@ Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and p
 
 Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report`.
 
+## External tools: GitHub, Jenkins and other MCP servers
+
+Agents can use the tools of any [MCP](https://modelcontextprotocol.io) server you list under `mcp_servers`. crew is the MCP client: it starts or connects to each server when an agent first needs it, and every agent backend sees the server's tools as `<server>__<tool>` (for example `github__get_issue`) next to crew's own tools. Every call goes through crew's policy and is recorded, whichever backend makes it.
+
+```yaml
+mcp_servers:
+  github:                      # https://github.com/github/github-mcp-server
+    command: github-mcp-server
+    args: [stdio, --toolsets, "repos,issues,pull_requests,actions"]
+    env:
+      GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN}
+    agents: [developer, reviewer]   # names or roles; default: every agent
+    approve: ["merge_*"]
+  jenkins:                     # the Jenkins "MCP Server" plugin
+    url: https://jenkins.example.com/mcp-server/mcp
+    basic_auth:
+      user: ${JENKINS_USER}
+      password: ${JENKINS_API_TOKEN}  # an API token from your Jenkins user's Security page
+    allow: ["get*", "search*", "find*", whoAmI]
+```
+
+**Credentials** are only ever `${NAME}` references, resolved from crew's environment when the runner connects. Team files with literal tokens are rejected, `crew config` shows only the variable names, and credential values are masked in everything crew stores or shows. A stdio server does not inherit crew's secret-looking variables (names containing KEY, TOKEN, SECRET, PASSWORD, …); it gets only the ones its `env` hands it. GitHub's server also runs in Docker (`command: docker`, `args: [run, -i, --rm, -e, GITHUB_PERSONAL_ACCESS_TOKEN, ghcr.io/github/github-mcp-server]`) or as GitHub's hosted endpoint (`url: https://api.githubcopilot.com/mcp/` with `headers: {Authorization: "Bearer ${GITHUB_PERSONAL_ACCESS_TOKEN}"}`).
+
+**Policy.** For each tool, in this order:
+
+| Rule | Effect |
+| --- | --- |
+| `deny` glob matches | Hidden from agents |
+| `approve` glob matches | Every call waits for your approval (TUI, `crew inbox`, `crew approve`) |
+| `allow` glob matches | Runs without asking |
+| The server marks the tool read-only | Runs without asking |
+| Anything else | Every call waits for your approval |
+| `read_only: true` | Tools that would wait for approval are hidden instead |
+
+Use the server's own switches too: GitHub's `--read-only` and `--toolsets`, or a Jenkins user whose permissions match what agents should do. Calls that may change something are recorded as external actions with their outcome. An identical call later in the same turn returns the recorded result instead of acting twice. A call that timed out is marked uncertain, and the agent is told to check the service before acting again. A call you decline is not retried that turn. `timeout_seconds` (default 60) bounds each call.
+
+Run `crew mcp` to connect and list every tool with its policy (`run`, `ask` or `hidden`), which is the easiest way to write `allow` and `deny` globs. `crew doctor` checks that referenced variables are set and stdio commands are on PATH, and `crew doctor --online` connects. Under `data_policy: local_only`, only servers marked `local: true` (on a loopback or approved local URL) are allowed.
+
 ## Antigravity CLI (`agy`)
 
 Set `backend: antigravity` on any agent (or `crew init --preset antigravity`). Install `agy` with `irm https://antigravity.google/cli/install.ps1 | iex` and check it with `crew doctor`.
@@ -174,7 +213,7 @@ flowchart TD
 * **Ollama**: per-endpoint concurrency limit (default 1, queued requests cancellable), probes for endpoint health, installed model and digest, tool capability and context length, plus an optional tool-call probe (`doctor --online`). Models are never pulled implicitly. Context construction reserves room for tool schemas and output; exhaustion, missing models, OOM and malformed tool calls become specific, recoverable blocked states.
 * **`data_policy: local_only`** rejects cloud backends, non-loopback endpoints (unless listed in `inference.approved_local_endpoints`), publication and container network access at validation time, and is re-checked before execution. The runner never escalates a local task to a cloud model.
 
-Package map: `cmd/crew` (CLI), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
+Package map: `cmd/crew` (CLI), `internal/integrations` (external MCP servers), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
 
 ## Verification status
 
@@ -199,5 +238,6 @@ Package map: `cmd/crew` (CLI), `internal/coord` (coordinator), `internal/runner`
 | 13. Missing model, failed probe, malformed args, context exhaustion | Tested (missing model, no tool capability, bounded malformed repair, context budget) |
 | 14. Restart between tool execution and result | Tested: effect detected, mutation not repeated |
 | 15. Two agents share an Ollama endpoint | Tested: concurrency limit holds, queued request cancellable |
+| External MCP servers (GitHub, Jenkins, …) | Tested against in-process HTTP and stdio MCP servers: tool policy, approval flow, idempotent repeats, declines, timeouts recorded as uncertain, secret env vars not inherited; `crew mcp` and `doctor --online` checked against a stdio server. Not run against the real GitHub or Jenkins servers |
 
 Not yet done (and honest about it): live qualification of Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.

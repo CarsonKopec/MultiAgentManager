@@ -68,6 +68,9 @@ type Team struct {
 	Limits        Limits            `yaml:"limits,omitempty" json:"limits"`
 	Inference     Inference         `yaml:"inference,omitempty" json:"inference"`
 	Publish       Publish           `yaml:"publish,omitempty" json:"publish"`
+	// MCPServers are external MCP servers (GitHub, Jenkins, ...) whose tools
+	// agents may call through crew's policy.
+	MCPServers map[string]*MCPServer `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
 
 	// AgentOrder keeps the file order of agents for stable display.
 	AgentOrder []string `yaml:"-" json:"agent_order"`
@@ -354,6 +357,7 @@ func (t *Team) ApplyDefaults() {
 			}
 		}
 	}
+	t.defaultMCP()
 }
 
 // ApplyEnv applies operator overrides from the environment, which take
@@ -530,6 +534,7 @@ func (t *Team) Validate() error {
 	if t.Inference.MaxConcurrentPerOllama < 1 {
 		add("inference.max_concurrent_requests_per_ollama_endpoint must be at least 1")
 	}
+	t.validateMCP(add)
 
 	if t.DataPolicy == PolicyLocalOnly {
 		for _, name := range t.AgentOrder {
@@ -746,6 +751,7 @@ func (t *Team) Effective() string {
 	line("limits.max_turn_minutes", t.Limits.MaxTurnMinutes)
 	line("inference.max_concurrent_requests_per_ollama_endpoint", t.Inference.MaxConcurrentPerOllama)
 	line("publish.remote", t.Publish.Remote)
+	t.effectiveMCP(line)
 	return b.String()
 }
 

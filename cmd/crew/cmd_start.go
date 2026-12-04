@@ -387,6 +387,7 @@ func cmdHome() error {
 				s += "/" + a.Model
 			}
 			parts = append(parts, s)
+			info.Agents = append(info.Agents, tui.TeamAgent{Name: n, Role: a.Role, Backend: a.Backend, Model: a.Model})
 		}
 		info.Summary = strings.Join(parts, " · ")
 		return info

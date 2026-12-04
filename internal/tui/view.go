@@ -15,22 +15,14 @@ import (
 const minWidth, minHeight = 60, 16
 
 func (m *Model) leftWidth() int {
-	w := m.width * 34 / 100
-	if w < 30 {
-		w = 30
-	}
-	if w > 52 {
-		w = 52
-	}
-	return w
+	return min(46, max(26, m.width*30/100))
 }
 
-// layout sizes the viewport for the right pane.
+// layout sizes the viewport for the right pane. renderRight sets its
+// height, which depends on how tall the header is.
 func (m *Model) layout() {
-	rightW := m.width - m.leftWidth() - 4
-	bodyH := m.height - 4 // header, footer, borders
-	m.vp.Width = max(10, rightW-2)
-	m.vp.Height = max(3, bodyH-4) // task header + tabs inside the pane
+	m.vp.Width = max(10, m.width-m.leftWidth()-4)
+	m.vp.Height = max(1, m.height-12)
 }
 
 func wrap(s string, w int) string {
@@ -63,7 +55,9 @@ func (m *Model) refreshViewport() {
 	}
 }
 
-// View renders the whole screen.
+// View renders the whole screen: the run's header, what waits for the
+// operator (only while something does), the team and tasks on the left,
+// the selected task on the right, and the keys that matter now.
 func (m *Model) View() string {
 	if m.quitting {
 		return ""
@@ -74,144 +68,314 @@ func (m *Model) View() string {
 	if m.snap == nil {
 		return "\n  connecting to run " + m.opts.RunID + "…\n"
 	}
-	header := m.renderHeader()
-	footer := m.renderFooter()
-	bodyH := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
-	lw := m.leftWidth()
-	left := m.renderLeft(lw-2, bodyH-2)
-	right := m.renderRight(m.width-lw-2, bodyH-2)
-	lp, rp := pane, paneFocus
-	if !m.focusRight {
-		lp, rp = paneFocus, pane
+	top := m.renderHeader()
+	if needs := m.renderNeeds(); needs != "" {
+		top += "\n" + needs
 	}
-	body := lipgloss.JoinHorizontal(lipgloss.Top,
-		lp.Width(lw-2).Height(bodyH-2).Render(left),
-		rp.Width(m.width-lw-2).Height(bodyH-2).Render(right))
-	screen := lipgloss.JoinVertical(lipgloss.Left, header, body, footer)
+	bodyH := max(5, m.height-lipgloss.Height(top)-1)
+	lw := m.leftWidth()
+	body := lipgloss.JoinHorizontal(lipgloss.Top, m.renderLeft(lw, bodyH), m.renderRight(m.width-lw, bodyH))
+	screen := top + "\n" + body + "\n" + m.renderFooter()
 	if m.modal != modalNone {
 		return m.overlay(screen)
 	}
 	return screen
 }
 
+// renderHeader is where the run is and how it is doing, its goal, and its
+// progress through the stages with turns and cost; a blocked, paused or
+// finished run adds the reason.
 func (m *Model) renderHeader() string {
 	r := m.snap.Run
+	w := m.width - 2
 	repo := r.RepoPath
 	if i := strings.LastIndexAny(repo, `/\`); i >= 0 {
 		repo = repo[i+1:]
 	}
-	parts := []string{
-		sTitle.Render("crew"),
-		sBold.Render(repo),
-		r.Branch,
-		runStyle(r.Status).Render(strings.ToUpper(string(r.Status))),
-		fmtDur(r.Elapsed(m.snap.Now.Add(time.Since(m.snap.Now)))),
+	where := sTitle.Render("crew") + "  " + sBold.Render(sanitize.OneLine(repo, 40)) + "  " + sDim.Render(sanitize.OneLine(r.Branch, 60))
+	icon, word := runMark(r.Status)
+	status := runStyle(r.Status).Render(icon+" "+word) + "  " + sDim.Render(fmtElapsed(r.Elapsed(m.snap.Now.Add(time.Since(m.snap.Now)))))
+	if !m.connected {
+		status = sWarn.Render("offline") + sDim.Render(" · ") + status
 	}
-	if lim, ok := m.snap.Limits["max_total_turns"]; ok {
-		parts = append(parts, fmt.Sprintf("turns %d/%v", r.TotalTurns, lim))
+	out := []string{spread(where, status, w)}
+	if goal := sanitize.OneLine(r.Goal, w); goal != "" {
+		out = append(out, goal)
+	}
+	// The pipeline comes first; turns and cost shrink, then give way.
+	pipe, use := m.pipeline(), m.usage(true)
+	if lipgloss.Width(pipe)+lipgloss.Width(use)+2 > w {
+		use = m.usage(false)
+	}
+	if lipgloss.Width(pipe)+lipgloss.Width(use)+2 > w {
+		use = ""
+	}
+	out = append(out, spread(pipe, use, w))
+	if r.StatusReason != "" && (r.Status == model.RunBlocked || r.Status == model.RunPaused || r.Status.Terminal()) {
+		out = append(out, runStyle(r.Status).Render(sanitize.OneLine(r.StatusReason, w)))
+	}
+	return " " + strings.Join(out, "\n ")
+}
+
+// usage is the run's turns against its limit and what it has cost.
+func (m *Model) usage(bar bool) string {
+	r := m.snap.Run
+	var parts []string
+	if lim := limitInt(m.snap.Limits["max_total_turns"]); lim > 0 {
+		s := sDim.Render("turns ") + fmt.Sprintf("%d/%d", r.TotalTurns, lim)
+		if bar {
+			s += " " + meter(r.TotalTurns, lim, 8)
+		}
+		parts = append(parts, s)
+	} else {
+		parts = append(parts, sDim.Render("turns ")+fmt.Sprint(r.TotalTurns))
 	}
 	switch {
 	case r.CostKnown:
 		parts = append(parts, fmt.Sprintf("$%.2f", r.CostUSD))
 	case r.InputTokens+r.OutputTokens > 0:
-		parts = append(parts, fmt.Sprintf("%s tok (cost n/a)", humanInt(r.InputTokens+r.OutputTokens)))
-	default:
-		parts = append(parts, sDim.Render("usage n/a"))
+		parts = append(parts, humanInt(r.InputTokens+r.OutputTokens)+sDim.Render(" tokens"))
 	}
-	parts = append(parts, sDim.Render("policy "+m.snap.DataPolicy), sDim.Render("exec "+m.snap.ExecMode))
-	if !m.connected {
-		parts = append(parts, sWarn.Render("[OFFLINE]"))
-	}
-	left := strings.Join(parts, sDim.Render(" · "))
-	qs, aps := m.pendingInput()
-	var badge string
-	if len(qs)+len(aps) > 0 {
-		badge = sBadge.Render(fmt.Sprintf("INPUT NEEDED: %d question(s), %d approval(s) — press i", len(qs), len(aps)))
-	} else {
-		badge = sBadgeOK.Render("no pending input")
-	}
-	// Never let the header wrap: truncate the run summary, and move the
-	// input badge to its own line when both do not fit.
-	fit := lipgloss.NewStyle().MaxWidth(m.width)
-	var line string
-	if gap := m.width - lipgloss.Width(left) - lipgloss.Width(badge) - 1; gap > 0 {
-		line = left + strings.Repeat(" ", gap) + badge
-	} else {
-		line = fit.Render(left) + "\n" + fit.Render(badge)
-	}
-	line += "\n" + fit.Render(m.pipeline())
-	if r.StatusReason != "" && (r.Status == model.RunBlocked || r.Status == model.RunPaused || r.Status.Terminal()) {
-		line += "\n" + runStyle(r.Status).Render(sanitize.OneLine(r.StatusReason, m.width-2))
-	}
-	return line
+	return strings.Join(parts, "   ")
 }
 
+// limitInt reads a numeric limit, which arrives as a JSON number.
+func limitInt(v any) int {
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	}
+	return 0
+}
+
+// meter draws n of lim as a bar, warning as it fills up.
+func meter(n, lim, cells int) string {
+	on := 0
+	if n > 0 {
+		on = min(cells, (n*cells+lim-1)/lim)
+	}
+	st := sMeterOn
+	switch {
+	case n*10 >= lim*9:
+		st = sBad
+	case n*10 >= lim*7:
+		st = sWarn
+	}
+	return st.Render(strings.Repeat("▰", on)) + sMeterOff.Render(strings.Repeat("▱", cells-on))
+}
+
+// renderNeeds names the first question or approval waiting for the
+// operator, in a box that is only there while something waits.
+func (m *Model) renderNeeds() string {
+	qs, aps := m.pendingInput()
+	n := len(qs) + len(aps)
+	if n == 0 {
+		return ""
+	}
+	var what string
+	if len(qs) > 0 {
+		q := qs[0]
+		what = sWarn.Render("?") + " " + m.nameStyle(q.Asker).Render(sanitize.OneLine(q.Asker, 20)) + " asks: " + sanitize.OneLine(q.Text, m.width)
+	} else {
+		a := aps[0]
+		what = sWarn.Render("!") + " " + sanitize.OneLine(a.Action, m.width) + sDim.Render(" · from ") + m.nameStyle(a.Requester).Render(sanitize.OneLine(a.Requester, 20))
+	}
+	hint := sDim.Render("press ") + sWarn.Render("i") + sDim.Render(" to review")
+	if n > 1 {
+		hint = sDim.Render(fmt.Sprintf("%d more · ", n-1)) + hint
+	}
+	return boxStyled(m.width, 3, sBorderWarn, sWarn, boxPart{title: "Needs you", lines: []string{spread(what, hint, m.width-4)}})
+}
+
+// renderFooter shows the keys that matter now and, on the right, the
+// result of the last action.
 func (m *Model) renderFooter() string {
+	w := m.width - 2
+	right := ""
 	if m.flash != "" {
 		st := sGood
 		if m.flashBad {
 			st = sBad
 		}
-		return st.Render(sanitize.OneLine(m.flash, m.width))
+		right = st.Render(sanitize.OneLine(m.flash, max(20, w*3/5)))
 	}
-	hints := "n task · m message · c conv · P plan · d diff · t checks · i input · p pause · x details · tab focus · : palette · ? help · q detach"
+	type hint struct {
+		key, label string
+		keep       int // hints with a higher number give way first
+	}
+	var hs []hint
+	if qs, aps := m.pendingInput(); len(qs)+len(aps) > 0 {
+		hs = append(hs, hint{"i", "review", 0})
+	}
+	hs = append(hs, hint{"n", "task", 2}, hint{"m", "message", 2})
+	switch r := m.snap.Run; {
+	case r.Status == model.RunPaused:
+		hs = append(hs, hint{"p", "resume", 1})
+	case !r.Status.Terminal():
+		hs = append(hs, hint{"p", "pause", 3})
+	}
+	hs = append(hs, hint{"tab", "focus", 4}, hint{":", "commands", 1}, hint{"?", "keys", 0})
 	if m.opts.Back {
-		hints = strings.TrimSuffix(hints, "q detach") + "q home (the run keeps going)"
+		hs = append(hs, hint{"q", "home", 0})
+	} else {
+		hs = append(hs, hint{"q", "detach", 0})
 	}
-	return sDim.Render(sanitize.OneLine(hints, m.width))
-}
-
-func (m *Model) renderLeft(w, h int) string {
-	var b strings.Builder
-	b.WriteString(sTitle.Render("TEAM") + "\n")
-	for _, a := range m.snap.Agents {
-		backend := a.Backend
-		if a.Model != "" {
-			backend += "/" + a.Model
+	render := func(hs []hint) string {
+		parts := make([]string, 0, len(hs))
+		for _, h := range hs {
+			k := sKey.Render(h.key)
+			if h.key == "i" {
+				k = sWarn.Render(h.key)
+			}
+			parts = append(parts, k+" "+sDim.Render(h.label))
 		}
-		b.WriteString(fmt.Sprintf("%s %s %s\n", agentStyle(a.State).Render(agentIcon(a.State)), sBold.Render(a.Name), sDim.Render(sanitize.OneLine(backend+" · "+a.Location, w-len(a.Name)-4))))
-		state := strings.ToUpper(strings.ReplaceAll(string(a.State), "_", " "))
-		detail := ""
-		if a.CurrentTask != "" {
-			for _, t := range m.snap.Tasks {
-				if t.ID == a.CurrentTask {
-					detail = fmt.Sprintf(" #%d", t.Seq)
-				}
+		return strings.Join(parts, "   ")
+	}
+	room := w - lipgloss.Width(right) - 2
+	for keep := 4; keep > 0 && lipgloss.Width(render(hs)) > room; keep-- {
+		var kept []hint
+		for _, h := range hs {
+			if h.keep < keep {
+				kept = append(kept, h)
 			}
 		}
-		if a.StateReason != "" && a.State != model.AgentRunning {
-			detail += " " + a.StateReason
-		}
-		if detail = sanitize.OneLine(detail, w-len(state)-4); detail != "" {
-			detail = " " + detail
-		}
-		b.WriteString("  " + agentStyle(a.State).Render(state) + sDim.Render(detail) + "\n")
+		hs = kept
 	}
-	b.WriteString("\n" + sTitle.Render("TASKS") + "\n")
+	return " " + spread(render(hs), right, w)
+}
+
+// renderLeft is one box: the team, the tasks grouped by stage and, once a
+// pull request is open, its CI.
+func (m *Model) renderLeft(w, h int) string {
+	iw := w - 4
+	team := m.teamLines(iw)
+	var ci []string
+	if m.snap.CI != nil {
+		ci = m.ciLines(iw)
+	}
+	dividers := 1
+	if ci != nil {
+		dividers++
+	}
+	// Tasks get what the team and CI leave, and at least a few rows.
+	const minTasks = 3
+	avail := h - 2 - dividers - len(team) - len(ci)
+	if avail < minTasks && len(ci) > 1 {
+		cut := min(len(ci)-1, minTasks-avail)
+		ci, avail = ci[:len(ci)-cut], avail+cut
+	}
+	if avail < minTasks && len(team) > 1 {
+		cut := min(len(team)-1, minTasks-avail)
+		team, avail = team[:len(team)-cut], avail+cut
+	}
+	done := 0
+	for _, t := range m.snap.Tasks {
+		if t.State == model.TaskCompleted {
+			done++
+		}
+	}
+	count := ""
+	if n := len(m.snap.Tasks); n > 0 {
+		count = sDim.Render(fmt.Sprintf("%d/%d done", done, n))
+	}
+	parts := []boxPart{
+		{title: "Team", lines: team},
+		{title: "Tasks", right: count, lines: m.taskLines(iw, max(1, avail))},
+	}
+	if ci != nil {
+		parts = append(parts, boxPart{title: ciHeading(m.snap.CI), lines: ci})
+	}
+	return box(w, h, !m.focusRight, parts...)
+}
+
+// teamLines is one line per agent: name, model and what it is doing, with
+// the reason underneath when it is stuck or waiting.
+func (m *Model) teamLines(w int) []string {
+	if len(m.snap.Agents) == 0 {
+		return []string{sDim.Render("no agents")}
+	}
+	nameW, modelW := 0, 0
+	for _, a := range m.snap.Agents {
+		nameW = max(nameW, lipgloss.Width(sanitize.OneLine(a.Name, 16)))
+		modelW = max(modelW, lipgloss.Width(sanitize.OneLine(agentModel(a), 24)))
+	}
+	var out []string
+	for _, a := range m.snap.Agents {
+		seq := 0
+		for _, t := range m.snap.Tasks {
+			if a.CurrentTask != "" && t.ID == a.CurrentTask {
+				seq = t.Seq
+			}
+		}
+		state := agentMark(a, seq)
+		line := roleStyle(a.Name, a.Role).Render(fit(sanitize.OneLine(a.Name, nameW), nameW)) + "  "
+		if mw := min(modelW, w-nameW-lipgloss.Width(state)-4); mw >= 3 {
+			line += sDim.Render(fit(sanitize.OneLine(agentModel(a), mw), mw)) + "  "
+		}
+		out = append(out, line+state)
+		switch a.State {
+		case model.AgentBlocked, model.AgentWaitingReply, model.AgentWaitingApproval:
+			if a.StateReason == "" {
+				break
+			}
+			out = append(out, "  "+sDim.Render(sanitize.OneLine(a.StateReason, w-2)))
+		}
+	}
+	return out
+}
+
+// agentModel is the model an agent runs, or its backend when the backend
+// picks the model.
+func agentModel(a *model.Agent) string {
+	if a.Model != "" {
+		return a.Model
+	}
+	return a.Backend
+}
+
+// taskLines lists the tasks under their stage, the selected one marked,
+// scrolled to keep it in view and padded to h rows.
+func (m *Model) taskLines(w, h int) []string {
+	if len(m.snap.Tasks) == 0 {
+		return []string{sDim.Render("No tasks yet. Press n to add one.")}
+	}
+	var out []string
+	at := 0
 	prev := stage(-1)
 	for i, t := range m.snap.Tasks {
-		// Tasks are sorted by stage; name the stage on its first task.
-		group := ""
 		if s := stageOf(t.Kind); s != prev {
-			group, prev = s.label(), s
+			out = append(out, sDim.Render(s.label()))
+			prev = s
 		}
-		label := sDim.Render(fmt.Sprintf("%-6s", group)) + fmt.Sprintf(" #%-2d", t.Seq)
-		st := taskStyle(t.State).Render(t.State.Label())
-		line := fmt.Sprintf("%s %s %s", label, st, sDim.Render(m.agentName(t.OwnerAgentID)))
+		icon, word := taskMark(t.State)
+		st := taskStyle(t.State)
+		wordSt := sDim
+		switch t.State {
+		case model.TaskBlocked, model.TaskFailed, model.TaskWaiting, model.TaskChangesRequested:
+			wordSt = st
+		}
+		mark, num, title := "  ", sDim.Render(fmt.Sprintf("#%d", t.Seq)), sanitize.OneLine(taskTitle(t), w)
 		if i == m.sel {
-			line = sSel.Render("›") + " " + line
-		} else {
-			line = "  " + line
+			at = len(out)
+			mark, num, title = sTitle.Render("›")+" ", sBold.Render(fmt.Sprintf("#%d", t.Seq)), sBold.Render(title)
 		}
-		b.WriteString(line + "\n")
-		if i == m.sel {
-			b.WriteString("    " + sDim.Render(sanitize.OneLine(taskTitle(t), w-5)) + "\n")
-		}
+		out = append(out, spread(mark+st.Render(icon)+" "+num+" "+title, wordSt.Render(word), w))
 	}
-	if ci := m.renderCI(w); ci != "" {
-		b.WriteString("\n" + ci)
+	if len(out) > h {
+		start := min(max(0, at-h/2), len(out)-h)
+		out = out[start : start+h]
 	}
-	return clip(b.String(), h)
+	for len(out) < h {
+		out = append(out, "")
+	}
+	return out
 }
 
 // taskTitle drops a "Plan: " or "Implement: " prefix that repeats the kind.
@@ -222,6 +386,17 @@ func taskTitle(t *model.Task) string {
 	return t.Title
 }
 
+// kindLabel names a task's kind the way the pipeline names its stage.
+func kindLabel(k model.TaskKind) string {
+	if s := stageOf(k); s != stageOther {
+		return s.label()
+	}
+	if k == "" {
+		return "Task"
+	}
+	return strings.ToUpper(string(k[:1])) + string(k[1:])
+}
+
 func clip(s string, h int) string {
 	lines := strings.Split(s, "\n")
 	if len(lines) > h {
@@ -230,7 +405,57 @@ func clip(s string, h int) string {
 	return strings.Join(lines, "\n")
 }
 
+// nameStyle colors an agent's name by its role.
+func (m *Model) nameStyle(name string) lipgloss.Style {
+	role := ""
+	if m.snap != nil {
+		for _, a := range m.snap.Agents {
+			if a.Name == name {
+				role = a.Role
+			}
+		}
+	}
+	return roleStyle(name, role)
+}
+
+// who names a participant, calling the operator "you".
+func (m *Model) who(name string) string {
+	shown := sanitize.OneLine(name, 20)
+	if name == model.HumanName {
+		shown = "you"
+	}
+	return m.nameStyle(name).Render(shown)
+}
+
+// renderRight is the selected task: its title and state in the border, who
+// works on it, the view tabs and the view.
 func (m *Model) renderRight(w, h int) string {
+	iw := w - 4
+	t := m.selectedTask()
+	if t == nil {
+		return box(w, h, m.focusRight, boxPart{title: "Task", lines: []string{sDim.Render("No tasks yet. Press n to create one.")}})
+	}
+	icon, word := taskMark(t.State)
+	title := fmt.Sprintf("#%d %s · %s", t.Seq, kindLabel(t.Kind), sanitize.OneLine(taskTitle(t), w))
+	meta := sDim.Render("unassigned")
+	if a := m.agent(t.OwnerAgentID); a != nil {
+		meta = roleStyle(a.Name, a.Role).Render(sanitize.OneLine(a.Name, 20)) + sDim.Render(" · "+a.Backend)
+		if a.Model != "" {
+			meta += sDim.Render("/" + a.Model)
+		}
+		meta += sDim.Render(" · " + a.Location)
+	}
+	if t.CandidateCommit != "" {
+		meta += sDim.Render(fmt.Sprintf(" · rev %d · %s", t.Revision, short(t.CandidateCommit)))
+	}
+	head := []string{meta}
+	if t.StateReason != "" {
+		st := sDim
+		if t.State == model.TaskBlocked || t.State == model.TaskFailed {
+			st = sBad
+		}
+		head = append(head, st.Render(sanitize.OneLine(t.StateReason, iw)))
+	}
 	var tabs []string
 	for i, n := range viewNames {
 		if viewKind(i) == m.view {
@@ -239,32 +464,40 @@ func (m *Model) renderRight(w, h int) string {
 			tabs = append(tabs, sTabOff.Render(n))
 		}
 	}
-	t := m.selectedTask()
-	head := sDim.Render("no tasks yet")
-	if t != nil {
-		owner := m.agentName(t.OwnerAgentID)
-		if a := m.agent(t.OwnerAgentID); a != nil {
-			owner += " (" + a.Backend + ", " + a.Location + ")"
-		}
-		head = fmt.Sprintf("%s %s · %s · owner %s", sBold.Render(fmt.Sprintf("#%d %s", t.Seq, t.Kind)),
-			sanitize.OneLine(taskTitle(t), w/2), taskStyle(t.State).Render(t.State.Label()), owner)
-		if t.CandidateCommit != "" {
-			head += sDim.Render(fmt.Sprintf(" · rev %d %s", t.Revision, short(t.CandidateCommit)))
-		}
-		if t.StateReason != "" {
-			head += "\n" + sDim.Render(sanitize.OneLine(t.StateReason, w))
-		}
-	}
-	scroll := ""
+	var notes []string
 	if !m.vp.AtBottom() {
-		scroll = sDim.Render(fmt.Sprintf("  %d%%", int(m.vp.ScrollPercent()*100)))
+		notes = append(notes, fmt.Sprintf("%d%%", int(m.vp.ScrollPercent()*100)))
 	}
-	top := lipgloss.NewStyle().Width(w).Render(head) + "\n" + strings.Join(tabs, "  ") + scroll
-	m.vp.Height = max(3, h-lipgloss.Height(top))
-	return top + "\n" + m.vp.View()
+	switch m.view {
+	case viewConversation:
+		if m.expand {
+			notes = append(notes, "x hide tool details")
+		} else {
+			notes = append(notes, "x tool details")
+		}
+	case viewDiff:
+		notes = append(notes, "r refresh")
+	case viewChecks:
+		notes = append(notes, "enter output")
+	}
+	tabLine, note := strings.Join(tabs, sBorder.Render(" │ ")), sDim.Render(strings.Join(notes, " · "))
+	if lipgloss.Width(tabLine)+lipgloss.Width(note)+2 > iw {
+		note = "" // the tabs matter more
+	}
+	head = append(head, spread(tabLine, note, iw), sBorder.Render(strings.Repeat("─", iw)))
+	if vh := max(1, h-2-len(head)); vh != m.vp.Height {
+		m.vp.Height = vh
+		if m.follow {
+			m.vp.GotoBottom()
+		}
+	}
+	return box(w, h, m.focusRight, boxPart{title: title, right: taskStyle(t.State).Render(icon + " " + word), lines: append(head, lines(m.vp.View())...)})
 }
 
 // ---- views -----------------------------------------------------------------
+
+// gutter is the width of the time column in the conversation.
+const gutter = 7
 
 func (m *Model) renderConversation(w int) string {
 	t := m.selectedTask()
@@ -275,6 +508,22 @@ func (m *Model) renderConversation(w int) string {
 	if !ok {
 		return sDim.Render("loading…")
 	}
+	bw := max(10, w-gutter)
+	pad := strings.Repeat(" ", gutter)
+	// The time shows when the minute changes, so a burst of activity reads
+	// as one block.
+	last := ""
+	stamp := func(e *model.Event) string {
+		hm := e.CreatedAt.Local().Format("15:04")
+		if hm == last {
+			return pad
+		}
+		last = hm
+		return sDim.Render(hm) + strings.Repeat(" ", gutter-5)
+	}
+	under := func(s string) string { // a body, wrapped and indented under the gutter
+		return pad + strings.ReplaceAll(wrap(strings.TrimRight(s, "\n"), bw), "\n", "\n"+pad)
+	}
 	var blocks []string
 	out := func(s string) { blocks = append(blocks, s) }
 	// Without details, an agent's consecutive tool calls collapse into one
@@ -284,7 +533,9 @@ func (m *Model) renderConversation(w int) string {
 	var tools *toolRun
 	toolAt := -1
 	for _, e := range evs {
-		ts := sDim.Render(e.CreatedAt.Local().Format("15:04:05"))
+		if e.Type == model.EvUsage || e.Type == model.EvAgentState {
+			continue // summarized in the header and the team list
+		}
 		if e.Type == model.EvTurnTool && !m.expand {
 			var p model.TurnToolPayload
 			_ = json.Unmarshal(e.Payload, &p)
@@ -292,57 +543,53 @@ func (m *Model) renderConversation(w int) string {
 				tools = nil
 			}
 			if tools == nil {
-				tools = &toolRun{actor: e.Actor, ts: ts}
+				tools = &toolRun{actor: e.Actor, ts: stamp(e), who: m.who(e.Actor)}
 				out("")
 				toolAt = len(blocks) - 1
 			}
 			tools.add(p)
-			blocks[toolAt] = tools.line(w) + "\n"
+			blocks[toolAt] = tools.line(bw) + "\n"
 			continue
 		}
 		switch e.Type {
 		case model.EvMessage, model.EvTurnText, model.EvReport, model.EvTurnStarted, model.EvTurnEnded:
 			tools = nil
 		}
+		ts := stamp(e)
 		switch e.Type {
 		case model.EvMessage:
 			var msg model.Message
 			_ = json.Unmarshal(e.Payload, &msg)
-			kind := strings.ToUpper(string(msg.Type))
-			extra := ""
-			if msg.QuestionID != "" {
-				extra = " " + msg.QuestionID
+			hdr := ts + m.who(msg.Sender) + sDim.Render(" → ") + m.who(msg.Recipient)
+			if kind := msgKind(msg.Type); kind != "" {
+				hdr += sDim.Render(" · ") + msgStyle(msg.Type).Render(kind)
 			}
-			hdr := fmt.Sprintf("%s %s → %s  %s%s", ts, sBold.Render(sanitize.OneLine(msg.Sender, 20)), sBold.Render(sanitize.OneLine(msg.Recipient, 20)), msgStyle(msg.Type).Render(kind), sDim.Render(extra))
-			out(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(msg.Body)), w) + "\n\n")
+			if msg.QuestionID != "" {
+				hdr += sDim.Render(" " + msg.QuestionID)
+			}
+			out(hdr + "\n" + under(sanitize.Terminal(msg.Body)) + "\n\n")
 		case model.EvTurnText:
 			var p struct {
 				Text string `json:"text"`
 			}
 			_ = json.Unmarshal(e.Payload, &p)
-			out(fmt.Sprintf("%s %s %s\n%s\n\n", ts, sBold.Render(sanitize.OneLine(e.Actor, 20)), sDim.Render("›"), wrap(indentBlock(sanitize.Terminal(p.Text)), w)))
+			out(ts + m.who(e.Actor) + "\n" + under(sanitize.Terminal(p.Text)) + "\n\n")
 		case model.EvTurnTool:
 			var p model.TurnToolPayload
 			_ = json.Unmarshal(e.Payload, &p)
 			if p.Output == "" && p.Status == "" {
-				line := fmt.Sprintf("%s   ▸ %s %s", ts, sInfo.Render(sanitize.OneLine(p.Name, 40)), sDim.Render(sanitize.OneLine(p.Input, w-30)))
-				out(line + "\n")
-				if m.expand && p.Input != "" {
-					out(sDim.Render(wrap(indentBlock(prettyJSON(sanitize.Terminal(p.Input))), w)) + "\n")
+				out(ts + sDim.Render("▸ ") + sInfo.Render(sanitize.OneLine(p.Name, 40)) + "\n")
+				if p.Input != "" {
+					out(sDim.Render(under(prettyJSON(sanitize.Terminal(p.Input)))) + "\n")
 				}
 			} else {
-				status := p.Status
 				st := sDim
-				if status == "error" || status == "failed" || status == "rejected" {
+				if failed(p.Status) {
 					st = sBad
 				}
-				line := fmt.Sprintf("%s   ◂ %s %s", ts, sInfo.Render(sanitize.OneLine(p.Name, 40)), st.Render(status))
-				if !m.expand {
-					line += " " + sDim.Render(sanitize.OneLine(p.Output, w-40))
-				}
-				out(line + "\n")
-				if m.expand && p.Output != "" {
-					out(sDim.Render(wrap(indentBlock(clipLines(sanitize.Terminal(p.Output), 40)), w)) + "\n")
+				out(ts + sDim.Render("◂ ") + sInfo.Render(sanitize.OneLine(p.Name, 40)) + " " + st.Render(p.Status) + "\n")
+				if p.Output != "" {
+					out(sDim.Render(under(clipLines(sanitize.Terminal(p.Output), 40))) + "\n")
 				}
 			}
 		case model.EvReport:
@@ -351,23 +598,92 @@ func (m *Model) renderConversation(w int) string {
 				Revision int    `json:"revision"`
 			}
 			_ = json.Unmarshal(e.Payload, &p)
-			hdr := fmt.Sprintf("%s %s %s", ts, sBold.Render(sanitize.OneLine(e.Actor, 20)), sGood.Render(fmt.Sprintf("REPORT revision %d", p.Revision)))
-			out(hdr + "\n" + wrap(indentBlock(sanitize.Terminal(p.Text)), w) + "\n\n")
+			hdr := ts + m.who(e.Actor) + sDim.Render(" · ") + sGood.Render(fmt.Sprintf("report, revision %d", p.Revision))
+			out(hdr + "\n" + under(sanitize.Terminal(p.Text)) + "\n\n")
 		case model.EvTurnStarted, model.EvTurnEnded:
-			out(fmt.Sprintf("%s %s\n", ts, sDim.Render("— "+sanitize.OneLine(e.Summary, w-12)+" —")))
-		case model.EvUsage, model.EvAgentState:
-			// summarized in the header and team pane
+			out(ts + sDim.Render("◦ "+sanitize.OneLine(e.Summary, bw-2)) + "\n")
 		default:
-			out(fmt.Sprintf("%s %s %s\n", ts, eventBadge(e.Type), sanitize.OneLine(e.Summary, w-24)))
+			icon, quiet := eventMark(e)
+			text := sanitize.OneLine(e.Summary, bw-2)
+			if quiet {
+				text = sDim.Render(text)
+			}
+			if e.Type == model.EvTaskTransition {
+				icon, text = transition(e, bw-2)
+			}
+			out(ts + icon + " " + text + "\n")
 		}
 	}
 	if len(blocks) == 0 {
 		return sDim.Render("No conversation yet.")
 	}
-	if !m.expand {
-		out(sDim.Render("\n(x shows each tool call with its input and output)"))
+	return strings.TrimRight(strings.Join(blocks, ""), "\n")
+}
+
+// transition describes a task's state change with the new state's symbol:
+// "◐ now waiting · awaiting plan approval".
+func transition(e *model.Event, w int) (string, string) {
+	var p struct {
+		To     model.TaskState `json:"to"`
+		Reason string          `json:"reason"`
 	}
-	return strings.Join(blocks, "")
+	if json.Unmarshal(e.Payload, &p) != nil || p.To == "" {
+		return sDim.Render("→"), sDim.Render(sanitize.OneLine(e.Summary, w))
+	}
+	icon, _ := taskMark(p.To)
+	s := sDim.Render("now ") + taskStyle(p.To).Render(strings.ReplaceAll(string(p.To), "_", " "))
+	if p.Reason != "" {
+		s += sDim.Render(" · " + sanitize.OneLine(p.Reason, max(10, w-lipgloss.Width(s)-3)))
+	}
+	return taskStyle(p.To).Render(icon), s
+}
+
+// msgKind names a message's type in its header; plain messages need none.
+func msgKind(t model.MessageType) string {
+	switch t {
+	case model.MsgQuestion, model.MsgReply, model.MsgHandoff, model.MsgDecision:
+		return string(t)
+	}
+	return ""
+}
+
+// eventMark is a coordinator event's symbol, and whether its text is
+// routine enough to dim.
+func eventMark(e *model.Event) (string, bool) {
+	switch e.Type {
+	case model.EvPolicyDenied, model.EvQuestionExpired:
+		return sBad.Render("✗"), false
+	case model.EvLimit:
+		return sBad.Render("!"), false
+	case model.EvQuestion:
+		return sWarn.Render("?"), false
+	case model.EvApprovalRequest:
+		return sWarn.Render("!"), false
+	case model.EvQuestionAnswered, model.EvApprovalDecided:
+		return sGood.Render("↩"), false
+	case model.EvPlanProposed:
+		return sInfo.Render("◇"), false
+	case model.EvPlanApproved:
+		return sGood.Render("✓"), false
+	case model.EvCommit:
+		return sGood.Render("◆"), false
+	case model.EvReview:
+		return sInfo.Render("◆"), false
+	case model.EvDocument:
+		return sInfo.Render("+"), false
+	case model.EvCheckStarted:
+		return sDim.Render("◐"), true
+	case model.EvCheckDone:
+		if s := strings.ToLower(e.Summary); strings.Contains(s, "fail") || strings.Contains(s, "error") {
+			return sBad.Render("✗"), false
+		}
+		return sGood.Render("✓"), false
+	case model.EvTaskCreated:
+		return sDim.Render("+"), true
+	case model.EvTaskTransition, model.EvTaskAssigned:
+		return sDim.Render("→"), true
+	}
+	return sDim.Render("·"), true
 }
 
 func clipLines(s string, n int) string {
@@ -390,11 +706,6 @@ func prettyJSON(s string) string {
 	return string(b)
 }
 
-func indentBlock(s string) string {
-	s = strings.TrimRight(s, "\n")
-	return "  " + strings.ReplaceAll(s, "\n", "\n  ")
-}
-
 func msgStyle(t model.MessageType) lipgloss.Style {
 	switch t {
 	case model.MsgQuestion:
@@ -407,29 +718,6 @@ func msgStyle(t model.MessageType) lipgloss.Style {
 		return sTitle
 	}
 	return sDim
-}
-
-func eventBadge(t string) string {
-	label := map[string]string{
-		model.EvTaskTransition: "STATE   ", model.EvTaskCreated: "TASK    ", model.EvTaskAssigned: "ASSIGN  ",
-		model.EvQuestion: "QUESTION", model.EvQuestionAnswered: "ANSWERED", model.EvQuestionExpired: "EXPIRED ",
-		model.EvApprovalRequest: "APPROVAL", model.EvApprovalDecided: "DECISION", model.EvPlanProposed: "PLAN    ",
-		model.EvPlanApproved: "PLAN OK ", model.EvCommit: "COMMIT  ", model.EvCheckStarted: "CHECK   ", model.EvCheckDone: "CHECK   ",
-		model.EvReview: "REVIEW  ", model.EvPolicyDenied: "DENIED  ", model.EvLimit: "LIMIT   ", model.EvWorkspace: "WORKSPACE",
-		model.EvExternal: "EXTERNAL", model.EvLog: "INFO    ", model.EvRunStatus: "RUN     ", model.EvDocument: "DOCUMENT",
-	}[t]
-	if label == "" {
-		label = strings.ToUpper(t)
-	}
-	switch t {
-	case model.EvPolicyDenied, model.EvLimit, model.EvQuestionExpired:
-		return sBad.Render(label)
-	case model.EvQuestion, model.EvApprovalRequest:
-		return sWarn.Render(label)
-	case model.EvCommit, model.EvReview, model.EvCheckDone, model.EvPlanApproved, model.EvDocument:
-		return sGood.Render(label)
-	}
-	return sDim.Render(label)
 }
 
 func (m *Model) renderPlan(w int) string {
@@ -448,7 +736,7 @@ func (m *Model) renderPlan(w int) string {
 	if latest.Status == "approved" {
 		st = sGood
 	}
-	b.WriteString(fmt.Sprintf("%s  %s  by %s", sBold.Render(fmt.Sprintf("Plan v%d", latest.Version)), st.Render(strings.ToUpper(latest.Status)), latest.Author))
+	b.WriteString(sBold.Render(fmt.Sprintf("Plan v%d", latest.Version)) + sDim.Render(" · ") + st.Render(latest.Status) + sDim.Render(" · by ") + m.who(latest.Author))
 	if latest.EditedBy != "" {
 		b.WriteString(sDim.Render(" · edited by " + latest.EditedBy))
 	}
@@ -522,21 +810,23 @@ func (m *Model) renderChecks(w int) string {
 		if ch.ExitCode != nil {
 			exit = fmt.Sprintf("exit %d", *ch.ExitCode)
 		}
-		st := sDim
+		st, icon := sDim, "○"
 		switch ch.Status {
 		case model.CheckPassed:
-			st = sGood
-		case model.CheckFailed, model.CheckError:
-			st = sBad
+			st, icon = sGood, "✓"
+		case model.CheckFailed:
+			st, icon = sBad, "✗"
+		case model.CheckError:
+			st, icon = sBad, "!"
 		case model.CheckRunning:
-			st = sWarn
+			st, icon = sWarn, "◐"
 		}
 		req := ""
 		if ch.Required {
 			req = " required"
 		}
-		line := fmt.Sprintf("%-8s %-8s %-7s %s  %s%s  %s", st.Render(strings.ToUpper(string(ch.Status))), exit, fmtDur(time.Duration(ch.DurationMS)*time.Millisecond),
-			short(ch.Revision), sanitize.OneLine(ch.Command, w/2), sDim.Render(req), sDim.Render(ch.RequestedBy))
+		line := fit(st.Render(icon+" "+string(ch.Status)), 9) + " " + fit(exit, 8) + " " + fit(fmtDur(time.Duration(ch.DurationMS)*time.Millisecond), 7) + " " +
+			sDim.Render(short(ch.Revision)) + "  " + sanitize.OneLine(ch.Command, w/2) + sDim.Render(req) + "  " + m.who(ch.RequestedBy)
 		if i == m.checkSel {
 			line = sSel.Render("›") + " " + line
 		} else {
@@ -571,7 +861,7 @@ func (m *Model) renderModal() string {
 		b.WriteString(sTitle.Render("Keys") + "\n\n")
 		rows := [][2]string{
 			{"n", "create a task (description or #issue)"}, {"m", "message an agent (Tab picks the recipient)"},
-			{"c / P / d / t", "conversation, plan, diff, checks (also 1–4)"}, {"i", "questions and approvals waiting for you"},
+			{"c / P / d / t", "conversation, plan, diff, checks (also 1–4)"}, {"i", "questions and approvals waiting for you (the Needs you box)"},
 			{"p", "pause scheduling (again to resume); shows active operations"}, {": or ctrl+p", "command palette: cancel, retry, reassign, extend limits, export"},
 			{"tab", "switch focus between the task list and the detail pane"}, {"j/k ↑/↓", "select a task (left) or scroll / select a check (right)"},
 			{"pgup/pgdn g/G", "scroll the detail pane"}, {"x", "expand tool inputs and outputs"}, {"r", "refresh"},
@@ -581,6 +871,9 @@ func (m *Model) renderModal() string {
 			b.WriteString(fmt.Sprintf("  %-16s %s\n", sBold.Render(r[0]), r[1]))
 		}
 		b.WriteString("\n" + sDim.Render("Bindings apply outside text entry. Esc closes dialogs."))
+		if m.snap != nil {
+			b.WriteString("\n" + sDim.Render(fmt.Sprintf("This run: data policy %s · execution %s · run %s", m.snap.DataPolicy, m.snap.ExecMode, m.snap.Run.ID)))
+		}
 	case modalNewTask:
 		b.WriteString(sTitle.Render("New task") + "\n\n" + m.ta.View() + "\n" + m.composeExtras(w) + "\n" + sDim.Render("Ctrl+S create · Esc cancel · @path attaches a file · #123 loads a GitHub issue"))
 	case modalMessage:
@@ -706,6 +999,18 @@ func fmtDur(d time.Duration) string {
 		return fmt.Sprintf("%d:%02d:%02d", h, mnt, s)
 	}
 	return fmt.Sprintf("%02d:%02d", mnt, s)
+}
+
+// fmtElapsed is how long a run has been going: "45s", "12m 40s", "2h 05m".
+func fmtElapsed(d time.Duration) string {
+	d = d.Round(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
+	}
+	return fmt.Sprintf("%dh %02dm", int(d.Hours()), int(d.Minutes())%60)
 }
 
 func humanInt(n int64) string {

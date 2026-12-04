@@ -64,13 +64,8 @@ func checkIcon(status string) string {
 	return sDim.Render("○")
 }
 
-// renderCI lists the pull request's checks under the task list.
-func (m *Model) renderCI(w int) string {
-	ci := m.snap.CI
-	if ci == nil {
-		return ""
-	}
-	var b strings.Builder
+// ciHeading titles the CI part of the left column: "CI · PR #7 · try 2".
+func ciHeading(ci *model.CIStatus) string {
 	title := "CI"
 	if ci.PR > 0 {
 		title += fmt.Sprintf(" · PR #%d", ci.PR)
@@ -78,37 +73,53 @@ func (m *Model) renderCI(w int) string {
 	if ci.Attempt > 1 {
 		title += fmt.Sprintf(" · try %d", ci.Attempt)
 	}
+	return title
+}
+
+// ciLines summarizes the pull request's CI and lists its checks, at most
+// eight lines.
+func (m *Model) ciLines(w int) []string {
+	ci := m.snap.CI
+	if ci == nil {
+		return nil
+	}
 	sym, word := ciMark(ci)
-	b.WriteString(sTitle.Render(title) + " " + sym + " " + sDim.Render(word) + "\n")
+	out := []string{sym + " " + word}
+	var checks []string
 	if len(ci.Checks) == 0 && ci.CodeRabbit == "" {
-		b.WriteString("  " + sDim.Render("no checks reported yet") + "\n")
+		checks = append(checks, sDim.Render("no checks reported yet"))
 	}
 	for _, ch := range ci.Checks {
 		name := ch.Name
 		if ch.Workflow != "" {
 			name = ch.Workflow + " / " + ch.Name
 		}
-		line := "  " + checkIcon(ch.Status) + " " + sanitize.OneLine(name, w-14)
+		line := checkIcon(ch.Status) + " " + sanitize.OneLine(name, max(8, w-14))
 		if !ch.Required && ch.Status != model.CICheckSkipped {
 			line += sDim.Render(" (advisory)")
 		}
 		if ch.Status == model.CICheckFailed {
 			line += " " + sBad.Render(strings.ToLower(ch.Conclusion))
 		}
-		b.WriteString(line + "\n")
+		checks = append(checks, line)
 	}
 	switch ci.CodeRabbit {
 	case "waiting", "requested":
-		b.WriteString("  " + sWarn.Render("◐") + " CodeRabbit " + sDim.Render("reviewing") + "\n")
+		checks = append(checks, sWarn.Render("◐")+" CodeRabbit "+sDim.Render("reviewing"))
 	case "reviewed":
 		if n := len(ci.Comments); n > 0 {
-			b.WriteString("  " + sBad.Render("✗") + " CodeRabbit " + sBad.Render(fmt.Sprintf("%d comment(s)", n)) + "\n")
+			checks = append(checks, sBad.Render("✗")+" CodeRabbit "+sBad.Render(fmt.Sprintf("%d comment(s)", n)))
 		} else {
-			b.WriteString("  " + sGood.Render("✓") + " CodeRabbit " + sDim.Render("no comments") + "\n")
+			checks = append(checks, sGood.Render("✓")+" CodeRabbit "+sDim.Render("no comments"))
 		}
 	}
-	if ci.Error != "" {
-		b.WriteString("  " + sWarn.Render(sanitize.OneLine(ci.Error, w-4)) + "\n")
+	const most = 6
+	if len(checks) > most {
+		checks = append(checks[:most-1], sDim.Render(fmt.Sprintf("… %d more", len(checks)-most+1)))
 	}
-	return b.String()
+	out = append(out, checks...)
+	if ci.Error != "" {
+		out = append(out, sWarn.Render(sanitize.OneLine(ci.Error, w)))
+	}
+	return out
 }

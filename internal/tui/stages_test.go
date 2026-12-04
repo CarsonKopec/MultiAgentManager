@@ -39,14 +39,14 @@ func TestPipeline(t *testing.T) {
 		{Seq: 4, Kind: model.KindReview, State: model.TaskChangesRequested},
 	}}}
 	got := plain(m.pipeline())
-	for _, want := range []string{"Plan ✓ done", "Build ● active rev 2", "Review ◐ waiting ×2", "Result ○ pending"} {
+	for _, want := range []string{"✓ Plan ── ● Build rev 2 ── ◐ Review ×2 ── ○ Result"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("pipeline %q lacks %q", got, want)
 		}
 	}
 	m.snap.Run.Status = model.RunCompleted
 	m.snap.Tasks = m.snap.Tasks[:1]
-	if got := plain(m.pipeline()); !strings.Contains(got, "Build ○ pending") || !strings.Contains(got, "Result ✓ completed") {
+	if got := plain(m.pipeline()); !strings.Contains(got, "○ Build") || !strings.Contains(got, "✓ Result") {
 		t.Errorf("pipeline %q", got)
 	}
 }
@@ -60,11 +60,11 @@ func TestPipelineShowsCI(t *testing.T) {
 	m := &Model{snap: &coord.Snapshot{Run: &model.Run{Status: model.RunRunning}, CI: ci, Tasks: []*model.Task{
 		{Seq: 1, Kind: model.KindPlan, State: model.TaskCompleted},
 	}}}
-	if got := plain(m.pipeline()); !strings.Contains(got, "Review ○ pending  ›  CI ● 1/2 try 2  ›  Result") {
+	if got := plain(m.pipeline()); !strings.Contains(got, "○ Review ── ● CI 1/2 try 2 ── ○ Result") {
 		t.Errorf("pipeline %q", got)
 	}
-	panel := plain(m.renderCI(60))
-	for _, want := range []string{"CI · PR #7 · try 2", "✓ CI / build", "◐ CI / test", "– docs"} {
+	panel := plain(ciHeading(ci) + "\n" + strings.Join(m.ciLines(60), "\n"))
+	for _, want := range []string{"CI · PR #7 · try 2", "● 1/2", "✓ CI / build", "◐ CI / test", "– docs"} {
 		if !strings.Contains(panel, want) {
 			t.Errorf("CI panel lacks %q:\n%s", want, panel)
 		}
@@ -72,10 +72,10 @@ func TestPipelineShowsCI(t *testing.T) {
 	ci.State = model.CIFailed
 	ci.Checks[1].Status, ci.Checks[1].Conclusion = model.CICheckFailed, "FAILURE"
 	ci.CodeRabbit, ci.Comments = "reviewed", []model.Finding{{Text: "x"}}
-	if got := plain(m.pipeline()); !strings.Contains(got, "CI ✗ failed") {
+	if got := plain(m.pipeline()); !strings.Contains(got, "✗ CI failed") {
 		t.Errorf("pipeline %q", got)
 	}
-	panel = plain(m.renderCI(60))
+	panel = plain(strings.Join(m.ciLines(60), "\n"))
 	if !strings.Contains(panel, "✗ CI / test failure") || !strings.Contains(panel, "CodeRabbit 1 comment(s)") {
 		t.Errorf("CI panel:\n%s", panel)
 	}

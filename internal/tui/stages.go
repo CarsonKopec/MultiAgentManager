@@ -84,54 +84,76 @@ func stageMark(ts []*model.Task) (string, string) {
 }
 
 // pipeline renders the run's progress through its stages, for example
-// "Plan ✓ done › Build ● active rev 2 › Review ○ pending › Result ○". Once
-// the pull request is published, a CI stage follows Review.
+// "✓ Plan ── ● Build rev 2 ── ○ Review ── ○ Result". Once the pull
+// request is published, a CI stage follows Review. The symbols differ in
+// shape, not only color: ✓ done, ● active, ◐ waiting, ! blocked, ○ not
+// started.
 func (m *Model) pipeline() string {
 	by := map[stage][]*model.Task{}
 	for _, t := range m.snap.Tasks {
 		by[stageOf(t.Kind)] = append(by[stageOf(t.Kind)], t)
 	}
+	step := func(sym, name string, notes ...string) string {
+		n := sBold.Render(name)
+		if strings.Contains(sym, "○") {
+			n = sDim.Render(name)
+		}
+		s := sym + " " + n
+		for _, x := range notes {
+			if x != "" {
+				s += " " + sDim.Render(x)
+			}
+		}
+		return s
+	}
+	// Only states the symbol does not already say get a word.
+	note := func(word string) string {
+		if word == "blocked" || word == "cancelled" {
+			return word
+		}
+		return ""
+	}
 	var parts []string
 	for _, s := range []stage{stagePlan, stageBuild, stageReview} {
 		sym, word := stageMark(by[s])
-		part := sBold.Render(s.label()) + " " + sym + " " + sDim.Render(word)
+		extra := ""
 		if s == stageBuild {
 			rev := 0
 			for _, t := range by[s] {
 				rev = max(rev, t.Revision)
 			}
 			if rev > 0 {
-				part += sDim.Render(fmt.Sprintf(" rev %d", rev))
+				extra = fmt.Sprintf("rev %d", rev)
 			}
 		}
 		if s == stageReview && len(by[s]) > 1 {
-			part += sDim.Render(fmt.Sprintf(" ×%d", len(by[s])))
+			extra = fmt.Sprintf("×%d", len(by[s]))
 		}
-		parts = append(parts, part)
-	}
-	result := sDim.Render("○ pending")
-	switch r := m.snap.Run; r.Status {
-	case model.RunCompleted:
-		result = sGood.Render("✓ completed")
-	case model.RunFailed:
-		result = sBad.Render("✗ failed")
-	case model.RunCancelled:
-		result = sDim.Render("✗ cancelled")
+		parts = append(parts, step(sym, s.label(), note(word), extra))
 	}
 	if n := len(by[stageOther]); n > 0 {
 		sym, word := stageMark(by[stageOther])
-		parts = append(parts, sBold.Render("Other")+" "+sym+" "+sDim.Render(fmt.Sprintf("%s ×%d", word, n)))
+		parts = append(parts, step(sym, "Other", note(word), fmt.Sprintf("×%d", n)))
 	}
 	if ci := m.snap.CI; ci != nil {
 		sym, word := ciMark(ci)
-		part := sBold.Render("CI") + " " + sym + " " + sDim.Render(word)
+		try := ""
 		if ci.Attempt > 1 {
-			part += sDim.Render(fmt.Sprintf(" try %d", ci.Attempt))
+			try = fmt.Sprintf("try %d", ci.Attempt)
 		}
-		parts = append(parts, part)
+		parts = append(parts, step(sym, "CI", word, try))
 	}
-	parts = append(parts, sBold.Render("Result")+" "+result)
-	return strings.Join(parts, sDim.Render("  ›  "))
+	switch m.snap.Run.Status {
+	case model.RunCompleted:
+		parts = append(parts, step(sGood.Render("✓"), "Result"))
+	case model.RunFailed:
+		parts = append(parts, step(sBad.Render("✗"), "Result", "failed"))
+	case model.RunCancelled:
+		parts = append(parts, step(sDim.Render("✗"), "Result", "cancelled"))
+	default:
+		parts = append(parts, step(sDim.Render("○"), "Result"))
+	}
+	return strings.Join(parts, sDim.Render(" ── "))
 }
 
 // ---- collapsed tool calls ------------------------------------------------
@@ -139,8 +161,10 @@ func (m *Model) pipeline() string {
 // toolRun collects consecutive tool events of one agent so the
 // conversation shows them as a single line unless details are expanded.
 type toolRun struct {
-	actor, ts string
-	calls     []*toolCall
+	actor string
+	ts    string // the time gutter
+	who   string // the actor's name, styled
+	calls []*toolCall
 }
 
 type toolCall struct {
@@ -172,8 +196,9 @@ func failed(status string) bool {
 	return status == "error" || status == "failed" || status == "rejected" || status == "denied"
 }
 
-// line renders the run, e.g. "▸ developer made 5 tool calls: read_file ×3,
-// run_check (1 failed), submit_for_review (running)".
+// line renders the run under the time gutter, wrapped to w columns, e.g.
+// "▸ developer made 5 tool calls: read_file ×3, run_check (1 failed),
+// submit_for_review (running)".
 func (r *toolRun) line(w int) string {
 	type agg struct {
 		name                  string
@@ -215,6 +240,10 @@ func (r *toolRun) line(w int) string {
 	if len(r.calls) == 1 {
 		noun = "tool call"
 	}
-	head := fmt.Sprintf("%s   ▸ %s made %d %s: ", r.ts, sBold.Render(sanitize.OneLine(r.actor, 20)), len(r.calls), noun)
-	return wrap(head+strings.Join(items, sDim.Render(", ")), w)
+	who := r.who
+	if who == "" {
+		who = sBold.Render(sanitize.OneLine(r.actor, 20))
+	}
+	text := wrap(sDim.Render("▸ ")+who+fmt.Sprintf(" made %d %s: ", len(r.calls), noun)+strings.Join(items, sDim.Render(", ")), w)
+	return r.ts + strings.ReplaceAll(text, "\n", "\n"+strings.Repeat(" ", gutter))
 }

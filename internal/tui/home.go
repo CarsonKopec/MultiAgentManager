@@ -38,10 +38,14 @@ type HomeOptions struct {
 // TeamInfo describes the team file the home screen would start a run with.
 type TeamInfo struct {
 	File    string
-	Summary string // one line: agents with backends and models
-	Problem string // why a run cannot start, if anything
-	Missing bool   // no team file: offer the presets
+	Summary string      // one line: agents with backends and models
+	Agents  []TeamAgent // the same, for the team table
+	Problem string      // why a run cannot start, if anything
+	Missing bool        // no team file: offer the presets
 }
+
+// TeamAgent is one agent of the team file.
+type TeamAgent struct{ Name, Role, Backend, Model string }
 
 // Preset is a starter team configuration.
 type Preset struct{ Name, Description string }
@@ -84,13 +88,7 @@ type homeStartedMsg struct {
 
 // Home shows the home screen until the operator opens a run or quits.
 func Home(opts HomeOptions) (HomeResult, error) {
-	ta := textarea.New()
-	ta.ShowLineNumbers = false
-	ta.CharLimit = 32000
-	ta.Prompt = "│ "
-	ta.Placeholder = "What should the team do? Reference specs and notes with @path, e.g. Build the API described in @docs/spec.md"
-	ta.Focus()
-	m := &homeModel{opts: opts, ta: ta, ac: newAtComplete(opts.Dir, opts.RepoRoot)}
+	m := &homeModel{opts: opts, ta: newGoalInput(), ac: newAtComplete(opts.Dir, opts.RepoRoot)}
 	m.team = opts.Team()
 	if m.team.Missing {
 		m.focus = focusPresets
@@ -99,6 +97,25 @@ func Home(opts HomeOptions) (HomeResult, error) {
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return m.result, err
+}
+
+// newGoalInput is the box the operator types a run's goal in.
+func newGoalInput() textarea.Model {
+	ta := textarea.New()
+	ta.ShowLineNumbers = false
+	ta.CharLimit = 32000
+	ta.SetPromptFunc(2, func(line int) string {
+		if line == 0 {
+			return "› "
+		}
+		return "  "
+	})
+	ta.FocusedStyle.CursorLine = lipgloss.NewStyle()
+	ta.FocusedStyle.Prompt = sTitle
+	ta.BlurredStyle.Prompt = sDim
+	ta.Placeholder = "What should the team do? Reference specs and notes with @path, e.g. Build the API described in @docs/spec.md"
+	ta.Focus()
+	return ta
 }
 
 func (m *homeModel) Init() tea.Cmd {
@@ -285,105 +302,160 @@ func (m *homeModel) View() string {
 		return fmt.Sprintf("crew needs at least %dx%d (now %dx%d). Resize the terminal, or press Ctrl+C to quit.", minWidth, minHeight, m.width, m.height)
 	}
 	w := m.width
-	fit := lipgloss.NewStyle().MaxWidth(w)
-	where := sBold.Render(filepath.Base(m.opts.RepoRoot))
+	top := m.renderTop(w)
+	var main string
+	if m.focus == focusPresets {
+		main = m.renderPresets(w)
+	} else {
+		main = m.renderCompose(w)
+	}
+	footer := m.footer()
+	rows := m.height - lipgloss.Height(top) - lipgloss.Height(main) - lipgloss.Height(footer)
+	return top + "\n" + main + "\n" + m.renderRuns(w, max(3, rows)) + "\n" + footer
+}
+
+// renderTop names the repository and branch, and how many runs it has.
+func (m *homeModel) renderTop(w int) string {
+	where := sTitle.Render("crew") + "  " + sBold.Render(filepath.Base(m.opts.RepoRoot))
 	if m.opts.Branch != "" {
-		where += sDim.Render(" (" + m.opts.Branch + ")")
+		where += "  " + sDim.Render(m.opts.Branch)
 	}
 	if rel, err := filepath.Rel(m.opts.RepoRoot, m.opts.Dir); err == nil && rel != "." {
 		where += sDim.Render(" · in " + filepath.ToSlash(rel))
 	}
-	header := fit.Render(sTitle.Render("crew") + sDim.Render(" · ") + where)
-	var teamLine string
-	switch {
-	case m.team.Problem != "":
-		teamLine = sBad.Render(sanitize.OneLine(m.team.Problem, w-2))
-	default:
-		teamLine = sDim.Render(sanitize.OneLine(m.team.File+" · "+m.team.Summary, w-2))
-	}
-
-	var sections []string
-	sections = append(sections, header, teamLine, "")
-
-	if m.focus == focusPresets {
-		var b strings.Builder
-		b.WriteString(sTitle.Render("No team file in this repository yet") + "\n")
-		b.WriteString(sDim.Render("Pick a starting team; crew writes team.yaml at the repository root and you can edit it later.") + "\n\n")
-		for i, p := range m.opts.Presets {
-			b.WriteString(selLine(fmt.Sprintf("%-12s %s", sBold.Render(p.Name), sDim.Render(p.Description)), i == m.presetSel) + "\n")
+	active := 0
+	for _, r := range m.runs {
+		if !r.Status.Terminal() {
+			active++
 		}
-		sections = append(sections, paneFocus.Width(w-2).Render(strings.TrimRight(b.String(), "\n")))
-	} else {
-		var b strings.Builder
-		b.WriteString(sTitle.Render("New run") + sDim.Render("  the planner proposes a plan for your approval first") + "\n")
-		b.WriteString(m.ta.View() + "\n")
-		if pop := m.ac.view(w - 6); pop != "" {
-			b.WriteString(pop + "\n")
-		}
-		b.WriteString(m.ac.previewLine(m.ta.Value(), w-6))
-		st := pane
-		if m.focus == focusCompose {
-			st = paneFocus
-		}
-		sections = append(sections, st.Width(w-2).Render(b.String()))
 	}
-
-	// Runs list fills the remaining height.
-	used := 0
-	for _, s := range sections {
-		used += lipgloss.Height(s)
+	count := ""
+	switch n := len(m.runs); {
+	case n == 1:
+		count = "1 run"
+	case n > 1:
+		count = fmt.Sprintf("%d runs", n)
 	}
-	footer := m.footer()
-	rows := m.height - used - lipgloss.Height(footer) - 3
-	sections = append(sections, m.renderRuns(w, max(1, rows)), footer)
-	return lipgloss.JoinVertical(lipgloss.Left, sections...)
+	if active > 0 {
+		count += sDim.Render(" · ") + sGood.Render(fmt.Sprintf("%d active", active))
+	}
+	return " " + spread(where, sDim.Render(count), w-2)
 }
 
+// renderCompose is the new-run box: the goal being typed, then the team
+// that will work on it.
+func (m *homeModel) renderCompose(w int) string {
+	iw := w - 4
+	var goal []string
+	goal = append(goal, lines(m.ta.View())...)
+	if pop := m.ac.view(iw); pop != "" {
+		goal = append(goal, lines(pop)...)
+	}
+	goal = append(goal, lines(m.ac.previewLine(m.ta.Value(), iw))...)
+	team := m.teamRows(iw)
+	h := 2 + len(goal) + 1 + len(team)
+	return box(w, h, m.focus == focusCompose,
+		boxPart{title: "New run", right: sDim.Render("you approve the plan before work starts"), lines: goal},
+		boxPart{title: "Team · " + m.team.File, right: sDim.Render("ctrl+r reloads"), lines: team})
+}
+
+// teamRows lists the agents in columns: name, backend and model.
+func (m *homeModel) teamRows(w int) []string {
+	if m.team.Problem != "" {
+		return []string{sBad.Render(sanitize.OneLine(m.team.Problem, w))}
+	}
+	if len(m.team.Agents) == 0 {
+		return []string{sDim.Render(sanitize.OneLine(m.team.Summary, w))}
+	}
+	nameW, backW := 0, 0
+	for _, a := range m.team.Agents {
+		nameW = max(nameW, lipgloss.Width(sanitize.OneLine(a.Name, 20)))
+		backW = max(backW, lipgloss.Width(sanitize.OneLine(a.Backend, 20)))
+	}
+	var out []string
+	for _, a := range m.team.Agents {
+		line := roleStyle(a.Name, a.Role).Render(fit(sanitize.OneLine(a.Name, nameW), nameW)) + "  " + fit(sanitize.OneLine(a.Backend, backW), backW)
+		if a.Model != "" {
+			line += "  " + sDim.Render(sanitize.OneLine(a.Model, 40))
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// renderPresets offers starter teams when the repository has no team file.
+func (m *homeModel) renderPresets(w int) string {
+	out := []string{sDim.Render("crew writes team.yaml at the repository root; you can edit it later."), ""}
+	nameW := 0
+	for _, p := range m.opts.Presets {
+		nameW = max(nameW, lipgloss.Width(p.Name))
+	}
+	for i, p := range m.opts.Presets {
+		out = append(out, selLine(sBold.Render(fit(p.Name, nameW))+"  "+sDim.Render(p.Description), i == m.presetSel))
+	}
+	return box(w, 2+len(out), true, boxPart{title: "No team file yet · pick a starting team", lines: out})
+}
+
+// renderRuns lists the repository's runs, newest first, in rows high.
 func (m *homeModel) renderRuns(w, rows int) string {
-	var b strings.Builder
-	b.WriteString(sTitle.Render(fmt.Sprintf("Runs in this repository (%d)", len(m.runs))) + "\n")
+	iw := w - 4
+	var out []string
 	if len(m.runs) == 0 {
-		b.WriteString(sDim.Render("None yet."))
+		out = append(out, sDim.Render("None yet. Describe a goal above and press ctrl+s to start one."))
 	}
+	inner := rows - 2
 	start := 0
-	if m.runSel >= rows {
-		start = m.runSel - rows + 1
+	if m.runSel >= inner {
+		start = m.runSel - inner + 1
 	}
-	for i := start; i < len(m.runs) && i < start+rows; i++ {
+	for i := start; i < len(m.runs) && i < start+inner; i++ {
 		r := m.runs[i]
-		status := runStyle(r.Status).Render(fmt.Sprintf("%-10s", strings.ToUpper(string(r.Status))))
-		goal := sanitize.OneLine(firstGoalLine(r.Goal), max(10, w-48))
-		line := fmt.Sprintf("%s  %s %s  %s", sDim.Render(fmt.Sprintf("%-22s", r.ID)), status, sDim.Render(fmt.Sprintf("%8s", ago(r.CreatedAt))), goal)
-		b.WriteString(selLine(line, m.focus == focusRuns && i == m.runSel) + "\n")
+		icon, word := runMark(r.Status)
+		status := runStyle(r.Status).Render(fit(icon+" "+word, 12))
+		sel := m.focus == focusRuns && i == m.runSel
+		mark, goal := "  ", sanitize.OneLine(firstGoalLine(r.Goal), iw)
+		if sel {
+			mark, goal = sTitle.Render("›")+" ", sBold.Render(goal)
+		}
+		left := mark + status + " " + sDim.Render(fit(ago(r.CreatedAt), 9)) + " " + goal
+		out = append(out, spread(left, sDim.Render(r.ID), iw))
 	}
-	st := pane
-	if m.focus == focusRuns {
-		st = paneFocus
+	right := ""
+	if len(m.runs) > inner {
+		right = sDim.Render(fmt.Sprintf("%d–%d of %d", start+1, min(len(m.runs), start+inner), len(m.runs)))
 	}
-	return st.Width(w - 2).Render(strings.TrimRight(b.String(), "\n"))
+	return box(w, rows, m.focus == focusRuns, boxPart{title: "Runs in this repository", right: right, lines: out})
 }
 
+// footer shows the keys for the focused box and, on the right, what just
+// happened.
 func (m *homeModel) footer() string {
-	if m.busy != "" {
-		return sWarn.Render(m.busy)
-	}
-	if m.flash != "" {
+	w := m.width - 2
+	right := ""
+	switch {
+	case m.busy != "":
+		right = sWarn.Render(sanitize.OneLine(m.busy, w/2))
+	case m.flash != "":
 		st := sGood
 		if m.flashBad {
 			st = sBad
 		}
-		return st.Render(sanitize.OneLine(m.flash, m.width))
+		right = st.Render(sanitize.OneLine(m.flash, max(20, w*3/5)))
 	}
-	var hints string
+	var keys [][2]string
 	switch m.focus {
 	case focusCompose:
-		hints = "ctrl+s start run · @ attach a file · tab runs · ctrl+r reload team · ctrl+c quit"
+		keys = [][2]string{{"ctrl+s", "start run"}, {"@", "attach a file"}, {"tab", "runs"}, {"ctrl+r", "reload team"}, {"ctrl+c", "quit"}}
 	case focusRuns:
-		hints = "↑/↓ select · enter open run · tab new run · q quit"
+		keys = [][2]string{{"↑/↓", "select"}, {"enter", "open run"}, {"tab", "new run"}, {"q", "quit"}}
 	case focusPresets:
-		hints = "↑/↓ select · enter create team.yaml · q quit"
+		keys = [][2]string{{"↑/↓", "select"}, {"enter", "create team.yaml"}, {"q", "quit"}}
 	}
-	return sDim.Render(sanitize.OneLine(hints, m.width))
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, sKey.Render(k[0])+" "+sDim.Render(k[1]))
+	}
+	return " " + spread(strings.Join(parts, "   "), right, w)
 }
 
 func firstGoalLine(s string) string {

@@ -301,4 +301,10 @@ CREATE INDEX events_task ON events(run_id, task_id, seq);
 	`
 ALTER TABLE artifacts ADD COLUMN name TEXT NOT NULL DEFAULT '';
 `,
+	// 3: time a run spends waiting (on the operator, CI or a limit), which
+	// does not count toward its time limit
+	`
+ALTER TABLE runs ADD COLUMN waiting_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN waiting_at TEXT;
+`,
 }

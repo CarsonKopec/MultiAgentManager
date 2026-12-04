@@ -59,9 +59,14 @@ type Run struct {
 	PausedMillis int64           `json:"paused_ms"`
 	PausedAt     *time.Time      `json:"paused_at,omitempty"`
 	PRURL        string          `json:"pr_url,omitempty"`
+	// WaitingMillis and WaitingAt record time when no agent worked and none
+	// could start: the run waited on the operator, CI or a limit.
+	WaitingMillis int64      `json:"waiting_ms"`
+	WaitingAt     *time.Time `json:"waiting_at,omitempty"`
 }
 
-// Elapsed returns active run time, excluding paused intervals.
+// Elapsed returns the time the run's agents could work: paused and waiting
+// time are left out. It is what limits.max_run_minutes bounds.
 func (r *Run) Elapsed(now time.Time) time.Duration {
 	if r.StartedAt == nil {
 		return 0
@@ -70,9 +75,12 @@ func (r *Run) Elapsed(now time.Time) time.Duration {
 	if r.FinishedAt != nil {
 		end = *r.FinishedAt
 	}
-	d := end.Sub(*r.StartedAt) - time.Duration(r.PausedMillis)*time.Millisecond
+	d := end.Sub(*r.StartedAt) - time.Duration(r.PausedMillis+r.WaitingMillis)*time.Millisecond
 	if r.PausedAt != nil && r.FinishedAt == nil {
 		d -= now.Sub(*r.PausedAt)
+	}
+	if r.WaitingAt != nil && end.After(*r.WaitingAt) {
+		d -= end.Sub(*r.WaitingAt)
 	}
 	if d < 0 {
 		return 0

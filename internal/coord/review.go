@@ -422,7 +422,7 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 			return err
 		}
 		if parent.Revision >= c.Cfg.Limits.MaxReviewRevisions {
-			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision", c.Cfg.Limits.MaxReviewRevisions)
+			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision. For more rounds: crew extend %s --revisions 2", c.Cfg.Limits.MaxReviewRevisions, c.RunID)
 			t.Emit(model.EvLimit, parent.ID, "", "coordinator", reason, map[string]any{"limit": "max_review_revisions", "findings": merged})
 			out = tools.OK("Changes requested. The review revision limit is reached, so the task is blocked for a human decision. End your turn.")
 			return t.Transition(parent, model.TaskBlocked, reason, "coordinator")

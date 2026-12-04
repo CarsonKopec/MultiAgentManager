@@ -11,16 +11,16 @@ import (
 
 // ---- runs ---------------------------------------------------------------
 
-const runCols = `id,status,status_reason,goal,issue_ref,repo_path,base_commit,branch,worktree_path,data_policy,config_json,config_hash,total_turns,runner_pid,runner_beat,created_at,started_at,finished_at,cost_usd,cost_known,input_tokens,output_tokens,paused_ms,paused_at,pr_url`
+const runCols = `id,status,status_reason,goal,issue_ref,repo_path,base_commit,branch,worktree_path,data_policy,config_json,config_hash,total_turns,runner_pid,runner_beat,created_at,started_at,finished_at,cost_usd,cost_known,input_tokens,output_tokens,paused_ms,paused_at,pr_url,waiting_ms,waiting_at`
 
 func scanRun(sc interface{ Scan(...any) error }) (*model.Run, error) {
 	var r model.Run
 	var cfg, created string
-	var beat, started, finished, paused sql.NullString
+	var beat, started, finished, paused, waiting sql.NullString
 	var costKnown int
 	err := sc.Scan(&r.ID, &r.Status, &r.StatusReason, &r.Goal, &r.IssueRef, &r.RepoPath, &r.BaseCommit, &r.Branch, &r.WorktreePath,
 		&r.DataPolicy, &cfg, &r.ConfigHash, &r.TotalTurns, &r.RunnerPID, &beat, &created, &started, &finished,
-		&r.CostUSD, &costKnown, &r.InputTokens, &r.OutputTokens, &r.PausedMillis, &paused, &r.PRURL)
+		&r.CostUSD, &costKnown, &r.InputTokens, &r.OutputTokens, &r.PausedMillis, &paused, &r.PRURL, &r.WaitingMillis, &waiting)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -33,6 +33,7 @@ func scanRun(sc interface{ Scan(...any) error }) (*model.Run, error) {
 	r.StartedAt = parseTP(started)
 	r.FinishedAt = parseTP(finished)
 	r.PausedAt = parseTP(paused)
+	r.WaitingAt = parseTP(waiting)
 	r.CostKnown = costKnown == 1
 	return &r, nil
 }
@@ -109,6 +110,10 @@ func (q *Q) SetRunWorkspace(id, base, branch, worktree string) error {
 
 func (q *Q) SetRunPaused(id string, paused bool) error {
 	if paused {
+		// Paused time is counted as paused, not also as waiting.
+		if err := q.SetRunWaiting(id, false); err != nil {
+			return err
+		}
 		return q.execOne(`UPDATE runs SET paused_at=COALESCE(paused_at, ?) WHERE id=?`, ts(time.Now()), id)
 	}
 	r, err := q.GetRun(id)
@@ -120,6 +125,27 @@ func (q *Q) SetRunPaused(id string, paused bool) error {
 	}
 	add := time.Since(*r.PausedAt).Milliseconds()
 	return q.execOne(`UPDATE runs SET paused_at=NULL, paused_ms=paused_ms+? WHERE id=?`, add, id)
+}
+
+// SetRunWaiting starts or stops the run's waiting clock. Time while it runs
+// does not count toward the run's time limit. A paused run's time already
+// counts as paused, so the waiting clock does not start then.
+func (q *Q) SetRunWaiting(id string, waiting bool) error {
+	r, err := q.GetRun(id)
+	if err != nil {
+		return err
+	}
+	if waiting {
+		if r.WaitingAt != nil || r.PausedAt != nil {
+			return nil
+		}
+		return q.execOne(`UPDATE runs SET waiting_at=? WHERE id=?`, ts(time.Now()), id)
+	}
+	if r.WaitingAt == nil {
+		return nil
+	}
+	add := max(0, time.Since(*r.WaitingAt).Milliseconds())
+	return q.execOne(`UPDATE runs SET waiting_at=NULL, waiting_ms=waiting_ms+? WHERE id=?`, add, id)
 }
 
 func (q *Q) SetRunConfig(id string, cfg []byte) error {

@@ -296,6 +296,14 @@ func (t *Txn) afterTaskTerminalIfAny(task *model.Task) error {
 	return t.afterTaskTerminal()
 }
 
+// SetWaiting starts or stops the run's waiting clock. The runner calls it
+// when no agent works and none can start (the run waits on the operator,
+// CI or a limit) and again when work resumes; waiting time does not count
+// toward limits.max_run_minutes.
+func (c *Coordinator) SetWaiting(waiting bool) error {
+	return c.Update(func(t *Txn) error { return t.SetRunWaiting(c.RunID, waiting) })
+}
+
 // TickResult tells the runner about limit actions.
 type TickResult struct {
 	CancelActive bool
@@ -360,29 +368,35 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 				return nil
 			}
 		}
-		var limit string
+		var limit, next string
 		switch {
 		case run.TotalTurns >= c.Cfg.Limits.MaxTotalTurns && activeTurns == 0:
 			limit = fmt.Sprintf("turn limit reached (%d turns)", c.Cfg.Limits.MaxTotalTurns)
+			next = fmt.Sprintf("to continue: crew extend %s --turns 20", c.RunID)
 		case run.Elapsed(now) > time.Duration(c.Cfg.Limits.MaxRunMinutes)*time.Minute:
 			limit = fmt.Sprintf("time limit reached (%d minutes)", c.Cfg.Limits.MaxRunMinutes)
+			next = fmt.Sprintf("to continue: crew extend %s --minutes 30", c.RunID)
 			res.CancelActive = activeTurns > 0
 		case c.Cfg.Limits.MaxCostUSD > 0 && run.CostKnown && run.CostUSD >= c.Cfg.Limits.MaxCostUSD:
 			limit = fmt.Sprintf("cost limit reached ($%.2f)", c.Cfg.Limits.MaxCostUSD)
+			next = "limits.max_cost_usd is set in the team file; cancel the run or start a new one"
 			res.CancelActive = activeTurns > 0
 		}
 		if limit == "" {
 			return nil
 		}
 		res.Reason = limit
-		return t.blockRunForLimit(limit)
+		return t.blockRunForLimit(limit, next)
 	})
 	return res
 }
 
 // blockRunForLimit stops scheduling and records unresolved findings and the
-// existing work so the operator can decide.
-func (t *Txn) blockRunForLimit(reason string) error {
+// existing work so the operator can decide; next says how to continue.
+func (t *Txn) blockRunForLimit(reason, next string) error {
+	if next != "" {
+		reason += "; " + next
+	}
 	if err := t.SetRunStatus(t.c.RunID, model.RunBlocked, reason); err != nil {
 		return err
 	}
@@ -409,7 +423,7 @@ func (t *Txn) blockRunForLimit(reason string) error {
 	}
 	t.Emit(model.EvLimit, "", "", "coordinator", "run blocked: "+reason+"; scheduling stopped",
 		map[string]any{"reason": reason, "unresolved_findings": unresolved, "existing_work": work})
-	t.Emit(model.EvRunStatus, "", "", "coordinator", "run blocked: "+reason+" (extend limits or cancel)", map[string]any{"status": model.RunBlocked, "reason": reason})
+	t.Emit(model.EvRunStatus, "", "", "coordinator", "run blocked: "+reason, map[string]any{"status": model.RunBlocked, "reason": reason})
 	return nil
 }
 

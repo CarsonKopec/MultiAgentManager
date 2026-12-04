@@ -196,9 +196,12 @@ func (c *Coordinator) Reassign(ref, to, actor string) error {
 }
 
 // ExtendLimits deliberately raises run limits; the pinned configuration is
-// updated and the change recorded.
+// updated and the change recorded. What the limits stopped carries on: a
+// blocked run resumes, and with more review revisions a task stopped at the
+// old limit goes back to its developer.
 func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) error {
 	return c.Update(func(t *Txn) error {
+		oldRevisions := c.Cfg.Limits.MaxReviewRevisions
 		c.Cfg.Limits.MaxTotalTurns += turns
 		c.Cfg.Limits.MaxRunMinutes += minutes
 		c.Cfg.Limits.MaxReviewRevisions += revisions
@@ -212,6 +215,33 @@ func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) 
 		}
 		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: +%d turns, +%d minutes, +%d review revisions", actor, turns, minutes, revisions),
 			map[string]any{"max_total_turns": c.Cfg.Limits.MaxTotalTurns, "max_run_minutes": c.Cfg.Limits.MaxRunMinutes, "max_review_revisions": c.Cfg.Limits.MaxReviewRevisions})
+		if revisions > 0 {
+			tasks, err := t.ListTasks(c.RunID)
+			if err != nil {
+				return err
+			}
+			for _, task := range tasks {
+				if task.Kind != model.KindImplement || task.State != model.TaskBlocked ||
+					task.Revision < oldRevisions || task.Revision >= c.Cfg.Limits.MaxReviewRevisions {
+					continue
+				}
+				task.IdleTurns, task.Attempts = 0, 0
+				if a, err := t.GetAgent(task.OwnerAgentID); err == nil && a.State == model.AgentBlocked {
+					_ = t.SetAgentState(a, model.AgentIdle, "", "")
+				}
+				if err := t.Transition(task, model.TaskQueued, "address review findings (review revisions extended by "+actor+")", actor); err != nil {
+					return err
+				}
+			}
+		}
+		run, err := t.GetRun(c.RunID)
+		if err != nil || run.Status != model.RunBlocked {
+			return err
+		}
+		if err := t.SetRunStatus(c.RunID, model.RunRunning, "resumed by "+actor+" after extending limits"); err != nil {
+			return err
+		}
+		t.Emit(model.EvRunStatus, "", "", actor, "run resumed by "+actor+" after extending limits", map[string]any{"status": model.RunRunning})
 		return nil
 	})
 }

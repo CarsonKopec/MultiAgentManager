@@ -131,14 +131,9 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 	case "reassign":
 		return nil, r.C.Reassign(p.TaskID, p.Agent, actor)
 	case "extend":
-		if err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, actor); err != nil {
-			return nil, err
-		}
-		run, _ := r.C.Run()
-		if run != nil && run.Status == model.RunBlocked {
-			return nil, r.C.Resume(actor)
-		}
-		return nil, nil
+		err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, actor)
+		r.wake()
+		return nil, err
 	case "active":
 		return r.activeInfo(), nil
 	case "config":

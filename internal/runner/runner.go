@@ -217,6 +217,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	idleSince := time.Time{}
+	waiting, waitingKnown := false, false
 	for {
 		select {
 		case <-ctx.Done():
@@ -256,8 +257,18 @@ func (r *Runner) Run(ctx context.Context) error {
 			continue
 		}
 		started := r.schedule(ctx, run)
+		idle := started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 && !r.C.RetryPending()
+		// While nothing works and nothing can start, the run waits on the
+		// operator, CI or a limit; that time does not count toward its limit.
+		if idle != waiting || !waitingKnown {
+			if err := r.C.SetWaiting(idle); err != nil {
+				r.Log.Printf("waiting clock: %v", err)
+			} else {
+				waiting, waitingKnown = idle, true
+			}
+		}
 		if r.OnIdle != nil {
-			if started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 && !r.C.RetryPending() {
+			if idle {
 				if idleSince.IsZero() {
 					idleSince = time.Now()
 				} else if time.Since(idleSince) > 3*time.Second {

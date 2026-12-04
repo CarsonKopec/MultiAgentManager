@@ -111,7 +111,7 @@ func (m *Model) renderHeader() string {
 		use = ""
 	}
 	out = append(out, spread(pipe, use, w))
-	if r.StatusReason != "" && (r.Status == model.RunBlocked || r.Status == model.RunPaused || r.Status.Terminal()) {
+	if r.StatusReason != "" && (r.Status == model.RunPaused || r.Status.Terminal()) {
 		out = append(out, runStyle(r.Status).Render(sanitize.OneLine(r.StatusReason, w)))
 	}
 	return " " + strings.Join(out, "\n ")
@@ -177,7 +177,7 @@ func (m *Model) renderNeeds() string {
 	qs, aps := m.pendingInput()
 	n := len(qs) + len(aps)
 	if n == 0 {
-		return ""
+		return m.renderStopped()
 	}
 	var what string
 	if len(qs) > 0 {
@@ -191,6 +191,28 @@ func (m *Model) renderNeeds() string {
 	if n > 1 {
 		hint = sDim.Render(fmt.Sprintf("%d more · ", n-1)) + hint
 	}
+	return boxStyled(m.width, 3, sBorderWarn, sWarn, boxPart{title: "Needs you", lines: []string{spread(what, hint, m.width-4)}})
+}
+
+// renderStopped is the "Needs you" box for work that a limit or a failure
+// stopped: the run is blocked, or a task is. Extending limits (or retrying
+// the task) from the command palette carries on.
+func (m *Model) renderStopped() string {
+	var what string
+	if r := m.snap.Run; r.Status == model.RunBlocked {
+		what = sBad.Render("!") + " Run stopped: " + sanitize.OneLine(r.StatusReason, m.width)
+	} else {
+		for _, t := range m.snap.Tasks {
+			if t.State == model.TaskBlocked {
+				what = sBad.Render("!") + fmt.Sprintf(" #%d is blocked: ", t.Seq) + sanitize.OneLine(t.StateReason, m.width)
+				break
+			}
+		}
+	}
+	if what == "" {
+		return ""
+	}
+	hint := sDim.Render("press ") + sWarn.Render(":") + sDim.Render(" to extend limits or retry")
 	return boxStyled(m.width, 3, sBorderWarn, sWarn, boxPart{title: "Needs you", lines: []string{spread(what, hint, m.width-4)}})
 }
 

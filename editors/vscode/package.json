@@ -2,7 +2,7 @@
   "name": "crew",
   "displayName": "crew",
   "description": "Supervise crew's AI agent teams from the editor: runs, tasks, approvals, questions, diffs, CI and team settings.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "publisher": "crew",
   "engines": {
     "vscode": "^1.90.0"

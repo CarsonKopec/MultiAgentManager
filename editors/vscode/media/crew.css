@@ -574,15 +574,38 @@ code {
   background: var(--bg);
 }
 
-.settings-nav a {
+.settings-nav .navlink {
   padding: 3px 10px;
+  border: 0;
   border-radius: 999px;
   color: var(--fg);
+  background: none;
+  font: inherit;
+  cursor: pointer;
 }
 
-.settings-nav a:hover {
-  text-decoration: none;
+.settings-nav .navlink:hover {
   background: var(--hover);
+}
+
+.settings-nav .navlink:focus-visible,
+.linkbtn:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.linkbtn {
+  display: inline;
+  padding: 0;
+  border: 0;
+  color: var(--vscode-textLink-foreground, #3794ff);
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.linkbtn:hover {
+  text-decoration: underline;
 }
 
 .settings-nav input[type="search"] {

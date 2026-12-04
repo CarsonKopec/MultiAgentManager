@@ -315,8 +315,13 @@
   /** @type {string} A section asked for before the page had rendered. */
   let pendingJump = "";
 
-  /** Shows a section (clearing a filter that would hide it) and puts the cursor in its first field. @param {string} id */
-  function jumpTo(id) {
+  /**
+   * Shows a section, clearing a filter that would hide it. Asked for by the
+   * extension (a link in VS Code's Settings), it also puts the cursor in the
+   * section's first field; from the tabs it scrolls smoothly.
+   * @param {string} id @param {boolean} [fromTab]
+   */
+  function jumpTo(id, fromTab = false) {
     const sec = id ? document.getElementById(id) : null;
     if (!sec) {
       pendingJump = id;
@@ -331,11 +336,11 @@
       }
       applyFilter();
     }
-    sec.scrollIntoView({ block: "start" });
+    sec.scrollIntoView({ block: "start", behavior: fromTab ? "smooth" : "auto" });
     sec.classList.remove("flash");
     void sec.offsetWidth;
     sec.classList.add("flash");
-    const first = sec.querySelector(".field:not(.hidden) input, .field:not(.hidden) select, .field:not(.hidden) textarea");
+    const first = fromTab ? null : sec.querySelector(".field:not(.hidden) input, .field:not(.hidden) select, .field:not(.hidden) textarea");
     if (first instanceof HTMLElement) {
       first.focus({ preventScroll: true });
     }
@@ -450,7 +455,8 @@
     const jump = t.closest("[data-jump]");
     if (jump instanceof HTMLElement) {
       e.preventDefault();
-      document.getElementById(jump.dataset.jump || "")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      e.stopPropagation();
+      jumpTo(jump.dataset.jump || "", true);
       return;
     }
     const cmd = t.closest("[data-cmd]");

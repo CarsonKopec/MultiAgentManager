@@ -678,7 +678,7 @@ export function teamPage(info: TeamInfo): string {
     ${info.exists ? button("Open team.yaml", "open", { kind: "ghost" }) : ""}${button("Reload", "reload", { kind: "ghost" })}</div>
   <h1>Team settings</h1>
   <div class="meta"><span><code>${esc(info.path)}</code></span></div>
-  <p class="muted">Changes apply to runs you start after saving; comments and formatting in the file stay as they are. A running run keeps its settings: use <a href="#" data-cmd="extendHelp">Extend Limits</a> to give it more turns, time or review rounds.</p>
+  <p class="muted">Changes apply to runs you start after saving; comments and formatting in the file stay as they are. A running run keeps its settings: use <button type="button" class="linkbtn" data-cmd="extendHelp">Extend Limits</button> to give it more turns, time or review rounds.</p>
 </header>`;
   if (!info.exists) {
     return `${head}<section class="card attention"><h2>No team file</h2><p>This folder has no team.yaml yet.</p><div class="toolbar">${button("Create team.yaml…", "init", { kind: "primary" })}</div></section>`;
@@ -691,7 +691,9 @@ export function teamPage(info: TeamInfo): string {
     return `${head}${problems}`;
   }
   const sections = teamSections(info);
-  const nav = [`<a href="#" data-jump="agents">Agents</a>`, `<a href="#" data-jump="tools">Tools</a>`, ...sections.map((s) => `<a href="#" data-jump="${esc(s.id)}">${esc(s.title)}</a>`)].join("");
+  // Buttons, not <a href="#">: VS Code's webview host scrolls to the top on those.
+  const tab = (id: string, title: string) => `<button type="button" class="navlink" data-jump="${esc(id)}">${esc(title)}</button>`;
+  const nav = [tab("agents", "Agents"), tab("tools", "Tools"), ...sections.map((s) => tab(s.id, s.title))].join("");
   const body: string[] = [];
   const order = team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {});
   const cards = order

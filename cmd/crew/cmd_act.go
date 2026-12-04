@@ -52,13 +52,13 @@ func cmdControl(cmd string, args []string) error {
 	case "resume":
 		// resume reconciles interrupted work and continues scheduling.
 		if *headless || !isTTY() {
-			if _, ok := runner.Alive(home(), run.ID); ok {
+			if _, ok := runner.Alive(runHome(run.ID), run.ID); ok {
 				eprintf("run %s resumed in its running runner; follow with: crew logs %s --follow\n", run.ID, run.ID)
 				return nil
 			}
 			return headlessRun(run.ID, *asJSON)
 		}
-		if err := runner.Spawn(home(), run.ID); err != nil {
+		if err := runner.Spawn(runHome(run.ID), run.ID); err != nil {
 			return err
 		}
 		eprintf("run %s resumed\n", run.ID)
@@ -105,15 +105,11 @@ func cmdInbox(args []string) error {
 	if len(pos) != 1 {
 		return usageErr("usage: crew inbox <run-id>")
 	}
-	st, err := openStore()
+	st, run, err := openRun(pos[0])
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	run, err := findRun(st, pos[0])
-	if err != nil {
-		return err
-	}
 	qs, _ := st.ListQuestions(run.ID, true)
 	aps, _ := st.ListApprovals(run.ID, true)
 	var human []*model.Question
@@ -270,12 +266,7 @@ func cmdTask(args []string) error {
 
 // runDocs resolves @path references for a message or task in a run.
 func runDocs(ref, text string) ([]docref.Doc, error) {
-	st, err := openStore()
-	if err != nil {
-		return nil, err
-	}
-	run, err := findRun(st, ref)
-	st.Close()
+	run, err := findRun(ref)
 	if err != nil {
 		return nil, err
 	}

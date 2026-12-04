@@ -96,7 +96,7 @@ It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
 | Setting | Default | |
 |---|---|---|
 | `crew.path` | `crew` | The crew executable. |
-| `crew.home` | (crew's default, `~/.crew`) | State directory (`CREW_HOME`). |
+| `crew.home` | (empty) | One state directory for every repository's runs (`CREW_HOME`). Empty keeps each repository's runs, conversations and logs in its own `.crew` folder. |
 | `crew.allRepositories` | `false` | List runs from every repository, not only the open folders. |
 | `crew.notifications` | `true` | Notify on approvals, questions and CI results. |
 

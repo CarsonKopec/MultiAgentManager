@@ -33,6 +33,8 @@ type HomeOptions struct {
 	InitTeam func(preset string) (string, error)
 	// Start creates a run, starts its runner and returns the run id.
 	Start func(goal string, docs []docref.Doc) (string, error)
+	// Notice, if set, is shown for a while when the screen opens.
+	Notice string
 }
 
 // TeamInfo describes the team file the home screen would start a run with.
@@ -94,6 +96,10 @@ func Home(opts HomeOptions) (HomeResult, error) {
 		m.focus = focusPresets
 	}
 	m.runs = m.loadRuns()
+	if opts.Notice != "" {
+		m.setFlash(opts.Notice, false)
+		m.flashAt = m.flashAt.Add(30 * time.Second) // longer than a flash
+	}
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return m.result, err

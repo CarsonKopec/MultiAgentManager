@@ -190,7 +190,7 @@
         "crew.home": {
           "type": "string",
           "default": "",
-          "description": "State directory for runs (CREW_HOME). Empty uses crew's default (~/.crew).",
+          "description": "One state directory for every repository's runs (CREW_HOME). Empty keeps each repository's runs in its own .crew folder.",
           "scope": "machine-overridable"
         },
         "crew.allRepositories": {

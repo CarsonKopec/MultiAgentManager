@@ -128,7 +128,7 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 	}
 	switch method {
 	case "version":
-		return map[string]any{"version": version, "api": apiVersion, "home": home()}, nil
+		return map[string]any{"version": version, "api": apiVersion, "home": stateSummary()}, nil
 	case "runs":
 		return s.runs(p.Repo, p.Limit)
 	case "start":
@@ -176,7 +176,7 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 	}
 	// A finished run has no runner; answer reads from the store.
 	var out any
-	err = runner.ReadOnly(home(), runID, func(c *coord.Coordinator) error {
+	err = runner.ReadOnly(runHome(runID), runID, func(c *coord.Coordinator) error {
 		var err error
 		switch method {
 		case "snapshot":
@@ -213,12 +213,7 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 
 // resolve accepts a full run id or a unique prefix.
 func (s *apiServer) resolve(ref string) (string, error) {
-	st, err := openStore()
-	if err != nil {
-		return "", err
-	}
-	defer st.Close()
-	run, err := findRun(st, ref)
+	run, err := findRun(ref)
 	if err != nil {
 		return "", err
 	}
@@ -239,27 +234,23 @@ func (s *apiServer) client(runID string, start bool) (*rpc.Client, error) {
 		}
 	}
 	s.mu.Unlock()
-	if _, ok := runner.Alive(home(), runID); !ok {
+	dir := runHome(runID)
+	if _, ok := runner.Alive(dir, runID); !ok {
 		if !start {
 			return nil, errors.New("no runner")
 		}
-		st, err := openStore()
-		if err != nil {
-			return nil, err
-		}
-		run, err := st.FindRun(runID)
-		st.Close()
+		run, err := findRun(runID)
 		if err != nil {
 			return nil, err
 		}
 		if run.Status.Terminal() {
 			return nil, fmt.Errorf("run %s is %s", runID, run.Status)
 		}
-		if err := runner.EnsureRunner(home(), run); err != nil {
+		if err := runner.EnsureRunner(dir, run); err != nil {
 			return nil, err
 		}
 	}
-	cl, err := runner.Connect(home(), runID)
+	cl, err := runner.Connect(dir, runID)
 	if err != nil {
 		return nil, err
 	}
@@ -284,7 +275,7 @@ func (s *apiServer) watch(ref string, start bool) (any, error) {
 	cl, err := s.client(runID, start)
 	if err != nil {
 		var snap *coord.Snapshot
-		rerr := runner.ReadOnly(home(), runID, func(c *coord.Coordinator) error {
+		rerr := runner.ReadOnly(runHome(runID), runID, func(c *coord.Coordinator) error {
 			var err error
 			snap, err = c.Snapshot()
 			return err
@@ -338,30 +329,16 @@ func (s *apiServer) runs(repo string, limit int) (any, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	st, err := openStore()
-	if err != nil {
-		return nil, err
-	}
-	defer st.Close()
-	all, err := st.ListRuns(500)
-	if err != nil {
-		return nil, err
-	}
-	want := ""
+	var keep func(*model.Run) bool
 	if repo != "" {
-		want = sameRepoKey(firstNonEmpty(gitRoot(repo), repo))
+		want := sameRepoKey(firstNonEmpty(gitRoot(repo), repo))
+		keep = func(r *model.Run) bool { return sameRepoKey(r.RepoPath) == want }
 	}
-	out := []*runner.Status{}
-	for _, r := range all {
-		if want != "" && sameRepoKey(r.RepoPath) != want {
-			continue
-		}
-		out = append(out, runner.LoadStatus(st, home(), r, false))
-		if len(out) >= limit {
-			break
-		}
+	out, err := listStatuses(limit, keep)
+	if out == nil {
+		out = []*runner.Status{}
 	}
-	return out, nil
+	return out, err
 }
 
 // sameRepoKey normalizes a repository path for comparison.
@@ -427,16 +404,21 @@ func (s *apiServer) start(params json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, err := openStore()
+	dir, err := repoState(root)
 	if err != nil {
 		return nil, err
 	}
-	created, err := runner.CreateRun(context.Background(), st, home(), runner.CreateOptions{Repo: p.Repo, Goal: p.Task, BaseRef: p.Base, Team: team, Documents: docs})
+	st, err := runner.OpenStore(dir)
+	if err != nil {
+		return nil, err
+	}
+	created, err := runner.CreateRun(context.Background(), st, dir, runner.CreateOptions{Repo: p.Repo, Goal: p.Task, BaseRef: p.Base, Team: team, Documents: docs})
 	st.Close()
 	if err != nil {
 		return nil, err
 	}
-	if err := runner.Spawn(home(), created.Run.ID); err != nil {
+	rememberRun(created.Run.ID, dir)
+	if err := runner.Spawn(dir, created.Run.ID); err != nil {
 		return nil, err
 	}
 	names := []string{}
@@ -477,12 +459,7 @@ func withDocuments(runID string, params json.RawMessage) (json.RawMessage, error
 	if _, ok := m["documents"]; ok || text == "" {
 		return params, nil
 	}
-	st, err := openStore()
-	if err != nil {
-		return nil, err
-	}
-	run, err := st.FindRun(runID)
-	st.Close()
+	run, err := findRun(runID)
 	if err != nil {
 		return nil, err
 	}
@@ -497,15 +474,11 @@ func withDocuments(runID string, params json.RawMessage) (json.RawMessage, error
 // artifacts lists a run's recorded artifacts (reports, check output). Read
 // their text with the artifact method.
 func (s *apiServer) artifacts(ref string) (any, error) {
-	st, err := openStore()
+	st, run, err := openRun(ref)
 	if err != nil {
 		return nil, err
 	}
 	defer st.Close()
-	run, err := findRun(st, ref)
-	if err != nil {
-		return nil, err
-	}
 	arts, err := st.ListArtifacts(run.ID)
 	if arts == nil {
 		arts = []*model.Artifact{}

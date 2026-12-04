@@ -23,7 +23,7 @@ export const API_VERSION = 1;
 export interface ClientOptions {
   /** The crew executable. */
   path: string;
-  /** CREW_HOME for the api process; empty uses crew's default. */
+  /** CREW_HOME for the api process; empty keeps runs in each repository's .crew folder. */
   home?: string;
   /** Working directory of the api process. */
   cwd?: string;

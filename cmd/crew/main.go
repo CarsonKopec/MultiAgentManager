@@ -17,7 +17,6 @@ import (
 	"crew/internal/mcpbridge"
 	"crew/internal/model"
 	"crew/internal/runner"
-	"crew/internal/store"
 )
 
 const version = "0.2.0"
@@ -72,6 +71,8 @@ func run(args []string) int {
 		err = cmdTaskOp(cmd, rest)
 	case "extend":
 		err = cmdExtend(rest)
+	case "migrate":
+		err = cmdMigrate(rest)
 	case "config":
 		err = cmdConfig(rest)
 	case "schema":
@@ -147,6 +148,8 @@ Set up
   crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json]
   crew config [--team team.yaml]        effective configuration and where each value comes from
+  crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into
+                                        their repositories' .crew folders
   crew schema                           team configuration JSON Schema
   crew mcp [server...] [--team team.yaml] [--json]
                                         connect to the team's MCP servers (GitHub, Jenkins)
@@ -159,19 +162,10 @@ every agent to read; quote paths with spaces: @"docs/my spec.md".
 
 Exit codes: 0 completed, 1 failed, 2 usage/config error, 3 human input required,
             4 cancelled, 5 blocked by limits or blocked tasks.
-State lives in $CREW_HOME (default ~/.crew).
+Each repository keeps its runs (conversations, events, logs, working copies) in its
+.crew folder, which crew keeps out of Git; ~/.crew lists those repositories. Set
+$CREW_HOME to keep every repository's runs in that one directory instead.
 `)
-}
-
-func home() string { return runner.Home() }
-
-func openStore() (*store.Store, error) { return runner.OpenStore(home()) }
-
-func findRun(st *store.Store, ref string) (*model.Run, error) {
-	if ref == "" {
-		return nil, usageErr("a run id is required (see crew status)")
-	}
-	return st.FindRun(ref)
 }
 
 func printJSON(v any) {
@@ -264,22 +258,17 @@ func short(s string) string {
 // withRun calls the live runner, or performs the operation offline while
 // holding the coordinator lease.
 func withRun(ref string, live func(call func(method string, params any, out any) error) error, offline func(c *coord.Coordinator) error) (*model.Run, error) {
-	st, err := openStore()
+	run, dir, err := locateRun(ref)
 	if err != nil {
 		return nil, err
 	}
-	run, err := findRun(st, ref)
-	st.Close()
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := runner.Alive(home(), run.ID); ok {
-		cl, err := runner.Connect(home(), run.ID)
+	if _, ok := runner.Alive(dir, run.ID); ok {
+		cl, err := runner.Connect(dir, run.ID)
 		if err != nil {
 			return run, err
 		}
 		defer cl.Close()
 		return run, live(cl.Call)
 	}
-	return run, runner.Offline(home(), run.ID, offline)
+	return run, runner.Offline(dir, run.ID, offline)
 }

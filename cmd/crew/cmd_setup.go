@@ -93,7 +93,9 @@ func cmdDoctor(args []string) error {
 		}
 		t = loaded
 	}
-	rep := doctor.Run(context.Background(), home(), t, *online)
+	state, done := doctorState()
+	rep := doctor.Run(context.Background(), state, t, *online)
+	done()
 	if *asJSON {
 		printJSON(rep)
 	} else {

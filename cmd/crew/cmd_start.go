@@ -61,16 +61,21 @@ func cmdRun(args []string) error {
 	} else if docs, err = resolveDocs(goal, *repo); err != nil {
 		return usageErr("%v", err)
 	}
-	st, err := openStore()
+	dir, err := repoState(*repo)
 	if err != nil {
 		return err
 	}
-	created, err := runner.CreateRun(ctx, st, home(), runner.CreateOptions{Repo: *repo, Goal: goal, IssueRef: issueRef, BaseRef: *base, Team: t, Documents: docs})
+	st, err := runner.OpenStore(dir)
+	if err != nil {
+		return err
+	}
+	created, err := runner.CreateRun(ctx, st, dir, runner.CreateOptions{Repo: *repo, Goal: goal, IssueRef: issueRef, BaseRef: *base, Team: t, Documents: docs})
 	st.Close()
 	if err != nil {
 		return err
 	}
 	runID := created.Run.ID
+	rememberRun(runID, dir)
 	if !*asJSON {
 		eprintf("run %s created on branch %s (base %s)\n", runID, created.Run.Branch, created.Run.BaseCommit[:10])
 		for _, d := range docs {
@@ -84,7 +89,7 @@ func cmdRun(args []string) error {
 	case *headless || (!isTTY() && !*detach):
 		return headlessRun(runID, *asJSON)
 	case *detach:
-		if err := runner.Spawn(home(), runID); err != nil {
+		if err := runner.Spawn(dir, runID); err != nil {
 			return err
 		}
 		if *asJSON {
@@ -94,7 +99,7 @@ func cmdRun(args []string) error {
 		}
 		return nil
 	}
-	if err := runner.Spawn(home(), runID); err != nil {
+	if err := runner.Spawn(dir, runID); err != nil {
 		return err
 	}
 	return attach(runID)
@@ -145,12 +150,13 @@ func fetchIssue(repo, num string) (string, string, error) {
 // headlessRun coordinates the run in this process and streams events. It
 // returns when the run ends or cannot progress without a human.
 func headlessRun(runID string, asJSON bool) error {
-	logPath := filepath.Join(runner.RunDir(home(), runID), "runner.log")
+	home := runHome(runID)
+	logPath := filepath.Join(runner.RunDir(home, runID), "runner.log")
 	logf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if logf != nil {
 		defer logf.Close()
 	}
-	r, err := runner.Open(runner.Options{Home: home(), RunID: runID, LogOut: logf})
+	r, err := runner.Open(runner.Options{Home: home, RunID: runID, LogOut: logf})
 	if err != nil {
 		return err
 	}
@@ -262,7 +268,7 @@ func cmdRunner(args []string) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	r, err := runner.Open(runner.Options{Home: home(), RunID: *id, LogOut: os.Stderr})
+	r, err := runner.Open(runner.Options{Home: runHome(*id), RunID: *id, LogOut: os.Stderr})
 	if err != nil {
 		return err
 	}
@@ -291,17 +297,12 @@ func cmdAttach(args []string) error {
 	if len(pos) != 1 {
 		return usageErr("usage: crew attach <run-id>")
 	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	run, err := findRun(st, pos[0])
-	st.Close()
+	run, err := findRun(pos[0])
 	if err != nil {
 		return err
 	}
 	if !run.Status.Terminal() {
-		if err := runner.EnsureRunner(home(), run); err != nil {
+		if err := runner.EnsureRunner(runHome(run.ID), run); err != nil {
 			return err
 		}
 	}
@@ -312,12 +313,13 @@ func attach(runID string) error {
 	if !isTTY() {
 		return usageErr("attach needs a terminal; use crew logs %s --follow for non-interactive output", runID)
 	}
-	st, err := openStore()
+	dir := runHome(runID)
+	st, err := runner.OpenStore(dir)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	err = tui.Run(tui.Options{Home: home(), RunID: runID, Store: st})
+	err = tui.Run(tui.Options{Home: dir, RunID: runID, Store: st})
 	if errors.Is(err, tui.ErrInterrupted) {
 		return nil
 	}
@@ -351,7 +353,11 @@ func cmdHome() error {
 	if out, err := exec.Command("git", "-C", root, "branch", "--show-current").Output(); err == nil {
 		branch = strings.TrimSpace(string(out))
 	}
-	st, err := openStore()
+	state, err := repoState(root)
+	if err != nil {
+		return err
+	}
+	st, err := runner.OpenStore(state)
 	if err != nil {
 		return err
 	}
@@ -413,17 +419,19 @@ func cmdHome() error {
 			if err != nil {
 				return "", err
 			}
-			created, err := runner.CreateRun(context.Background(), st, home(), runner.CreateOptions{Repo: root, Goal: goal, Team: t, Documents: docs})
+			created, err := runner.CreateRun(context.Background(), st, state, runner.CreateOptions{Repo: root, Goal: goal, Team: t, Documents: docs})
 			if err != nil {
 				return "", err
 			}
-			if err := runner.Spawn(home(), created.Run.ID); err != nil {
+			rememberRun(created.Run.ID, state)
+			if err := runner.Spawn(state, created.Run.ID); err != nil {
 				return "", err
 			}
 			return created.Run.ID, nil
 		},
 	}
 	for {
+		opts.Notice = legacyNotice(root)
 		res, err := tui.Home(opts)
 		if err != nil || res.RunID == "" {
 			return err
@@ -433,11 +441,11 @@ func cmdHome() error {
 			return err
 		}
 		if !run.Status.Terminal() {
-			if err := runner.EnsureRunner(home(), run); err != nil {
+			if err := runner.EnsureRunner(state, run); err != nil {
 				return err
 			}
 		}
-		err = tui.Run(tui.Options{Home: home(), RunID: run.ID, Store: st, Back: true})
+		err = tui.Run(tui.Options{Home: state, RunID: run.ID, Store: st, Back: true})
 		if errors.Is(err, tui.ErrInterrupted) {
 			return nil
 		}
@@ -470,7 +478,7 @@ func cmdDemo(args []string) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	dir := filepath.Join(home(), "demo", time.Now().Format("20060102-150405"))
+	dir := filepath.Join(firstNonEmpty(runner.SharedHome(), runner.UserDir()), "demo", time.Now().Format("20060102-150405"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}

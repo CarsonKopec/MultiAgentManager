@@ -29,17 +29,13 @@ func cmdStatus(args []string) error {
 	if err != nil {
 		return err
 	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
 	if len(pos) == 1 {
-		run, err := findRun(st, pos[0])
+		st, run, err := openRun(pos[0])
 		if err != nil {
 			return err
 		}
-		s := runner.LoadStatus(st, home(), run, true)
+		defer st.Close()
+		s := runner.LoadStatus(st, runHome(run.ID), run, true)
 		if *asJSON {
 			printJSON(s)
 			return nil
@@ -47,13 +43,9 @@ func cmdStatus(args []string) error {
 		printRunDetail(st, s)
 		return nil
 	}
-	runs, err := st.ListRuns(*limit)
+	out, err := listStatuses(*limit, nil)
 	if err != nil {
 		return err
-	}
-	var out []*runner.Status
-	for _, r := range runs {
-		out = append(out, runner.LoadStatus(st, home(), r, false))
 	}
 	if *asJSON {
 		printJSON(out)
@@ -136,15 +128,11 @@ func cmdLogs(args []string) error {
 	if len(pos) != 1 {
 		return usageErr("usage: crew logs <run-id> [--follow]")
 	}
-	st, err := openStore()
+	st, run, err := openRun(pos[0])
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	run, err := findRun(st, pos[0])
-	if err != nil {
-		return err
-	}
 	taskID := ""
 	if *taskRef != "" {
 		t, err := st.FindTask(run.ID, *taskRef)
@@ -199,15 +187,11 @@ func cmdExport(args []string) error {
 	if *format != "json" {
 		return usageErr("unsupported format %q (json)", *format)
 	}
-	st, err := openStore()
+	st, run, err := openRun(pos[0])
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	run, err := findRun(st, pos[0])
-	if err != nil {
-		return err
-	}
 	e, err := coord.BuildExport(&st.Q, run.ID)
 	if err != nil {
 		return err

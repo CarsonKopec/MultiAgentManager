@@ -16,8 +16,8 @@ It talks to `crew api`, like the VS Code extension, and never resumes a stopped 
 
 Download the archive for your platform from a run of the **desktop** workflow on GitHub (Actions → desktop → a run → Artifacts), or build it (below). Each archive includes the crew CLI.
 
-- **Windows**: unzip and run `crew-desktop.exe`. Keep `crew.exe` next to it.
-- **macOS**: unzip and move `crew.app` to Applications. The app is not signed with a Developer ID, so the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/crew.app`. The crew CLI is at `crew.app/Contents/MacOS/crew`; to use it in a terminal, link it onto your PATH: `ln -s /Applications/crew.app/Contents/MacOS/crew /usr/local/bin/crew`.
+- **Windows** (`…-windows-amd64.zip`): extract it (right-click → **Extract All**) and run `crew-desktop.exe`; keep `crew.exe` next to it. The app is not code-signed, so for a downloaded copy Windows SmartScreen may say it protected your PC: choose **More info**, then **Run anyway**. To start it from the Start menu, right-click `crew-desktop.exe` and choose **Pin to Start**. The app needs the Microsoft Edge WebView2 runtime: Windows 11 includes it, and Windows 10 gets it with Microsoft Edge.
+- **macOS** (`…-darwin-universal.zip`, for Apple silicon and Intel Macs): unzip and move `crew.app` to Applications. The app is not signed with a Developer ID, so the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/crew.app`. The crew CLI is at `crew.app/Contents/MacOS/crew`; to use it in a terminal, link it onto your PATH: `ln -s /Applications/crew.app/Contents/MacOS/crew /usr/local/bin/crew`.
 - **Linux**: extract it and run `./install.sh`, which puts `crew` and `crew-desktop` in `~/.local/bin` and adds crew to the applications menu. The app needs GTK 3 and WebKitGTK (`libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora).
 
 ## Which crew it uses
@@ -66,7 +66,7 @@ wails dev               # runs the app with live reload; also serves it at http:
 wails build             # just the app, in build/bin/
 ```
 
-`package.sh` builds for the platform it runs on (on Windows, run it from Git Bash). The [desktop workflow](../.github/workflows/desktop.yml) runs it on Windows, macOS and Linux.
+`package.sh` builds for the platform it runs on (on Windows, run it from Git Bash); on macOS it builds one app for Apple silicon and Intel. Before archiving, it checks that the crew CLI and the app start (the app without opening a window; on macOS both architectures, the Intel one when Rosetta is installed). The [desktop workflow](../.github/workflows/desktop.yml) runs it on Windows, macOS and Linux.
 
 Tests:
 

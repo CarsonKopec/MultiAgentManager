@@ -1,7 +1,8 @@
 name: desktop
 
 # Builds the crew desktop app with the crew CLI inside it on Windows, macOS
-# and Linux, after its tests pass. Each archive is uploaded as an artifact.
+# (one app for Apple silicon and Intel) and Linux, after its tests pass, and
+# uploads each archive as an artifact.
 
 on:
   push:
@@ -75,10 +76,9 @@ jobs:
       - name: Package
         run: desktop/package.sh
 
+      # The archive is uploaded as it is (no zip around it), under its own name.
       - uses: actions/upload-artifact@v7
         with:
-          name: crew-desktop-${{ runner.os }}
-          path: |
-            desktop/build/dist/*.zip
-            desktop/build/dist/*.tar.gz
+          path: desktop/build/dist/crew-desktop-*
+          archive: false
           if-no-files-found: error

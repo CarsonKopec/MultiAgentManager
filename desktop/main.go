@@ -35,13 +35,20 @@ func main() {
 		// Without an Edit menu, copy and paste shortcuts do nothing on macOS.
 		appMenu = menu.NewMenuFromItems(menu.AppMenu(), menu.EditMenu(), menu.WindowMenu())
 	}
+	// Where the system draws a backdrop (Mica, vibrancy), the window and page
+	// are transparent and the page paints its own panels over it.
+	backdrop := hasBackdrop()
+	background := &options.RGBA{R: 10, G: 11, B: 14, A: 255}
+	if backdrop {
+		background.A = 0
+	}
 	err := wails.Run(&options.App{
 		Title:            "crew",
 		Width:            1320,
 		Height:           860,
 		MinWidth:         880,
 		MinHeight:        560,
-		BackgroundColour: &options.RGBA{R: 30, G: 30, B: 30, A: 255},
+		BackgroundColour: background,
 		AssetServer:      &assetserver.Options{Assets: assets},
 		Menu:             appMenu,
 		OnStartup:        app.startup,
@@ -51,10 +58,19 @@ func main() {
 			UniqueId:               "c7e0b3a2-crew-desktop",
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.secondInstance() },
 		},
-		Windows: &windows.Options{Theme: windows.SystemDefault},
+		Windows: &windows.Options{
+			Theme:                windows.SystemDefault,
+			WebviewIsTransparent: backdrop,
+			WindowIsTranslucent:  backdrop,
+			BackdropType:         windows.Mica,
+		},
 		Mac: &mac.Options{
-			Appearance: mac.DefaultAppearance,
-			About:      &mac.AboutInfo{Title: "crew", Message: "Supervise teams of AI agents working on your repositories.\nVersion " + version, Icon: icon},
+			// The traffic lights sit over the sidebar, as in other Mac apps.
+			TitleBar:             mac.TitleBarHiddenInset(),
+			WebviewIsTransparent: true,
+			WindowIsTranslucent:  true,
+			Appearance:           mac.DefaultAppearance,
+			About:                &mac.AboutInfo{Title: "crew", Message: "Supervise teams of AI agents working on your repositories.\nVersion " + version, Icon: icon},
 		},
 		Linux: &linux.Options{Icon: icon, ProgramName: "crew", WebviewGpuPolicy: linux.WebviewGpuPolicyOnDemand},
 	})

@@ -60,6 +60,38 @@ export function icon(name: keyof typeof ICONS, cls = "icon"): SVGSVGElement {
   return svg;
 }
 
+let markId = 0;
+
+/** The app icon as SVG: three linked agents on a dark tile. */
+export function brandMark(big = false): SVGSVGElement {
+  const ns = "http://www.w3.org/2000/svg";
+  const id = `brand-tile-${++markId}`;
+  const el = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, ...kids: SVGElement[]): SVGElementTagNameMap[K] => {
+    const e = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      e.setAttribute(k, String(v));
+    }
+    e.append(...kids);
+    return e;
+  };
+  const line = (x1: number, y1: number, x2: number, y2: number) => el("line", { x1, y1, x2, y2 });
+  const node = (cx: number, cy: number, fill: string) => el("g", {}, el("circle", { cx, cy, r: 2.9, fill }), el("circle", { cx, cy, r: 1.2, fill: "#181b24" }));
+  return el(
+    "svg",
+    { viewBox: "0 0 32 32", class: big ? "brand-mark big" : "brand-mark", "aria-hidden": "true" },
+    el("defs", {}, el("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, el("stop", { offset: 0, "stop-color": "#2c3142" }), el("stop", { offset: 1, "stop-color": "#13151c" }))),
+    el("rect", { x: 0.5, y: 0.5, width: 31, height: 31, rx: 8, fill: `url(#${id})`, stroke: "rgba(255,255,255,0.14)" }),
+    el(
+      "g",
+      { transform: "translate(5.1 5.55) scale(0.908)" },
+      el("g", { stroke: "#c8d2e6", "stroke-width": 1.7, "stroke-linecap": "round" }, line(10.6, 7.6, 6.4, 15.4), line(13.4, 7.6, 17.6, 15.4), line(7.5, 17.5, 16.5, 17.5)),
+      node(12, 5.5, "#f0b450"),
+      node(5, 17.5, "#5aa9ff"),
+      node(19, 17.5, "#73c991"),
+    ),
+  );
+}
+
 const ICONS = {
   logo: ["M12 3a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z", "M5 15a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z", "M19 15a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z", "M10.6 7.6 6.4 15.4M13.4 7.6l4.2 7.8M7.5 17.5h9"],
   plus: ["M12 5v14M5 12h14"],
@@ -74,7 +106,25 @@ const ICONS = {
   terminal: ["m4 17 6-5-6-5", "M12 19h8"],
   x: ["M18 6 6 18M6 6l12 12"],
   copy: ["M9 9h11v11H9z", "M5 15H4V4h11v1"],
+  send: ["M5 12h14", "m13 6 6 6-6 6"],
+  sparkles: ["M12 3.5 13.7 8.3 18.5 10l-4.8 1.7L12 16.5l-1.7-4.8L5.5 10l4.8-1.7Z", "M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8Z"],
+  alert: ["M12 3.8 21.5 20H2.5Z", "M12 10v4.5", "M12 17.3v.2"],
+  check: ["m5 12.5 4.5 4.5L19 7.5"],
+  inbox: ["M3.5 13.5 6 5.5h12l2.5 8", "M3.5 13.5V19h17v-5.5h-5a3.5 3.5 0 0 1-7 0Z"],
+  users: ["M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z", "M2.5 20a6.5 6.5 0 0 1 13 0", "M16 4.3a3.5 3.5 0 0 1 0 6.4", "M18.5 14.2A6.5 6.5 0 0 1 21.5 20"],
+  list: ["M8 6h12M8 12h12M8 18h12", "M4 6h.01M4 12h.01M4 18h.01"],
 };
+
+const HUES = ["#7178ff", "#4f9dff", "#36b37e", "#a874ff", "#ef8a45", "#e05f8c", "#22a9b8", "#c99a2e"];
+
+/** A stable color for a name, such as a repository's avatar. */
+export function hueFor(name: string): string {
+  let n = 0;
+  for (const c of name) {
+    n = (n * 31 + c.charCodeAt(0)) >>> 0;
+  }
+  return HUES[n % HUES.length] ?? HUES[0];
+}
 
 // ---- toasts ----------------------------------------------------------------
 

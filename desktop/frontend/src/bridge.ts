@@ -8,6 +8,8 @@ export interface AppInfo {
   crew_error: string;
   vscode: boolean;
   notify: boolean;
+  /** The window shows the system backdrop (Mica on Windows 11, vibrancy on macOS). */
+  backdrop: boolean;
 }
 
 export interface CrewOutput {

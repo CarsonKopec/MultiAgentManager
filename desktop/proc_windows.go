@@ -5,6 +5,8 @@ package main
 import (
 	"os/exec"
 	"syscall"
+
+	"golang.org/x/sys/windows"
 )
 
 const (
@@ -22,6 +24,11 @@ func hideWindow(cmd *exec.Cmd) {
 func newConsole(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: createNewConsole}
 }
+
+// hasBackdrop reports whether Windows draws Mica behind the window: Windows
+// 11 22H2 (build 22621) and later. Older versions would get a blur that
+// looks out of place, so the window stays opaque there.
+func hasBackdrop() bool { return windows.RtlGetVersion().BuildNumber >= 22621 }
 
 // loadShellEnv does nothing on Windows: apps started from Explorer already
 // get the user's environment.

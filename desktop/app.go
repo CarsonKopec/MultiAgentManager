@@ -145,12 +145,13 @@ type Info struct {
 	CrewError string `json:"crew_error"`
 	VSCode    bool   `json:"vscode"`
 	Notify    bool   `json:"notify"`
+	Backdrop  bool   `json:"backdrop"`
 }
 
 // Info reports the app's setup; it waits for the environment to load.
 func (a *App) Info() Info {
 	p, err := a.crew()
-	in := Info{Version: version, Platform: runtime.GOOS, Crew: p, VSCode: haveVSCode(), Notify: a.notify}
+	in := Info{Version: version, Platform: runtime.GOOS, Crew: p, VSCode: haveVSCode(), Notify: a.notify, Backdrop: hasBackdrop()}
 	if err != nil {
 		in.CrewError = err.Error()
 	}

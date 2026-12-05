@@ -9,6 +9,11 @@ import { baseName } from "../paths";
 import { runState } from "../status";
 import { choose, confirm, fill, guard, h, icon, toast } from "../ui";
 
+/** An empty list's message, with an icon. */
+export function empty(text: string, iconName: Parameters<typeof icon>[0] = "inbox"): HTMLElement {
+  return h("div", { class: "empty" }, icon(iconName), h("span", {}, text));
+}
+
 /** crew init's presets, as `crew init --preset` names them. */
 export const PRESETS = [
   { name: "claude", description: "Claude Code planner, developer and reviewer" },
@@ -46,6 +51,7 @@ export class ProjectView implements View {
   private sel = 0;
   private token?: { start: number; end: number; query: string };
   private starting = false;
+  private runsCount?: HTMLElement;
 
   constructor(
     private readonly ctx: Ctx,
@@ -73,12 +79,12 @@ export class ProjectView implements View {
     this.ta = h("textarea", {
       id: "goal",
       rows: 4,
-      placeholder: "What should the team do? Attach files with @path, such as @docs/spec.md",
+      placeholder: "What should the team do? For example: Add JSON output to the status command",
       "aria-label": "Goal for a new run",
     });
     this.ta.value = draft;
     this.suggest = h("div", { class: "suggest hidden", role: "listbox" });
-    this.startBtn = h("button", { class: "btn primary", onclick: () => void this.start() }, "Start run");
+    this.startBtn = h("button", { class: "btn primary", onclick: () => void this.start() }, "Start run", icon("send"));
     this.teamEl = h("div", { class: "team-summary" }, h("p", { class: "muted" }, "Loading the team…"));
     this.runsEl = h("div", { class: "run-list" });
     const mod = this.ctx.info.platform === "darwin" ? "⌘" : "Ctrl";
@@ -87,22 +93,32 @@ export class ProjectView implements View {
       h(
         "div",
         { class: "page" },
-        h("header", { class: "page-head" }, h("h1", {}, baseName(this.repo)), h("p", { class: "muted mono small" }, this.repo)),
+        h("header", { class: "page-head" }, h("h1", {}, baseName(this.repo)), h("p", {}, h("span", { class: "path" }, icon("folder", "icon small"), this.repo))),
         h(
           "section",
           { class: "card compose-card" },
-          h("h2", {}, "New run"),
           h("div", { class: "compose-wrap" }, this.ta, this.suggest),
           h(
             "div",
-            { class: "row" },
-            h("span", { class: "muted small" }, `You approve the plan before work starts. ${mod}+Enter starts the run.`),
+            { class: "compose-foot" },
+            h(
+              "span",
+              { class: "hint" },
+              h("kbd", {}, "@"),
+              " attaches a file",
+              h("span", { class: "sep" }, "·"),
+              "you approve the plan before work starts",
+              h("span", { class: "sep" }, "·"),
+              h("kbd", {}, mod),
+              h("kbd", {}, "Enter"),
+              " starts",
+            ),
             h("span", { class: "grow" }),
             this.startBtn,
           ),
         ),
-        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Team"), h("span", { class: "grow" }), h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) }, "Edit…")), this.teamEl),
-        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Runs")), this.runsEl),
+        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Team"), h("span", { class: "grow" }), h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) }, icon("gear"), "Edit team")), this.teamEl),
+        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Runs"), (this.runsCount = h("span", { class: "count hidden" }))), this.runsEl),
       ),
     );
     this.ta.addEventListener("input", () => {
@@ -158,19 +174,28 @@ export class ProjectView implements View {
     }
     const parts: Node[] = [];
     if (!t.valid || (t.problems?.length ?? 0) > 0) {
-      parts.push(h("div", { class: "problems" }, h("strong", {}, "The team file has problems; runs cannot start until they are fixed:"), h("ul", {}, (t.problems ?? []).map((p) => h("li", {}, p)))));
+      parts.push(h("div", { class: "problems" }, icon("alert"), h("div", {}, h("strong", {}, "The team file has problems; runs cannot start until they are fixed:"), h("ul", {}, (t.problems ?? []).map((p) => h("li", {}, p))))));
     }
     const team = t.team;
     if (team) {
       const order = team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {});
       parts.push(
         h(
-          "table",
-          { class: "agents" },
-          h("tbody", {}, order.map((name) => {
+          "div",
+          { class: "agent-list" },
+          order.map((name) => {
             const a = team.agents[name];
-            return a ? h("tr", {}, h("td", { class: "name" }, name), h("td", { class: "muted" }, a.role), h("td", {}, a.backend), h("td", { class: "muted" }, a.model ?? "")) : null;
-          })),
+            if (!a) {
+              return null;
+            }
+            const role = String(a.role ?? "");
+            return h(
+              "div",
+              { class: "agent", title: `${name}: ${role} on ${a.backend}${a.model ? ` (${a.model})` : ""}` },
+              h("span", { class: `role-avatar role-${role}` }, (name[0] ?? "?").toUpperCase()),
+              h("span", { class: "who" }, h("strong", {}, name), h("span", {}, [a.backend, a.model].filter(Boolean).join(" · "))),
+            );
+          }),
         ),
       );
       const mode = String(team.execution?.mode ?? "");
@@ -181,10 +206,15 @@ export class ProjectView implements View {
           h(
             "div",
             { class: "warning" },
-            h("strong", {}, "No sandbox. "),
-            "Agent commands run directly on this machine (execution.mode: local). ",
-            h("button", { class: "link", onclick: () => this.ctx.nav({ view: "doctor", repo: this.repo }) }, "Check setup"),
-            " shows how to run them in containers.",
+            icon("alert"),
+            h(
+              "div",
+              {},
+              h("strong", {}, "No sandbox. "),
+              "Agent commands run directly on this machine (execution.mode: local). ",
+              h("button", { class: "link", onclick: () => this.ctx.nav({ view: "doctor", repo: this.repo }) }, "Check setup"),
+              " shows how to run them in containers.",
+            ),
           ),
         );
       }
@@ -207,8 +237,12 @@ export class ProjectView implements View {
     }
     const runs = this.ctx.store.runsOf(this.repo);
     const now = Date.now();
+    if (this.runsCount) {
+      this.runsCount.textContent = String(runs.length);
+      this.runsCount.classList.toggle("hidden", runs.length === 0);
+    }
     if (runs.length === 0) {
-      fill(this.runsEl, h("p", { class: "muted" }, this.ctx.store.loaded ? "No runs yet. Describe a goal above to start one." : "Loading runs…"));
+      fill(this.runsEl, this.ctx.store.loaded ? empty("No runs yet. Describe a goal above to start one.") : h("p", { class: "muted" }, "Loading runs…"));
       return;
     }
     fill(this.runsEl, runs.map((r) => runRow(this.ctx, r, now)));
@@ -267,7 +301,7 @@ export class ProjectView implements View {
       this.starting = false;
       if (this.startBtn) {
         this.startBtn.disabled = false;
-        this.startBtn.textContent = "Start run";
+        fill(this.startBtn, "Start run", icon("send"));
       }
     }
   }

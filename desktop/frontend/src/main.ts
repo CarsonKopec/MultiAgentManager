@@ -10,7 +10,7 @@ import { newPending, pendingKey } from "./notify";
 import { baseName, pathKey, setPlatform } from "./paths";
 import { runState } from "./status";
 import { Store } from "./store";
-import { fill, guard, h, icon, toast } from "./ui";
+import { brandMark, fill, guard, h, hueFor, icon, toast } from "./ui";
 import { DocView } from "./views/doc";
 import { DoctorView } from "./views/doctor";
 import { ProjectView } from "./views/project";
@@ -62,7 +62,7 @@ class Shell implements Ctx {
         h(
           "div",
           { class: "side-head" },
-          icon("logo", "logo"),
+          brandMark(),
           h("span", { class: "brand" }, "crew"),
           h("span", { class: "grow" }),
           h("button", { class: "icon-btn", title: "Add a repository", onclick: () => this.pickProject() }, icon("plus")),
@@ -293,7 +293,12 @@ class Shell implements Ctx {
                   "div",
                   { class: `project-row${currentRepo === k ? " current" : ""}` },
                   h("button", { class: "twisty", title: open ? "Collapse" : "Expand", onclick: () => this.toggle(k) }, icon("chevron", "icon small")),
-                  h("button", { class: "project-name", title: repo, onclick: () => this.nav({ view: "project", repo }) }, baseName(repo)),
+                  h(
+                    "button",
+                    { class: "project-name", title: repo, onclick: () => this.nav({ view: "project", repo }) },
+                    h("span", { class: "avatar", style: `--hue: ${hueFor(baseName(repo).toLowerCase())}` }, (baseName(repo)[0] ?? "?").toUpperCase()),
+                    h("span", { class: "label" }, baseName(repo)),
+                  ),
                   needs > 0 ? h("span", { class: "badge", title: "Approvals and questions waiting for you" }, String(needs)) : active > 0 ? h("span", { class: "count", title: "Active runs" }, String(active)) : null,
                   h("button", { class: "icon-btn small reveal", title: "Remove from the sidebar", onclick: () => this.removeProject(repo) }, icon("x", "icon small")),
                 ),
@@ -468,6 +473,10 @@ async function main(): Promise<void> {
   }
   setPlatform(info.platform);
   document.documentElement.dataset.platform = info.platform;
+  // The system backdrop (Mica, vibrancy) shows only through the native
+  // window, not when the page is opened in a browser from wails dev.
+  const native = location.protocol === "wails:" || location.hostname === "wails.localhost";
+  document.documentElement.classList.toggle("backdrop", info.backdrop && native);
   const shell = new Shell(info, settings);
   shell.mount(root);
   window.runtime?.EventsOn("crew:open-run", (run) => shell.nav({ view: "run", run: String(run) }));

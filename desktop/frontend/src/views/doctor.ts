@@ -89,6 +89,7 @@ export class DoctorView implements View {
       h(
         "p",
         { class: `summary tone-${fails ? "bad" : warns ? "warn" : "good"}` },
+        icon(fails || warns ? "alert" : "check"),
         fails ? `${fails} problem${fails === 1 ? "" : "s"}` : "Setup looks good",
         warns ? ` · ${warns} warning${warns === 1 ? "" : "s"}` : "",
       ),

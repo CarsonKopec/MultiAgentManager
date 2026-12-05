@@ -12,6 +12,8 @@ A desktop app for crew on Windows, macOS and Linux. It shows every repository yo
 
 It talks to `crew api`, like the VS Code extension, and never resumes a stopped run on its own: a runner starts only when you act on the run.
 
+It follows the system's light or dark appearance. On Windows 11 the window uses the Mica backdrop, and on macOS the sidebar is translucent with the window buttons inset; Windows 10 and Linux get a solid window.
+
 ## Install
 
 Download the archive for your platform from a run of the **desktop** workflow on GitHub (Actions → desktop → a run → Artifacts), or build it (below). Each archive includes the crew CLI.
@@ -83,3 +85,4 @@ The app is a [Wails](https://wails.io) program: Go in this folder and a TypeScri
 
 - Go starts `crew api`, sends it requests and forwards the events it pushes to the frontend ([api.go](api.go)). It also finds crew ([crewbin.go](crewbin.go)), loads the login shell's environment ([shellenv_unix.go](shellenv_unix.go)), and opens folders, files, links and terminals ([open.go](open.go)).
 - The frontend ([frontend/src](frontend/src)) draws the sidebar, repository pages, documents and dialogs. The run dashboard and team settings are the VS Code extension's own pages ([editors/vscode](../editors/vscode)), loaded in frames with a small stand-in for the VS Code webview API ([frontend/public/vs/shim.js](frontend/public/vs/shim.js)), so both stay the same in VS Code and here.
+- The look is in [frontend/public](frontend/public): design tokens and colors in [theme.css](frontend/public/theme.css), the app's own views in [app.css](frontend/public/app.css), and the dashboard and settings pages restyled for the app (not for VS Code) in [vs/frame.css](frontend/public/vs/frame.css). The type is [Inter](https://rsms.me/inter/), bundled from `@fontsource-variable/inter` under the SIL Open Font License, which ships next to it as `fonts/OFL.txt`.

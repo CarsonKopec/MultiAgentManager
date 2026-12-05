@@ -4,6 +4,7 @@
 // bundles the tests into out-test/ for node --test.
 
 import * as esbuild from "esbuild";
+import { watch as watchFiles } from "node:fs";
 import { cp, mkdir, readdir, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
@@ -13,6 +14,7 @@ const test = process.argv.includes("--test");
 
 const dist = here("./dist/");
 const vscodeMedia = here("../../editors/vscode/media/");
+const inter = here("./node_modules/@fontsource-variable/inter/");
 
 async function copyStatic() {
   await mkdir(here("./dist/vs/"), { recursive: true });
@@ -27,6 +29,11 @@ async function copyStatic() {
   for (const f of ["crew.css", "run.js", "team.js", "mentions.js"]) {
     await cp(`${vscodeMedia}${f}`, `${dist}vs/${f}`);
   }
+  // Inter (SIL Open Font License), Latin, variable weight; its license goes
+  // with it.
+  await mkdir(here("./dist/fonts/"), { recursive: true });
+  await cp(`${inter}files/inter-latin-wght-normal.woff2`, `${dist}fonts/inter-latin-wght.woff2`);
+  await cp(`${inter}LICENSE`, `${dist}fonts/OFL.txt`);
 }
 
 const options = {
@@ -50,6 +57,14 @@ await cp(here("./public/.gitkeep"), `${dist}.gitkeep`);
 if (watch) {
   const ctx = await esbuild.context(options);
   await ctx.watch();
+  // Styles and pages are copied, not bundled: copy them again on change.
+  let pending;
+  for (const dir of [here("./public/"), vscodeMedia]) {
+    watchFiles(dir, { recursive: true }, () => {
+      clearTimeout(pending);
+      pending = setTimeout(() => copyStatic().catch((err) => console.error(err)), 100);
+    });
+  }
   console.log("watching for changes…");
 } else {
   await esbuild.build(options);

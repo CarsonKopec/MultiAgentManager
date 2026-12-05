@@ -1,4 +1,6 @@
-/* Adjustments for the extension's pages inside the desktop app's frames. */
+/* The extension's run dashboard and team settings (vs/crew.css), restyled to
+   match the desktop app. Only the desktop app loads this file; VS Code keeps
+   its own look. */
 
 html {
   height: 100%;
@@ -6,20 +8,492 @@ html {
 
 body {
   min-height: 100%;
+  max-width: 1120px;
+  padding: 28px 36px 80px;
+  font-family: var(--font);
+  font-feature-settings: "cv11", "ss03";
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
+::selection {
+  background: color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+h1 {
+  margin: 8px 0 8px;
+  font-size: 1.75em;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+}
+
+h2 {
+  font-size: 1.02em;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+h3 {
+  margin: 18px 0 6px;
+  color: var(--dim);
+  font-size: 0.74em;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+}
+
+a {
+  color: var(--accent-text);
+}
+
+code {
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+/* ---- buttons ---- */
+
+.btn {
+  justify-content: center;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  font-weight: 500;
+  line-height: 1;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s, box-shadow 0.12s;
+}
+
+.btn:focus-visible,
+.row:focus-visible,
+.icon-btn:focus-visible,
+.settings-nav .navlink:focus-visible,
+.linkbtn:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.btn.primary {
+  color: var(--accent-fg);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 88%, white), var(--accent));
+  border-color: color-mix(in srgb, var(--accent) 70%, black);
+  box-shadow: var(--shadow-s), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent-hover) 88%, white), var(--accent-hover));
+}
+
+.btn.secondary {
+  color: var(--fg);
+  background: var(--raised);
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-s), var(--highlight);
+}
+
+.btn.ghost,
+.btn.danger {
+  border-color: var(--border);
+  background: transparent;
+}
+
+.btn.ghost:hover:not(:disabled),
+.btn.danger:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--hover);
+}
+
+.btn.danger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--bad) 45%, var(--border));
+  background: color-mix(in srgb, var(--bad) 10%, transparent);
+}
+
+.btn.small {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 0.92em;
+}
+
+.icon-btn {
+  min-width: 26px;
+  height: 26px;
+  border-radius: var(--radius-s);
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.toolbar {
+  gap: 6px;
+  margin: 14px 0 6px;
+}
+
+/* ---- header and pipeline ---- */
+
+.hero {
+  margin-bottom: 20px;
+}
+
+.meta {
+  gap: 4px 14px;
+  margin-top: 4px;
+}
+
+.chip {
+  padding: 1px 7px;
+  border-radius: var(--radius-s);
+  background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.pill {
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone, var(--muted)) 26%, transparent);
+  font-weight: 550;
+}
+
+.pill.small {
+  height: 18px;
+  padding: 0 7px;
+}
+
+.count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+}
+
+.reason {
+  padding: 10px 14px;
+  border-left: 0;
+  border-radius: var(--radius);
+  box-shadow: inset 3px 0 0 var(--tone, var(--muted)), inset 0 0 0 1px color-mix(in srgb, var(--tone, var(--muted)) 20%, transparent);
+}
+
+.pipeline {
+  gap: 10px;
+  margin: 0 0 20px;
+}
+
+.step {
+  padding: 7px 16px 7px 8px;
+  border-color: var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-s);
+}
+
+.step .dot {
+  width: 26px;
+  height: 26px;
+}
+
+.step-text {
+  gap: 1px;
+}
+
+.step-text strong,
+.step-text > span:first-child {
+  font-weight: 600;
+}
+
+.arrow {
+  border-color: var(--border-strong);
+}
+
+/* ---- cards and rows ---- */
+
+.grid {
+  gap: 16px;
+}
+
+.card {
+  padding: 18px 20px;
+  border-color: var(--border);
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-s);
+}
+
+.card.attention {
+  border-color: color-mix(in srgb, var(--warn) 40%, var(--border));
+  background: color-mix(in srgb, var(--warn) 4%, var(--card));
+}
+
+.card.problems {
+  border-color: color-mix(in srgb, var(--bad) 40%, var(--border));
+}
+
+.row {
+  padding: 7px 10px;
+  margin: 0 -10px;
+  border-radius: var(--radius);
+  transition: background-color 0.12s;
+}
+
+.avatar {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 28%, transparent);
+}
+
+.decision {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-left: 0;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warn) 7%, transparent);
+  box-shadow: inset 3px 0 0 var(--warn), inset 0 0 0 1px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+
+.meter .bar {
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+}
+
+.fill {
+  border-radius: 999px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--tone) 75%, white), var(--tone));
+}
+
+/* ---- settings ---- */
+
+.settings-nav {
+  margin: 0 -36px 18px;
+  padding: 12px 36px;
+  border-bottom-color: var(--border);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+}
+
+.settings-nav .navlink {
+  height: 28px;
+  padding: 0 11px;
+  color: var(--muted);
+  font-weight: 500;
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.settings-nav .navlink:hover {
+  color: var(--fg);
+}
+
+.linkbtn {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.card.settings {
+  scroll-margin-top: 72px;
+}
+
+.agent-card {
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+
+.field.dirty {
+  border-left-color: var(--accent);
+}
+
+.badge {
+  padding: 0 7px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+
+input[type="text"],
+input[type="number"],
+input[type="search"],
+select,
+textarea {
+  padding: 7px 10px;
+  border-color: var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--sunken);
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--dim);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: var(--ring);
+}
+
+.slider {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fg) 18%, transparent);
+}
+
+.slider::after {
+  width: 16px;
+  height: 16px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+.switch input:checked + .slider {
+  background: var(--accent);
+}
+
+.switch input:focus-visible + .slider {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.card.flash {
+  animation: frame-flash 1.6s ease-out;
+}
+
+@keyframes frame-flash {
+  0%,
+  40% {
+    box-shadow: var(--ring);
+  }
+  100% {
+    box-shadow: var(--shadow-s);
+  }
+}
+
+/* ---- the message composer and save bar float over the page ---- */
+
+body.has-composer {
+  padding-bottom: 200px;
+}
+
+.composer,
+.savebar {
+  right: auto;
+  bottom: 14px;
+  left: 50%;
+  width: min(1088px, calc(100% - 32px));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--raised) 90%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(150%);
+  backdrop-filter: blur(16px) saturate(150%);
+  box-shadow: var(--shadow-l);
+  transform: translateX(-50%);
+}
+
+.savebar {
+  padding: 10px 14px 10px 18px;
+  transform: translate(-50%, calc(100% + 24px));
+}
+
+.savebar.show {
+  transform: translate(-50%, 0);
+}
+
+.composer-inner {
+  padding: 10px 14px 8px;
+}
+
+.composer-row textarea {
+  min-height: 36px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--sunken);
+}
+
+.composer-row .btn {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 10px;
+}
+
+.composer-head select {
+  height: 28px;
+  padding: 0 8px;
+}
+
+.composer .chip,
+.chips .chip {
+  box-shadow: none;
+  border-color: var(--border-strong);
+  background: var(--sunken);
+}
+
+.about {
+  background: color-mix(in srgb, var(--accent) 14%, var(--raised));
+}
+
+.suggest {
+  padding: 5px;
+  border-color: var(--border-strong);
+  border-radius: var(--radius-l);
+  background: var(--raised);
+  box-shadow: var(--shadow-l);
+}
+
+.suggest .opt {
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+}
+
+.suggest .opt.sel {
+  color: var(--fg);
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* ---- banner and toast ---- */
+
+.banner {
+  padding: 12px 16px;
+  border-left: 0;
+  border-radius: var(--radius);
+  box-shadow: inset 3px 0 0 var(--tone), inset 0 0 0 1px color-mix(in srgb, var(--tone) 22%, transparent);
+}
+
+.toast {
+  top: 16px;
+  right: 20px;
+  padding: 8px 16px;
+  border-radius: var(--radius-l);
+  background: color-mix(in srgb, var(--raised) 90%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-l);
+  font-weight: 500;
+}
+
+/* ---- scrollbars ---- */
+
 ::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+  width: 12px;
+  height: 12px;
 }
 ::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--vscode-descriptionForeground) 35%, transparent) padding-box;
+  border: 3px solid transparent;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 30%, transparent) padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--vscode-descriptionForeground) 55%, transparent) padding-box;
+  background: color-mix(in srgb, var(--muted) 50%, transparent) padding-box;
 }
-::-webkit-scrollbar-track {
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
   background: transparent;
+}
+
+@media (max-width: 760px) {
+  body {
+    padding: 20px 20px 80px;
+  }
+  .settings-nav {
+    margin: 0 -20px 16px;
+    padding: 10px 20px;
+  }
 }

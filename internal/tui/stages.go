@@ -36,6 +36,28 @@ func (s stage) label() string {
 	return [...]string{"Plan", "Build", "Review", "Other"}[s]
 }
 
+// answerPrefix titles the task that carries the planner's own answer to a
+// question (see coord.SubmitAnswer); it takes the place of Build.
+const answerPrefix = "Answer: "
+
+func isAnswer(t *model.Task) bool {
+	return t.Kind == model.KindImplement && strings.HasPrefix(t.Title, answerPrefix)
+}
+
+// stageName names a stage for its tasks: a build stage that holds only the
+// planner's answer to a question reads "Answer".
+func stageName(s stage, ts []*model.Task) string {
+	if s != stageBuild || len(ts) == 0 {
+		return s.label()
+	}
+	for _, t := range ts {
+		if !isAnswer(t) {
+			return s.label()
+		}
+	}
+	return "Answer"
+}
+
 // sortTasks orders tasks by stage, then by sequence number.
 func sortTasks(ts []*model.Task) {
 	sort.SliceStable(ts, func(i, j int) bool {
@@ -117,7 +139,7 @@ func (m *Model) pipeline() string {
 	for _, s := range []stage{stagePlan, stageBuild, stageReview} {
 		sym, word := stageMark(by[s])
 		extra := ""
-		if s == stageBuild {
+		if s == stageBuild && stageName(s, by[s]) == s.label() {
 			rev := 0
 			for _, t := range by[s] {
 				rev = max(rev, t.Revision)
@@ -129,7 +151,7 @@ func (m *Model) pipeline() string {
 		if s == stageReview && len(by[s]) > 1 {
 			extra = fmt.Sprintf("×%d", len(by[s]))
 		}
-		parts = append(parts, step(sym, s.label(), note(word), extra))
+		parts = append(parts, step(sym, stageName(s, by[s]), note(word), extra))
 	}
 	if n := len(by[stageOther]); n > 0 {
 		sym, word := stageMark(by[stageOther])

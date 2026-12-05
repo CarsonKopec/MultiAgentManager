@@ -19,6 +19,7 @@
       "additionalProperties": false,
       "properties": {
         "approve_plan": { "type": "boolean", "default": true },
+        "answer_questions": { "type": "boolean", "default": true, "description": "The planner answers questions (information, analysis, advice) itself; a reviewer checks the answer once and their findings are added as notes, with no revision round." },
         "draft_pull_request": { "type": "boolean", "default": false },
         "approve_publication": { "type": "boolean", "default": true },
         "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
@@ -133,7 +134,7 @@
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report"] },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer"] },
         "max_turn_minutes": { "type": "integer", "minimum": 1, "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45)." }
       }
     }

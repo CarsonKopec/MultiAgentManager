@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"time"
 
 	"crew/internal/config"
@@ -90,27 +91,47 @@ func printRunDetail(st *store.Store, s *runner.Status) {
 		fmt.Printf("  #%-3d %-10s %-18s %-12s %s\n", t.Seq, t.Kind, t.State.Label(), nameOf(agents, t.OwnerAgentID), sanitize.OneLine(t.Title+" "+t.StateReason, 70))
 	}
 	for _, a := range approvedReports(st, r.ID) {
-		fmt.Printf("\nreport   %s (%d bytes, approved)\n", a.Path, a.Size)
+		fmt.Printf("\n%-8s %s (%d bytes, %s)\n", a.Kind, a.Path, a.Size, a.Label)
 	}
 	if s.Questions+s.Approvals > 0 {
 		fmt.Printf("\n%d question(s) and %d approval(s) need you: crew inbox %s\n", s.Questions, s.Approvals, r.ID)
 	}
 }
 
-// approvedReports returns the reports accepted by review, in task order.
-func approvedReports(st *store.Store, runID string) []*model.Artifact {
+// deliverable is a reviewed report or answer: the run's written result.
+type deliverable struct {
+	*model.Artifact
+	Kind  string // report or answer
+	Label string // how review left it
+}
+
+// approvedReports returns the reports and answers accepted by review, in
+// task order. An answer whose reviewers added notes is the annotated copy.
+func approvedReports(st *store.Store, runID string) []deliverable {
 	tasks, _ := st.ListTasks(runID)
 	arts, _ := st.ListArtifacts(runID)
-	var out []*model.Artifact
+	var out []deliverable
 	for _, t := range tasks {
 		if t.Kind != model.KindImplement || t.ReviewedCommit == "" {
 			continue
 		}
+		var last *model.Artifact
 		for _, a := range arts {
 			if a.Kind == "report" && a.Revision == t.ReviewedCommit {
-				out = append(out, a)
+				last = a
 			}
 		}
+		if last == nil {
+			continue
+		}
+		d := deliverable{Artifact: last, Kind: "report", Label: "approved"}
+		if strings.HasPrefix(t.Title, "Answer: ") {
+			d.Kind, d.Label = "answer", "approved"
+			if strings.Contains(t.StateReason, "notes") {
+				d.Label = "reviewed once, with reviewer notes"
+			}
+		}
+		out = append(out, d)
 	}
 	return out
 }

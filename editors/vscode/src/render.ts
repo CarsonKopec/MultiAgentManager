@@ -12,6 +12,7 @@ import {
   duration,
   firstLine,
   groupByStage,
+  stageName,
   prLabel,
   shortRev,
   stageState,
@@ -53,7 +54,7 @@ export function pipeline(s: Snapshot): string {
   const parts: string[] = [];
   for (const [stage, ts] of groupByStage(s.tasks ?? [])) {
     const st = stageState(ts);
-    let p = `${stage} ${marks[st] ?? "○"} ${st}`;
+    let p = `${stageName(stage, ts)} ${marks[st] ?? "○"} ${st}`;
     if (stage === "Build") {
       const rev = Math.max(0, ...ts.map((t) => t.revision));
       if (rev > 1) {
@@ -144,7 +145,7 @@ export function renderRun(s: Snapshot): string {
   }
   out.push("## Tasks", "");
   for (const [stage, ts] of groupByStage(s.tasks ?? [])) {
-    out.push(`**${stage}**`, "");
+    out.push(`**${stageName(stage, ts)}**`, "");
     for (const t of ts) {
       const owner = agentName(s.agents, t.owner_agent_id);
       out.push(`- #${t.seq} ${md(taskTitle(t))} — ${t.state}${owner ? " · " + md(owner) : ""}${t.state_reason ? " (" + md(t.state_reason) + ")" : ""}`);
@@ -302,7 +303,8 @@ export function renderTimeline(s: Snapshot, task: Task, events: AgentEvent[]): s
       }
       case "report.submitted": {
         const p = e.payload ?? {};
-        out.push(`### Report — revision ${p.revision ?? ""} · ${md(actor)} · ${at}`, "");
+        const what = p.notes ? "Reviewer notes on the answer" : p.answer ? "Answer" : `Report — revision ${p.revision ?? ""}`;
+        out.push(`### ${what} · ${md(actor)} · ${at}`, "");
         if (p.text) {
           out.push(String(p.text).trim(), "");
         } else if (p.summary) {

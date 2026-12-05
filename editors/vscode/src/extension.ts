@@ -504,6 +504,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     const task = taskOf(s, n);
     let reports = (await state.client.artifacts(run)).filter((a) => a.kind === "report" && (!task || a.task_id === task.id));
     reports.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    // An answer with reviewer notes is saved again at the same revision: show the newest copy.
+    reports = reports.filter((a, i) => !a.revision || reports.findIndex((b) => b.revision === a.revision) === i);
     if (reports.length === 0) {
       void vscode.window.showInformationMessage(`crew: no report has been submitted${task ? ` for #${task.seq}` : ""} yet.`);
       return;

@@ -28,9 +28,13 @@ Write `@path` anywhere in a run description, a new task (`n`) or a message (`m`)
 
 crew stores a snapshot of each referenced file with the run. Agents can read it even when the file is uncommitted or outside the repository. Every agent sees the full text on its first turn for a task, then a one-line entry, and the `read_document` tool reads any attached document again. A file attached to a message reaches its recipient in full on their next turn. Limits: text files only, 512 KB each, 2 MB per request. An `@word` that names no file (such as `@developer`) is left as text, but a missing path such as `@docs/x.md` is an error, so typos are caught before anything starts.
 
-### Questions and reviews: report deliverables
+### Questions: answers and reports
 
-Not every task needs code changes. For a request like "How could this website be improved?", the planner plans a report. The developer delivers it with `submit_report` instead of `submit_for_review`. The report is recorded on an empty commit, so it is reviewed like a candidate: reviewers check its claims against the code, and checks are not required to approve it. The report appears in the task's conversation. `crew status <run>` lists the approved report file, and `crew run --headless` prints it at the end. A run whose only result is a report completes without trying to publish.
+Not every request needs code changes. For a question like "How could this website be improved?", the planner answers it directly with `submit_answer` instead of writing a plan. No plan approval is needed and no developer turn runs. The answer is recorded on an empty commit, and a reviewer checks it once against the request and the code. There is no revision round: the reviewer's findings, or a request for changes, are added to the end of the answer under "Reviewer notes". The run then completes without trying to publish. To plan every request instead, set `workflow.answer_questions: false`.
+
+When the planner does write a plan whose deliverable is a written report, the developer delivers it with `submit_report` instead of `submit_for_review`. The report is recorded on an empty commit and reviewed like a candidate, with revision rounds: reviewers check its claims against the code, and checks are not required to approve it.
+
+Answers and reports appear in the task's conversation. `crew status <run>` lists the reviewed file, and `crew run --headless` prints it at the end.
 
 ## The TUI
 
@@ -124,6 +128,7 @@ agents:
   reviewer:  { backend: gemini-cli, permissions: review }
 workflow:
   approve_plan: true
+  answer_questions: true      # the planner answers questions itself; one review, findings become notes
   draft_pull_request: true
   approve_publication: true
   checks: ["go test ./..."]   # run by the coordinator on every candidate

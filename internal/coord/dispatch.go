@@ -118,6 +118,8 @@ If you cannot continue without the answer, end your turn now; you will be resume
 		return c.reportBlocked(caller, tools.Str(args, "task_id"), tools.Str(args, "reason"))
 	case "submit_plan":
 		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"))
+	case "submit_answer":
+		return c.SubmitAnswer(ctx, caller, tools.Str(args, "summary"), tools.Str(args, "answer"))
 	case "submit_for_review":
 		return c.SubmitForReview(ctx, caller, tools.Str(args, "summary"))
 	case "submit_report":

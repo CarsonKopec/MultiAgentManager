@@ -578,6 +578,16 @@ export function stageOf(kind: TaskKind): Stage {
   return "Other";
 }
 
+/** The planner's own answer to a question; it takes the place of Build. */
+export function isAnswer(t: Task): boolean {
+  return t.kind === "implement" && t.title.startsWith("Answer: ");
+}
+
+/** A stage's name for its tasks: a build stage holding only the planner's answer reads "Answer". */
+export function stageName(stage: Stage, ts: Task[]): string {
+  return stage === "Build" && ts.length > 0 && ts.every(isAnswer) ? "Answer" : stage;
+}
+
 /** Groups tasks by stage, each group ordered by sequence number. */
 export function groupByStage(tasks: Task[]): Map<Stage, Task[]> {
   const out = new Map<Stage, Task[]>();
@@ -609,7 +619,7 @@ export function stageState(tasks: Task[]): string {
 
 /** A task's title without a leading "Kind: " the planner may have added. */
 export function taskTitle(t: Task): string {
-  const m = /^(plan|implement|review|general)\s*:\s*/i.exec(t.title);
+  const m = /^(plan|implement|review|general|answer)\s*:\s*/i.exec(t.title);
   return m ? t.title.slice(m[0].length) : t.title;
 }
 
@@ -706,10 +716,10 @@ export function currentStage(s: Snapshot): string {
   for (const [stage, ts] of groupByStage(s.tasks ?? [])) {
     const st = stageState(ts);
     if (st === "active" || st === "needs attention" || st === "waiting") {
-      return stage;
+      return stageName(stage, ts);
     }
     if (st !== "done") {
-      last ||= stage;
+      last ||= stageName(stage, ts);
     }
   }
   return last;

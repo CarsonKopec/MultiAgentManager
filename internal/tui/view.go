@@ -371,9 +371,13 @@ func (m *Model) taskLines(w, h int) []string {
 	var out []string
 	at := 0
 	prev := stage(-1)
+	by := map[stage][]*model.Task{}
+	for _, t := range m.snap.Tasks {
+		by[stageOf(t.Kind)] = append(by[stageOf(t.Kind)], t)
+	}
 	for i, t := range m.snap.Tasks {
 		if s := stageOf(t.Kind); s != prev {
-			out = append(out, sDim.Render(s.label()))
+			out = append(out, sDim.Render(stageName(s, by[s])))
 			prev = s
 		}
 		icon, word := taskMark(t.State)
@@ -400,8 +404,12 @@ func (m *Model) taskLines(w, h int) []string {
 	return out
 }
 
-// taskTitle drops a "Plan: " or "Implement: " prefix that repeats the kind.
+// taskTitle drops a "Plan: ", "Implement: " or "Answer: " prefix that
+// repeats the kind.
 func taskTitle(t *model.Task) string {
+	if isAnswer(t) {
+		return strings.TrimPrefix(t.Title, answerPrefix)
+	}
 	if k, rest, ok := strings.Cut(t.Title, ": "); ok && strings.EqualFold(k, string(t.Kind)) {
 		return rest
 	}
@@ -409,7 +417,11 @@ func taskTitle(t *model.Task) string {
 }
 
 // kindLabel names a task's kind the way the pipeline names its stage.
-func kindLabel(k model.TaskKind) string {
+func kindLabel(t *model.Task) string {
+	k := t.Kind
+	if isAnswer(t) {
+		return "Answer"
+	}
 	if s := stageOf(k); s != stageOther {
 		return s.label()
 	}
@@ -458,7 +470,7 @@ func (m *Model) renderRight(w, h int) string {
 		return box(w, h, m.focusRight, boxPart{title: "Task", lines: []string{sDim.Render("No tasks yet. Press n to create one.")}})
 	}
 	icon, word := taskMark(t.State)
-	title := fmt.Sprintf("#%d %s · %s", t.Seq, kindLabel(t.Kind), sanitize.OneLine(taskTitle(t), w))
+	title := fmt.Sprintf("#%d %s · %s", t.Seq, kindLabel(t), sanitize.OneLine(taskTitle(t), w))
 	meta := sDim.Render("unassigned")
 	if a := m.agent(t.OwnerAgentID); a != nil {
 		meta = roleStyle(a.Name, a.Role).Render(sanitize.OneLine(a.Name, 20)) + sDim.Render(" · "+a.Backend)
@@ -618,9 +630,18 @@ func (m *Model) renderConversation(w int) string {
 			var p struct {
 				Text     string `json:"text"`
 				Revision int    `json:"revision"`
+				Answer   bool   `json:"answer"`
+				Notes    bool   `json:"notes"`
 			}
 			_ = json.Unmarshal(e.Payload, &p)
-			hdr := ts + m.who(e.Actor) + sDim.Render(" · ") + sGood.Render(fmt.Sprintf("report, revision %d", p.Revision))
+			what := fmt.Sprintf("report, revision %d", p.Revision)
+			switch {
+			case p.Notes:
+				what = "reviewer notes on the answer"
+			case p.Answer:
+				what = "answer"
+			}
+			hdr := ts + m.who(e.Actor) + sDim.Render(" · ") + sGood.Render(what)
 			out(hdr + "\n" + under(sanitize.Terminal(p.Text)) + "\n\n")
 		case model.EvTurnStarted, model.EvTurnEnded:
 			out(ts + sDim.Render("◦ "+sanitize.OneLine(e.Summary, bw-2)) + "\n")

@@ -21,6 +21,7 @@ import {
   duration,
   firstLine,
   groupByStage,
+  stageName,
   isTerminal,
   prLabel,
   runIcon,
@@ -227,7 +228,7 @@ export class RunsProvider implements vscode.TreeDataProvider<Node> {
         const ts = groupByStage(s?.tasks ?? []).get(n.stage) ?? [];
         const st = stageState(ts);
         const active = st === "active" || st === "needs attention" || st === "waiting";
-        const it = new vscode.TreeItem(n.stage, active ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+        const it = new vscode.TreeItem(stageName(n.stage, ts), active ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
         it.id = `stage/${n.run}/${n.stage}`;
         const done = ts.filter((t) => t.state === "completed").length;
         it.description = `${st}${ts.length > 1 ? ` · ${done}/${ts.length}` : ""}`;

@@ -100,7 +100,12 @@ type Agent struct {
 }
 
 type Workflow struct {
-	ApprovePlan        *bool    `yaml:"approve_plan,omitempty" json:"approve_plan"`
+	ApprovePlan *bool `yaml:"approve_plan,omitempty" json:"approve_plan"`
+	// AnswerQuestions lets the planner answer a question (information,
+	// analysis, advice) itself instead of planning a report for the
+	// developer. A reviewer checks the answer once and their findings are
+	// added to it as notes.
+	AnswerQuestions    *bool    `yaml:"answer_questions,omitempty" json:"answer_questions"`
 	DraftPullRequest   bool     `yaml:"draft_pull_request,omitempty" json:"draft_pull_request"`
 	ApprovePublication *bool    `yaml:"approve_publication,omitempty" json:"approve_publication"`
 	Checks             []string `yaml:"checks,omitempty" json:"checks,omitempty"`
@@ -276,6 +281,10 @@ func (t *Team) ApplyDefaults() {
 	if t.Workflow.ApprovePublication == nil {
 		t.Workflow.ApprovePublication = boolp(true)
 		t.setDefault("workflow.approve_publication")
+	}
+	if t.Workflow.AnswerQuestions == nil {
+		t.Workflow.AnswerQuestions = boolp(true)
+		t.setDefault("workflow.answer_questions")
 	}
 	if t.Workflow.ReviewQuorum == "" {
 		t.Workflow.ReviewQuorum = "all"
@@ -564,7 +573,7 @@ func (t *Team) Validate() error {
 			}
 		case BackendMock:
 			switch a.Script {
-			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session":
+			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer":
 			default:
 				add("%s.script: unknown mock script %q", where, a.Script)
 			}
@@ -824,6 +833,7 @@ func (t *Team) Effective() string {
 		fmt.Fprintf(&b, "  %-52s %s\n", p+".location", t.AgentLocation(n))
 	}
 	line("workflow.approve_plan", *t.Workflow.ApprovePlan)
+	line("workflow.answer_questions", *t.Workflow.AnswerQuestions)
 	line("workflow.draft_pull_request", t.Workflow.DraftPullRequest)
 	line("workflow.approve_publication", *t.Workflow.ApprovePublication)
 	line("workflow.require_checks", *t.Workflow.RequireChecks)

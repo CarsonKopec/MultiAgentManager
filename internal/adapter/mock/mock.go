@@ -118,6 +118,17 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 	}
 	switch req.Role {
 	case "planner":
+		if script == "answer" {
+			t.say("Reading the repository to answer the question.")
+			t.call("list_files", map[string]any{"max": 50})
+			answer := fmt.Sprintf("# Answer\n\nQuestion: %s\n\n1. The repository has a README.\n2. Nothing needs to change.\n", goal)
+			if out, ok := t.call("submit_answer", map[string]any{"summary": "Answered the question directly; no files change.", "answer": answer}); ok {
+				t.say("Answer submitted.")
+			} else {
+				t.say("Answer not accepted: %s", out)
+			}
+			break
+		}
 		t.say("Reviewing the repository layout before planning.")
 		t.call("list_files", map[string]any{"max": 50})
 		_, ok := t.call("submit_plan", map[string]any{
@@ -176,7 +187,7 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 	case "reviewer":
 		// A report changes no files, so the reviewer reads it instead of
 		// running checks.
-		if !strings.Contains(req.Prompt, "### Report (revision") {
+		if !strings.Contains(req.Prompt, "### Report (revision") && !strings.Contains(req.Prompt, "### Answer\n") {
 			t.call("run_check", map[string]any{"command": "git show --stat --oneline HEAD"})
 		}
 		verdict := "approve"

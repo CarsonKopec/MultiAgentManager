@@ -133,7 +133,9 @@ func (t *Txn) createReviewTasks(impl *model.Task, summary, patchArtifact string)
 		}
 		t.Emit(model.EvTaskCreated, rt.ID, rev.ID, "coordinator", fmt.Sprintf("#%d review of %s created for %s", seq, impl.CandidateCommit[:10], rev.Name), rt)
 		body := fmt.Sprintf("Review requested for task #%d, revision %d, commit %s.\n\n%s", impl.Seq, impl.Revision, impl.CandidateCommit, summary)
-		if t.c.reportFor(t, impl.CandidateCommit) != nil {
+		if isAnswer(impl) {
+			body = fmt.Sprintf("Review requested for %s's answer on task #%d. The answer is in your task brief; it changes no files. You review it once: your findings are added to the answer as notes for the human, and there is no revision round.\n\n%s", dev, impl.Seq, summary)
+		} else if t.c.reportFor(t, impl.CandidateCommit) != nil {
 			body = fmt.Sprintf("Review requested for the report on task #%d, revision %d. The report is in your task brief; it changes no files.\n\n%s", impl.Seq, impl.Revision, summary)
 		}
 		if panel {
@@ -342,10 +344,18 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 			decision := "changes requested"
 			if approved {
 				decision = "approved"
+			} else if isAnswer(parent) {
+				decision = "notes added to the answer"
 			}
 			t.Emit(model.EvReview, parent.ID, "", "coordinator",
 				fmt.Sprintf("review panel on %s: %d of %d approved (quorum %s): %s", short(rev), approvals, len(panel), quorum, decision),
 				map[string]any{"approvals": approvals, "reviews": len(panel), "quorum": quorum, "approved": approved})
+		}
+		// An answer is reviewed once: findings become notes, not a revision.
+		if isAnswer(parent) {
+			var err error
+			out, err = t.noteAnswer(parent, rev, panel, caller.Agent.Name)
+			return err
 		}
 		if approved {
 			switch {

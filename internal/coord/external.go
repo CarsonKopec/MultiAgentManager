@@ -21,7 +21,13 @@ func (c *Coordinator) SetExternal(m *integrations.Manager) { c.Ext = m }
 // of the external MCP servers the team file gives it. managed selects the
 // managed-loop catalog (with workspace tools).
 func (c *Coordinator) ToolsFor(ctx context.Context, a *model.Agent, managed bool) []tools.Def {
-	defs := tools.For(a.Permissions, managed)
+	var defs []tools.Def
+	for _, d := range tools.For(a.Permissions, managed) {
+		if d.Name == "submit_answer" && !c.answersQuestions() {
+			continue
+		}
+		defs = append(defs, d)
+	}
 	for _, t := range c.Ext.ToolsFor(ctx, a.Name, a.Role) {
 		defs = append(defs, t.Def())
 	}

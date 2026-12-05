@@ -24,6 +24,7 @@ import {
   duration,
   firstLine,
   groupByStage,
+  stageName,
   isTerminal,
   prLabel,
   runTone,
@@ -159,7 +160,7 @@ function pipelineSteps(s: Snapshot): string {
     } else if (ts.length > 1) {
       sub += ` · ${ts.length}`;
     }
-    steps.push(step(stage, sub, m));
+    steps.push(step(stageName(stage, ts), sub, m));
   }
   if (s.ci) {
     const m = ciMark(s.ci);
@@ -215,7 +216,7 @@ function tasksCard(s: Snapshot): string {
   const parts: string[] = [];
   for (const [stage, ts] of groups) {
     const m = stageMark(stageState(ts));
-    parts.push(`<h3>${esc(stage)} <span class="pill small tone-${m.tone}">${esc(m.word)}</span></h3>`);
+    parts.push(`<h3>${esc(stageName(stage, ts))} <span class="pill small tone-${m.tone}">${esc(m.word)}</span></h3>`);
     parts.push(ts.map((t) => taskRow(s, t)).join("\n"));
   }
   return `<section class="card wide"><h2>Tasks <span class="count">${(s.tasks ?? []).length}</span></h2>${parts.join("\n")}</section>`;
@@ -396,6 +397,7 @@ function teamSections(info: TeamInfo): Section[] {
       title: "Workflow",
       fields: [
         { path: ["workflow", "approve_plan"], label: "Approve plans", kind: "bool", help: "Ask you to approve the plan before building starts." },
+        { path: ["workflow", "answer_questions"], label: "Answer questions directly", kind: "bool", help: "The planner answers questions itself; a reviewer checks the answer once and adds notes instead of asking for revisions." },
         { path: ["workflow", "checks"], label: "Checks", kind: "list", help: "Commands every candidate must pass, one per line (for example go test ./...)." },
         { path: ["workflow", "require_checks"], label: "Require passing checks", kind: "bool", help: "Reviewers can approve only after the checks pass." },
         { path: ["workflow", "review_quorum"], label: "Review quorum", kind: "enum", choices: c.review_quorum, help: "With several reviewers: how many must approve." },

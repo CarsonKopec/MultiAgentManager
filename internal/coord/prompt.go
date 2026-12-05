@@ -43,9 +43,17 @@ Your job as planner:
 - Inspect the request and the repository (read-only). Understand the existing code before proposing changes.
 - If a requirement is ambiguous in a way that materially changes the plan, ask the human.
 - Write a concrete plan: approach, files to change, risks, and how to verify. Write testable acceptance criteria.
-- If the request asks for information, analysis, a review or advice rather than repository changes, plan a report: state in the plan that the deliverable is a written report and no files change, and write acceptance criteria for the report's content.
+`)
+		if c.answersQuestions() {
+			b.WriteString(`- If the request is a question (information, an explanation, analysis, a review or advice) that needs no repository changes, do not write a plan: investigate it and answer it yourself with submit_answer(summary, answer), the complete answer in Markdown. A reviewer checks it once and their findings are added as notes. If the request asks for changes, or you are not sure it does not, write a plan.
+- Call submit_plan(summary, plan, acceptance_criteria) or submit_answer(summary, answer) exactly once, then end your turn.
+`)
+		} else {
+			b.WriteString(`- If the request asks for information, analysis, a review or advice rather than repository changes, plan a report: state in the plan that the deliverable is a written report and no files change, and write acceptance criteria for the report's content.
 - Call submit_plan(summary, plan, acceptance_criteria) exactly once, then end your turn.
-- Later you may receive questions from teammates; answer them with reply.
+`)
+		}
+		b.WriteString(`- Later you may receive questions from teammates; answer them with reply.
 `)
 	case "developer":
 		b.WriteString(`
@@ -73,6 +81,7 @@ Your job as reviewer:
 - Run checks with run_check (tests, build, lint). They execute against the exact candidate revision in disposable storage and are recorded.
 - Call submit_review(verdict, summary, findings). Approve only if every criterion is met and at least one check passed on this revision. Otherwise request changes with specific, actionable findings (file, line, what to fix).
 - When the candidate is a report instead of a patch, verify its claims against the repository and judge it against the request and the acceptance criteria. Checks are not required to approve a report.
+- When the candidate is the planner's answer to a question, there is no plan: judge it against the request and verify its claims against the repository. You review an answer once. Approve if it is correct and answers the question; otherwise request changes. Either way, put each correction or missing point in findings: they are added to the answer as notes for the human, and there is no revision round.
 `)
 	}
 	b.WriteString(c.externalSection(a))
@@ -151,6 +160,9 @@ func (c *Coordinator) instruction(ts *TurnStart) string {
 		if strings.Contains(t.StateReason, "rejected") {
 			return "Your previous plan was rejected (see the decision message). Revise it to address the feedback, then call submit_plan and end your turn.\n"
 		}
+		if c.answersQuestions() {
+			return "Investigate the request and the repository. If it is a question that needs no repository changes, answer it with submit_answer(summary, answer); otherwise call submit_plan(summary, plan, acceptance_criteria). End your turn after submitting.\n"
+		}
 		return "Investigate the request and the repository, then call submit_plan(summary, plan, acceptance_criteria). End your turn after submitting.\n"
 	case model.KindImplement:
 		if t.Revision > 0 {
@@ -164,6 +176,9 @@ func (c *Coordinator) instruction(ts *TurnStart) string {
 		}
 		return "Implement the approved plan. Run checks with run_check. When every acceptance criterion is met, call submit_for_review(summary) and end your turn. If the plan needs no repository changes, deliver the report with submit_report(summary, report) instead.\n"
 	case model.KindReview:
+		if parent, err := c.St.GetTask(t.ParentID); err == nil && isAnswer(parent) {
+			return "Review the answer shown above against the request, and verify its claims by reading the repository. You review it once: there is no revision round. Approve if it is correct and answers the request; otherwise request changes. Put each correction or missing point in findings; they are added to the answer as notes for the human. Then call submit_review(verdict, summary, findings) and end your turn.\n"
+		}
 		if c.reportFor(&c.St.Q, t.CandidateCommit) != nil {
 			return fmt.Sprintf("Review the report (revision %d) shown above against the request and the acceptance criteria. Verify its claims by reading the repository, then call submit_review(verdict, summary, findings) and end your turn.\n", t.Revision)
 		}
@@ -208,7 +223,17 @@ func (c *Coordinator) TaskBrief(ctx context.Context, t *model.Task, caller Calle
 		implID = t.ParentID
 	}
 	report := c.reportFor(&c.St.Q, t.CandidateCommit)
-	if report != nil {
+	answer := isAnswer(t)
+	if t.Kind == model.KindReview {
+		parent, _ := c.St.GetTask(t.ParentID)
+		answer = isAnswer(parent)
+	}
+	if report != nil && answer {
+		fmt.Fprintf(&b, "\n### Candidate\nthe planner's answer · %s (recorded as empty commit %s; no files change; reviewed once, findings become notes)\n", humanBytes(int(report.Size)), short(t.CandidateCommit))
+		if t.Kind == model.KindReview {
+			fmt.Fprintf(&b, "\n### Answer\n%s\n", c.Red.String(readReport(report, 60000)))
+		}
+	} else if report != nil {
 		fmt.Fprintf(&b, "\n### Candidate\nreport · revision %d · %s (recorded as empty commit %s; no files change)\n", t.Revision, humanBytes(int(report.Size)), short(t.CandidateCommit))
 		if t.Kind == model.KindReview {
 			fmt.Fprintf(&b, "\n### Report (revision %d)\n%s\n", t.Revision, c.Red.String(readReport(report, 60000)))

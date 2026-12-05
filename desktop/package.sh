@@ -105,14 +105,13 @@ darwin)
   fi
   mv "$crew" "$app/Contents/MacOS/crew"
   for bin in "$main" "$app/Contents/MacOS/crew"; do
-    archs="$(lipo -archs "$bin")"
-    case " $archs " in
-    *" x86_64 "*" arm64 "* | *" arm64 "*" x86_64 "*) echo "$(basename "$bin"): $archs" ;;
-    *)
-      echo "$(basename "$bin") is not universal: $archs" >&2
+    archs=" $(lipo -archs "$bin") "
+    if [[ "$archs" == *" x86_64 "* && "$archs" == *" arm64 "* ]]; then
+      echo "$(basename "$bin"):$archs"
+    else
+      echo "$(basename "$bin") is not universal:$archs" >&2
       exit 1
-      ;;
-    esac
+    fi
   done
   # Ad-hoc signatures keep the bundle consistent (Apple silicon refuses
   # unsigned code). They are not a Developer ID signature: Gatekeeper still

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, matchFiles, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
+import { MCP_SERVER_NAME, agentStateLabel, matchFiles, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -48,4 +48,10 @@ test("file suggestions rank names before paths", () => {
   assert.deepEqual(matchFiles(files, "docs\\SP"), ["docs/spec.md"], "backslashes and case do not matter");
   assert.deepEqual(matchFiles(files, ""), []);
   assert.equal(matchFiles(files, "s", 2).length, 2);
+});
+
+test("an agent waiting out a usage limit reads as such", () => {
+  assert.equal(agentStateLabel("waiting_limit"), "usage limit");
+  assert.equal(agentStateLabel("waiting_reply"), "waiting reply");
+  assert.equal(agentStateLabel("running"), "running");
 });

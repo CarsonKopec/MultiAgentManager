@@ -12,6 +12,7 @@ import {
   Task,
   Tone,
   agentName,
+  agentStateLabel,
   approvalLabel,
   checkLabel,
   checkMark,
@@ -454,7 +455,7 @@ function agentItem(s: Snapshot, a: Agent, run: string): vscode.TreeItem {
   const it = new vscode.TreeItem(a.name, vscode.TreeItemCollapsibleState.None);
   it.id = `agent/${run}/${a.id}`;
   const task = s.tasks?.find((t) => t.id === a.current_task);
-  it.description = [a.role, a.backend + (a.model ? `/${a.model}` : ""), a.state.replace(/_/g, " "), task ? `#${task.seq}` : ""].filter(Boolean).join(" · ");
+  it.description = [a.role, a.backend + (a.model ? `/${a.model}` : ""), agentStateLabel(a.state), task ? `#${task.seq}` : ""].filter(Boolean).join(" · ");
   const roleIcon = { planner: "lightbulb", developer: "code", reviewer: "eye" }[a.role] ?? "person";
   it.iconPath =
     a.state === "running"

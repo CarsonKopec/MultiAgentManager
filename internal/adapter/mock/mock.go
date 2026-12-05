@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"crew/internal/adapter"
@@ -47,6 +48,10 @@ var (
 	reCIFix    = regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
 )
 
+// limitedOnce records the runs whose agent already hit its scripted usage
+// limit, so the limit-once scripts refuse only their first owner turn.
+var limitedOnce sync.Map
+
 type turn struct {
 	ctx context.Context
 	req adapter.TurnRequest
@@ -83,6 +88,21 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 	res := adapter.TurnResult{NativeSession: session, InputTokens: int64(len(req.Prompt) / 4), OutputTokens: 50}
 	if script == "fail-auth" {
 		return res, adapter.Fail("auth", "mock backend: credentials rejected (401 unauthorized)")
+	}
+	// The limit scripts refuse the first owner turn for a usage limit that
+	// resets in two seconds or an hour, as Claude Code reports it, or that
+	// gives no reset time.
+	if strings.HasPrefix(script, "limit-") && req.Purpose == "owner" {
+		if _, done := limitedOnce.LoadOrStore(req.RunID+"/"+req.AgentName, true); !done {
+			switch script {
+			case "limit-once":
+				return res, adapter.FailLimit(time.Now().Add(2*time.Second), "mock backend: You've hit your limit · resets soon")
+			case "limit-long-once":
+				return res, adapter.FailLimit(time.Now().Add(time.Hour), "mock backend: You've hit your limit · resets later")
+			case "limit-unknown-once":
+				return res, adapter.Fail("quota", "mock backend: 429 Too Many Requests")
+			}
+		}
 	}
 	if script == "lose-session" && req.NativeSession != "" {
 		// Like Claude Code resuming from a directory that moved.

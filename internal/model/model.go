@@ -129,6 +129,10 @@ const (
 	AgentWaitingApproval AgentState = "waiting_approval"
 	AgentBlocked         AgentState = "blocked"
 	AgentStopped         AgentState = "stopped"
+
+	// AgentWaitingLimit: the agent's backend refused a turn for a usage or
+	// rate limit; it continues once the limit resets (EvAgentLimited says when).
+	AgentWaitingLimit AgentState = "waiting_limit"
 )
 
 type Agent struct {
@@ -512,6 +516,7 @@ const (
 	EvTaskTransition   = "task.transition"
 	EvTaskAssigned     = "task.assigned"
 	EvAgentState       = "agent.state"
+	EvAgentLimited     = "agent.limited"
 	EvMessage          = "message.created"
 	EvQuestion         = "question.created"
 	EvQuestionAnswered = "question.answered"

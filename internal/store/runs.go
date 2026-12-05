@@ -174,6 +174,13 @@ func (q *Q) AddRunUsage(id string, cost float64, costKnown bool, in, out int64) 
 		cost, b2i(costKnown), in, out, id)
 }
 
+// RefundRunTurn takes back a turn from the run's count, for a turn the
+// backend refused for a usage limit: waiting out the limit should not use up
+// limits.max_total_turns.
+func (q *Q) RefundRunTurn(id string) error {
+	return q.execOne(`UPDATE runs SET total_turns=MAX(total_turns-1, 0) WHERE id=?`, id)
+}
+
 func (q *Q) IncRunTurns(id string) (int, error) {
 	if err := q.execOne(`UPDATE runs SET total_turns=total_turns+1 WHERE id=?`, id); err != nil {
 		return 0, err

@@ -17,6 +17,7 @@ import {
   TeamInfo,
   Tone,
   agentName,
+  agentStateLabel,
   approvalLabel,
   checkLabel,
   checkMark,
@@ -358,7 +359,7 @@ function agentRow(s: Snapshot, a: Agent): string {
   return `<div class="row" role="button" tabindex="0" data-cmd="messageAgent" data-arg="${esc(a.id)}" title="${esc(a.state_reason || `Message ${a.name}`)}">
     <span class="avatar role-${esc(a.role)}">${esc(agentSym(a))}</span>
     <span class="row-main"><span class="row-title">${esc(a.name)} <span class="muted small">${esc(a.role)}</span></span><span class="row-sub">${esc(sub)}</span></span>
-    <span class="pill small tone-${tone}">${esc(a.state.replace(/_/g, " "))}</span>
+    <span class="pill small tone-${tone}">${esc(agentStateLabel(a.state))}</span>
   </div>`;
 }
 

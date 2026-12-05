@@ -343,7 +343,7 @@ func (m *Model) teamLines(w int) []string {
 		}
 		out = append(out, line+state)
 		switch a.State {
-		case model.AgentBlocked, model.AgentWaitingReply, model.AgentWaitingApproval:
+		case model.AgentBlocked, model.AgentWaitingReply, model.AgentWaitingApproval, model.AgentWaitingLimit:
 			if a.StateReason == "" {
 				break
 			}
@@ -698,6 +698,8 @@ func eventMark(e *model.Event) (string, bool) {
 		return sBad.Render("✗"), false
 	case model.EvLimit:
 		return sBad.Render("!"), false
+	case model.EvAgentLimited:
+		return sWarn.Render("◷"), false
 	case model.EvQuestion:
 		return sWarn.Render("?"), false
 	case model.EvApprovalRequest:

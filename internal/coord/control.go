@@ -155,12 +155,18 @@ func (c *Coordinator) FinalizeCancel(uncertain []string) error {
 	})
 }
 
-// RetryTask moves a blocked task back to the queue.
+// RetryTask moves a blocked task back to the queue. For a task whose agent
+// is waiting out a usage limit, it tries again now.
 func (c *Coordinator) RetryTask(ref, actor string) error {
 	return c.Update(func(t *Txn) error {
 		task, err := t.FindTask(c.RunID, ref)
 		if err != nil {
 			return err
+		}
+		if task.State == model.TaskQueued {
+			if a, err := t.GetAgent(task.OwnerAgentID); err == nil && a.State == model.AgentWaitingLimit {
+				return t.SetAgentState(a, model.AgentIdle, "retry requested by "+actor, "")
+			}
 		}
 		if task.State != model.TaskBlocked {
 			return fmt.Errorf("task #%d is %s; only blocked tasks can be retried", task.Seq, task.State)

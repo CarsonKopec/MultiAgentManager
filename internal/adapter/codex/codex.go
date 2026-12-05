@@ -217,6 +217,7 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 	var turnID atomic.Value
 	var texts []string
 	var textMu sync.Mutex
+	var limits rateLimits
 
 	sandbox := "read-only"
 	if req.Writable {
@@ -242,7 +243,7 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 				// Server-initiated request (approvals).
 				go c.handleRequest(ctx, req, cn, m)
 			default:
-				c.handleNotification(req, m, turnDone, &texts, &textMu, &res)
+				c.handleNotification(req, m, turnDone, &texts, &textMu, &res, &limits)
 			}
 		}
 		select {
@@ -332,9 +333,34 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 	}
 }
 
-func (c *Codex) handleNotification(req adapter.TurnRequest, m rpcMsg, done chan error, texts *[]string, mu *sync.Mutex, res *adapter.TurnResult) {
+// rateLimits keeps when the account's exhausted rate-limit window resets,
+// from Codex's newest rate-limit report.
+type rateLimits struct{ reset time.Time }
+
+type rateWindow struct {
+	UsedPercent float64 `json:"usedPercent"`
+	ResetsAt    int64   `json:"resetsAt"`
+}
+
+func (c *Codex) handleNotification(req adapter.TurnRequest, m rpcMsg, done chan error, texts *[]string, mu *sync.Mutex, res *adapter.TurnResult, lim *rateLimits) {
 	h := req.Host
 	switch m.Method {
+	case "account/rateLimits/updated":
+		var p struct {
+			RateLimits struct {
+				Primary   *rateWindow `json:"primary"`
+				Secondary *rateWindow `json:"secondary"`
+			} `json:"rateLimits"`
+		}
+		_ = json.Unmarshal(m.Params, &p)
+		lim.reset = time.Time{}
+		for _, w := range []*rateWindow{p.RateLimits.Primary, p.RateLimits.Secondary} {
+			if w != nil && w.UsedPercent >= 100 && w.ResetsAt > 0 {
+				if t := adapter.EpochTime(w.ResetsAt); t.After(lim.reset) {
+					lim.reset = t
+				}
+			}
+		}
 	case "item/started", "item/completed":
 		var p struct {
 			Item map[string]any `json:"item"`
@@ -400,7 +426,8 @@ func (c *Codex) handleNotification(req adapter.TurnRequest, m rpcMsg, done chan 
 			Turn struct {
 				Status string `json:"status"`
 				Error  *struct {
-					Message string `json:"message"`
+					Message string          `json:"message"`
+					Info    json.RawMessage `json:"codexErrorInfo"`
 				} `json:"error"`
 			} `json:"turn"`
 		}
@@ -412,10 +439,19 @@ func (c *Codex) handleNotification(req adapter.TurnRequest, m rpcMsg, done chan 
 			err = adapter.Fail("cancelled", "codex turn interrupted")
 		default:
 			msg := p.Turn.Status
-			if p.Turn.Error != nil {
-				msg = p.Turn.Error.Message
+			kind := adapter.Classify(msg)
+			if e := p.Turn.Error; e != nil {
+				msg = e.Message
+				kind = adapter.Classify(msg)
+				if strings.Contains(strings.ToLower(string(e.Info)), "usagelimit") {
+					kind = "quota"
+				}
 			}
-			err = adapter.Fail(adapter.Classify(msg), "codex turn %s: %s", p.Turn.Status, h.Redact(msg))
+			if kind == "quota" {
+				err = adapter.FailLimit(lim.reset, "codex turn %s: %s", p.Turn.Status, h.Redact(msg))
+			} else {
+				err = adapter.Fail(kind, "codex turn %s: %s", p.Turn.Status, h.Redact(msg))
+			}
 		}
 		select {
 		case done <- err:

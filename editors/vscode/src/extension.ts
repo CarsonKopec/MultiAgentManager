@@ -6,7 +6,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { API_VERSION, CrewClient } from "./api";
 import { CrewDocuments, GIT_SCHEME, GitContent, SCHEME, docUri, gitUri, openMarkdown } from "./docs";
-import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, approvalLabel, checkLabel, ciDone, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle } from "./model";
+import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle } from "./model";
 import { RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
 import { CrewState } from "./state";
 import { InboxProvider, Node, RunsProvider, runLabel } from "./tree";
@@ -226,7 +226,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
   async function pickAgent(s: Snapshot, placeHolder: string, preferred?: string): Promise<string | undefined> {
     const agents = [...(s.agents ?? [])].sort((a, b) => (a.id === preferred ? -1 : b.id === preferred ? 1 : 0));
     const pick = await vscode.window.showQuickPick(
-      agents.map((a) => ({ label: a.name, description: `${a.role} · ${a.backend} · ${a.state.replace(/_/g, " ")}`, name: a.name })),
+      agents.map((a) => ({ label: a.name, description: `${a.role} · ${a.backend} · ${agentStateLabel(a.state)}`, name: a.name })),
       { placeHolder },
     );
     return pick?.name;

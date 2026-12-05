@@ -135,7 +135,7 @@
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer"] },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once"] },
         "max_turn_minutes": { "type": "integer", "minimum": 1, "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45)." }
       }
     }

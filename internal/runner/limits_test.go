@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"crew/internal/coord"
 	"crew/internal/model"
 )
 
@@ -130,4 +131,93 @@ func TestClockStopsWithTheRunner(t *testing.T) {
 	if r.WaitingMillis < 2000 {
 		t.Fatalf("waiting time %dms should include the 2s without a runner", r.WaitingMillis)
 	}
+}
+
+// limitEvents returns the run's agent.limited events.
+func (h *harness) limitEvents() []*model.Event {
+	evs, _ := h.st.EventsAfter(h.run.ID, 0, "", 2000)
+	var out []*model.Event
+	for _, e := range evs {
+		if e.Type == model.EvAgentLimited {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// An agent refused for a usage limit waits until the limit resets and then
+// continues: the task never blocks and the refused turn is not counted.
+func TestUsageLimitWaitsForTheReset(t *testing.T) {
+	team := mockTeam(t, "workflow:\n  approve_plan: false\n", map[string]string{"developer": "limit-once"})
+	h := start(t, team, "Write the mock file")
+	h.waitFor("the developer waiting out its limit", 30*time.Second, func() bool {
+		a, err := h.st.GetAgentByName(h.run.ID, "developer")
+		return err == nil && a.State == model.AgentWaitingLimit
+	})
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
+
+	evs := h.limitEvents()
+	if len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"known":true`) || !strings.Contains(evs[0].Summary, "developer hit a usage limit") {
+		h.dumpEvents()
+		t.Fatalf("want one agent.limited event with a known reset, got %d", len(evs))
+	}
+	all, _ := h.st.EventsAfter(h.run.ID, 0, "", 2000)
+	for _, e := range all {
+		if e.Type == model.EvTaskTransition && strings.Contains(e.Summary, "→ BLOCKED") {
+			t.Fatalf("a task blocked: %s", e.Summary)
+		}
+	}
+	run, _ := h.st.GetRun(h.run.ID)
+	turns, _ := h.st.ListTurns(h.run.ID, "")
+	if run.TotalTurns != len(turns)-1 {
+		t.Fatalf("run counts %d turns of %d; the refused turn should not count", run.TotalTurns, len(turns))
+	}
+}
+
+// A limit that does not say when it resets is tried again after a wait.
+func TestUsageLimitWithoutResetTimeTriesAgain(t *testing.T) {
+	polls := coord.LimitPolls
+	coord.LimitPolls = []time.Duration{time.Second}
+	t.Cleanup(func() { coord.LimitPolls = polls })
+	team := mockTeam(t, "workflow:\n  approve_plan: false\n", map[string]string{"developer": "limit-unknown-once"})
+	h := start(t, team, "Write the mock file")
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
+	evs := h.limitEvents()
+	if len(evs) != 1 || !strings.Contains(string(evs[0].Payload), `"known":false`) {
+		h.dumpEvents()
+		t.Fatalf("want one agent.limited event without a reset time, got %d", len(evs))
+	}
+}
+
+// While an agent waits out a long limit the run keeps running with its clock
+// stopped, and retrying the task tries again at once.
+func TestRetryDuringUsageLimitTriesNow(t *testing.T) {
+	team := mockTeam(t, "workflow:\n  approve_plan: false\n", map[string]string{"developer": "limit-long-once"})
+	h := start(t, team, "Write the mock file")
+	var task *model.Task
+	h.waitFor("the task waiting for the limit", 30*time.Second, func() bool {
+		tasks, _ := h.st.ListTasks(h.run.ID)
+		for _, t := range tasks {
+			if t.Kind == model.KindImplement && t.State == model.TaskQueued && strings.Contains(t.StateReason, "hit a usage limit; continues") {
+				task = t
+				return true
+			}
+		}
+		return false
+	})
+	h.waitFor("the waiting clock", 10*time.Second, func() bool {
+		run, _ := h.st.GetRun(h.run.ID)
+		return run.WaitingAt != nil
+	})
+	if s := h.status(); s != model.RunRunning || !h.r.C.LimitPending() {
+		t.Fatalf("run %s, limit pending %v; want a running run waiting on the limit", s, h.r.C.LimitPending())
+	}
+	time.Sleep(3 * time.Second) // no turn starts before the reset
+	if tasks, _ := h.st.ListTasks(h.run.ID); tasks[task.Seq-1].State != model.TaskQueued {
+		t.Fatalf("task #%d is %s before its agent's limit reset", task.Seq, tasks[task.Seq-1].State)
+	}
+	if err := h.r.C.RetryTask(task.ID, "human"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
 }

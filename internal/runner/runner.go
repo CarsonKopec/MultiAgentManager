@@ -272,8 +272,10 @@ func (r *Runner) Run(ctx context.Context) error {
 				waiting, waitingKnown = idle, true
 			}
 		}
+		// An agent waiting out a usage limit continues on its own, so a run
+		// with nothing else to do is not stuck.
 		if r.OnIdle != nil {
-			if idle {
+			if idle && !(run.Status == model.RunRunning && r.C.LimitPending()) {
 				if idleSince.IsZero() {
 					idleSince = time.Now()
 				} else if time.Since(idleSince) > 3*time.Second {
@@ -515,6 +517,10 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 				out.Err = fmt.Errorf("turn exceeded max_turn_minutes (%d): %w", minutes, err)
 			} else if errors.Is(tctx.Err(), context.Canceled) {
 				out.FailureKind = coord.FailCancelled
+			}
+			if out.FailureKind == coord.FailQuota {
+				out.ResetAt = adapter.ResetAt(err, time.Now())
+				out.PaymentNeeded = adapter.NeedsPayment(err.Error())
 			}
 		}
 		if res.FinalText != "" {

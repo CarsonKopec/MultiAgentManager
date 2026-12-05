@@ -99,6 +99,9 @@ func (p *grokProvider) Chat(ctx context.Context, req ChatRequest, onText func(st
 		case 404:
 			kind = "model_unavailable"
 		}
+		if kind == "quota" {
+			return resp, adapter.FailLimit(adapter.RetryAfter(hr.Header, time.Now()), "%s", msg)
+		}
 		return resp, adapter.Fail(kind, "%s", msg)
 	}
 	type partial struct {

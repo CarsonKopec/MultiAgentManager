@@ -739,6 +739,11 @@ export function currentStage(s: Snapshot): string {
 
 // ---- tones ------------------------------------------------------------------
 
+/** How an agent's state reads: "waiting_limit" is an agent waiting out a usage limit. */
+export function agentStateLabel(state: string): string {
+  return state === "waiting_limit" ? "usage limit" : state.replace(/_/g, " ");
+}
+
 export function runTone(s: RunStatus): Tone {
   switch (s) {
     case "running":

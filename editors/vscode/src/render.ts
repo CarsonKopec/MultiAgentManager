@@ -340,6 +340,7 @@ export function renderTimeline(s: Snapshot, task: Task, events: AgentEvent[]): s
       case "external.action":
       case "policy.denied":
       case "limit.reached":
+      case "agent.limited":
         out.push(`- *${at}* **${md(actor)}**: ${md(e.summary ?? e.type)}`, "");
         break;
       default:

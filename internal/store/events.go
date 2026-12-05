@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 
 	"crew/internal/model"
 )
@@ -55,6 +57,16 @@ func (q *Q) EventsAfter(runID string, cursor int64, taskID string, limit int) ([
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// LatestAgentEvent returns an agent's newest event of a type, or ErrNotFound.
+func (q *Q) LatestAgentEvent(runID, agentID, typ string) (*model.Event, error) {
+	e, err := scanEvent(q.ex.QueryRowContext(q.ctx, `SELECT seq,run_id,type,task_id,agent_id,actor,summary,payload,created_at FROM events
+		WHERE run_id=? AND agent_id=? AND type=? ORDER BY seq DESC LIMIT 1`, runID, agentID, typ))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return e, err
 }
 
 // TaskTimeline returns the most recent events for a task, oldest first.

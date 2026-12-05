@@ -141,6 +141,11 @@ type TurnOutcome struct {
 	OutputTokens  int64
 	NativeSession string
 	FinalText     string
+	// ResetAt is when the usage limit behind a quota failure resets, when
+	// the backend said; PaymentNeeded marks an exhausted balance, which
+	// waiting does not clear.
+	ResetAt       time.Time
+	PaymentNeeded bool
 }
 
 // EndTurn records the outcome and decides the task's next state.
@@ -207,7 +212,31 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 			if _, err := t.RequeueDeliveries(c.RunID, turn.ID); err != nil {
 				return err
 			}
-			if ownerTurn && task.State == model.TaskRunning {
+			if until, known, ok := t.limitWait(a, turn.ID, out, now); ok {
+				// The agent waits out its usage limit and then continues.
+				turn.Disposition = "limited"
+				if err := t.RefundRunTurn(c.RunID); err != nil {
+					return err
+				}
+				when := resumeAt(until, now)
+				next := "continues " + when
+				agentReason = next + ", when its usage limit resets"
+				summary := fmt.Sprintf("%s hit a usage limit (%s); continues %s", a.Name, a.Backend, when)
+				if !known {
+					next = "tries again " + when
+					agentReason = next + "; its usage limit did not say when it resets"
+					summary = fmt.Sprintf("%s hit a usage limit (%s) that did not say when it resets; tries again %s", a.Name, a.Backend, when)
+				}
+				if ownerTurn && task.State == model.TaskRunning {
+					task.Attempts = max(0, task.Attempts-1)
+					if err := t.Transition(task, model.TaskQueued, fmt.Sprintf("%s hit a usage limit; %s", a.Name, next), "coordinator"); err != nil {
+						return err
+					}
+				}
+				nextAgent = model.AgentWaitingLimit
+				t.Emit(model.EvAgentLimited, turn.TaskID, a.ID, a.Name, summary,
+					map[string]any{"until": until.UTC(), "known": known, "backend": a.Backend, "turn_id": turn.ID})
+			} else if ownerTurn && task.State == model.TaskRunning {
 				switch {
 				case kind == FailCancelled:
 					if run.Status != model.RunCancelling {
@@ -357,6 +386,14 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 				t.Emit(model.EvRunStatus, "", "", "coordinator", reason, map[string]any{"status": model.RunBlocked})
 			}
 		}
+		// An agent whose usage limit has reset is free again, whether or not
+		// it still has work.
+		agents, _ := t.ListAgents(c.RunID)
+		for _, a := range agents {
+			if a.State == model.AgentWaitingLimit && !now.Before(limitUntil(t, c.RunID, a.ID)) {
+				_ = t.SetAgentState(a, model.AgentIdle, "", "")
+			}
+		}
 		if run.Status != model.RunRunning {
 			return nil
 		}
@@ -451,6 +488,7 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 		tasks        []*model.Task
 		agents       []*model.Agent
 		pendingFirst = map[string]string{} // agent name -> task of first pending message
+		limited      = map[string]bool{}   // agents waiting out a usage limit
 	)
 	err := c.St.Tx(func(tx *store.Tx) error {
 		var err error
@@ -466,6 +504,9 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 		for _, a := range agents {
 			if msgs, err := tx.PendingDeliveries(c.RunID, a.Name); err == nil && len(msgs) > 0 {
 				pendingFirst[a.Name] = msgs[0].TaskID
+			}
+			if a.State == model.AgentWaitingLimit && time.Now().Before(limitUntil(tx, c.RunID, a.ID)) {
+				limited[a.ID] = true
 			}
 		}
 		return nil
@@ -497,7 +538,7 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 			continue
 		}
 		a := byID[task.OwnerAgentID]
-		if a == nil || busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped {
+		if a == nil || busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped || limited[a.ID] {
 			continue
 		}
 		if task.Attempts > 0 && strings.HasPrefix(task.StateReason, "retrying") {
@@ -520,7 +561,7 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 		out = append(out, Schedulable{AgentID: a.ID, TaskID: task.ID, Purpose: "owner", Writer: writer})
 	}
 	for _, a := range agents {
-		if busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped || a.State == model.AgentBlocked {
+		if busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped || a.State == model.AgentBlocked || limited[a.ID] {
 			continue
 		}
 		taskID, ok := pendingFirst[a.Name]

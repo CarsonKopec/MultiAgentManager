@@ -146,6 +146,8 @@ func agentMark(a *model.Agent, taskSeq int) string {
 		return st.Render("? waiting")
 	case model.AgentWaitingApproval:
 		return st.Render("! approval")
+	case model.AgentWaitingLimit:
+		return st.Render("◷ usage limit")
 	}
 	return st.Render(agentIcon(a.State) + " " + strings.ReplaceAll(string(a.State), "_", " "))
 }
@@ -173,7 +175,7 @@ func agentStyle(s model.AgentState) lipgloss.Style {
 	switch s {
 	case model.AgentRunning:
 		return sGood.Bold(true)
-	case model.AgentWaitingReply, model.AgentWaitingApproval:
+	case model.AgentWaitingReply, model.AgentWaitingApproval, model.AgentWaitingLimit:
 		return sWarn
 	case model.AgentBlocked:
 		return sBad
@@ -206,6 +208,8 @@ func agentIcon(s model.AgentState) string {
 		return "?"
 	case model.AgentWaitingApproval:
 		return "!"
+	case model.AgentWaitingLimit:
+		return "◷"
 	case model.AgentBlocked:
 		return "✗"
 	case model.AgentStopped:

@@ -54,6 +54,14 @@ func fakeClaude() {
 		return
 	}
 	emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s-claude-1", "mcp_servers": []any{map[string]any{"name": "crew", "status": "connected"}}})
+	if mode := os.Getenv("CREW_FAKE_MODE"); strings.HasPrefix(mode, "limit") {
+		// A usage limit: Claude Code reports it with a rate_limit_event,
+		// then ends the turn with the limit message, as an error or not.
+		emit(map[string]any{"type": "rate_limit_event", "session_id": "s-claude-1", "rate_limit_info": map[string]any{
+			"status": "rejected", "resetsAt": 1764950400, "rateLimitType": "five_hour"}})
+		emit(map[string]any{"type": "result", "subtype": "success", "is_error": mode == "limit", "result": "You've hit your limit · resets 3pm", "session_id": "s-claude-1"})
+		return
+	}
 	emit(map[string]any{"type": "assistant", "session_id": "s-claude-1", "message": map[string]any{"content": []any{
 		map[string]any{"type": "text", "text": "Working on: " + firstLine(in)},
 		map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__crew__run_check", "input": map[string]any{"command": "go test ./..."}},
@@ -102,6 +110,14 @@ func fakeCodex() {
 		case "turn/start":
 			logFake("turn/start", m["params"])
 			send(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "inProgress"}}})
+			if os.Getenv("CREW_FAKE_MODE") == "limit" {
+				send(map[string]any{"method": "account/rateLimits/updated", "params": map[string]any{"rateLimits": map[string]any{
+					"primary":   map[string]any{"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1764950400},
+					"secondary": map[string]any{"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1765400000}}}})
+				send(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "failed",
+					"error": map[string]any{"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}}})
+				continue
+			}
 			if os.Getenv("CREW_FAKE_MODE") == "mcpfail" {
 				send(map[string]any{"method": "mcpServer/startupStatus/updated", "params": map[string]any{"name": "crew", "status": "failed", "error": "spawn failed"}})
 				continue
@@ -257,6 +273,27 @@ func TestClaudeAdapterContract(t *testing.T) {
 	_, err = (&claudecode.Claude{}).RunTurn(ctx, request(t, &host{}, "claude-code"))
 	if adapter.KindOf(err) != "auth" {
 		t.Fatalf("auth failure must map to kind auth, got %v (%s)", err, adapter.KindOf(err))
+	}
+	// A usage limit carries the reset time from the rate_limit_event, also
+	// when the turn ends as a "success" holding only the limit message.
+	for _, mode := range []string{"limit", "limit-success"} {
+		t.Setenv("CREW_FAKE_MODE", mode)
+		_, err = (&claudecode.Claude{}).RunTurn(ctx, request(t, &host{}, "claude-code"))
+		if adapter.KindOf(err) != "quota" || !adapter.ResetAt(err, time.Now()).Equal(time.Unix(1764950400, 0)) {
+			t.Fatalf("%s: want a quota failure resetting at the event's time, got %v (%s, %v)", mode, err, adapter.KindOf(err), adapter.ResetAt(err, time.Now()))
+		}
+	}
+}
+
+// Codex's usage limit failure resets when its exhausted rate-limit window does.
+func TestCodexUsageLimit(t *testing.T) {
+	useFake(t, "codex", "CREW_CODEX_BIN")
+	t.Setenv("CREW_FAKE_MODE", "limit")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := (&codex.Codex{}).RunTurn(ctx, request(t, &host{}, "codex"))
+	if adapter.KindOf(err) != "quota" || !adapter.ResetAt(err, time.Now()).Equal(time.Unix(1764950400, 0)) {
+		t.Fatalf("want a quota failure resetting with the primary window, got %v (%s, %v)", err, adapter.KindOf(err), adapter.ResetAt(err, time.Now()))
 	}
 }
 

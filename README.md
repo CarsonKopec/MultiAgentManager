@@ -177,9 +177,11 @@ Agents beyond the first planner can answer questions and receive handoffs; the p
 
 Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its developer.
 
+**Usage limits.** When a backend refuses a turn because the account hit a usage or rate limit (Claude's five-hour or weekly limit, a Codex usage limit, an API's 429), the agent waits until the limit resets and then picks up where it stopped. Its task stays queued instead of blocking. crew takes the reset time from the backend: Claude Code's rate-limit event, Codex's rate-limit windows or an HTTP `Retry-After`. Failing that, it reads the time from the error message. A limit that gives no reset time is tried again after 1, 5, 15 and 30 minutes, then hourly, for about a day. The wait does not count toward `max_run_minutes`, and the refused turn does not count toward `max_total_turns`. The run continues only while its runner is going: the desktop app and the VS Code extension keep one running, and `crew start` waits as well. To try before the reset, retry the task (`crew retry <run> <task>`). An empty credit balance still blocks the task, because waiting does not refill it.
+
 `effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
 
-Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report`.
+Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report | lose-session | answer | limit-once | limit-long-once | limit-unknown-once`.
 
 Any agent can set `max_turn_minutes` to override `limits.max_turn_minutes` for its own turns.
 
@@ -308,7 +310,7 @@ Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extensio
 | 2. Detach and reattach during execution | Verified: runner continues without the TUI; reattach replays missed events by cursor |
 | 3. Runner killed mid-delivery / edit / publication | Restart test keeps a waiting question; deliveries re-queued; workspace state reported; push/PR reconciled before retry (publication not exercised against a live remote) |
 | 4. Duplicate delivery → single transition; correlated replies | Tested (idempotent reply; replies bound to question ids) |
-| 5. Quota, auth, incompatible, network failures | Classified to specific blocked states; auth and missing-model tests; retry and reassignment paths tested |
+| 5. Quota, auth, incompatible, network failures | Classified to specific blocked states; auth and missing-model tests; retry and reassignment paths tested. Usage limits wait for their reset and continue: tested with the mock backend and with fake Claude Code and Codex limit events; not yet seen against a live limit |
 | 6. New commit after review needs new review and checks | Implemented (gate compares worktree HEAD to the reviewed revision); approvals bound to revisions are tested |
 | 7. Cancel during a tool command | Tested: 30 s command's process tree killed, run cancelled in ~2.5 s |
 | 8. Out-of-permission tool | Tested via coordinator and via the MCP bridge; denial recorded |

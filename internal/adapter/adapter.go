@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"crew/internal/config"
 	"crew/internal/model"
@@ -117,10 +118,12 @@ type TurnResult struct {
 	FinalText     string
 }
 
-// Failure is a classified backend error.
+// Failure is a classified backend error. ResetAt is when a usage or rate
+// limit clears, for quota failures where the backend said.
 type Failure struct {
-	Kind string
-	Err  error
+	Kind    string
+	Err     error
+	ResetAt time.Time
 }
 
 func (f *Failure) Error() string { return f.Kind + ": " + f.Err.Error() }
@@ -172,7 +175,8 @@ func Classify(s string) string {
 		"could not find session", "invalid session identifier", "no previous sessions found", "no such session", "unknown session",
 		"thread not found", "no rollout found") || reLostConversation.MatchString(s):
 		return "session_lost"
-	case has("429", "rate limit", "rate_limit", "quota", "usage limit", "insufficient_quota", "credit balance", "overloaded", "resource_exhausted", "too many requests"):
+	case has("429", "rate limit", "rate_limit", "quota", "usage limit", "insufficient_quota", "credit balance", "overloaded", "resource_exhausted", "too many requests",
+		"hit your limit", "hour limit", "weekly limit", "session limit reached", "limit reached|"):
 		return "quota"
 	case has("context length", "context window", "maximum context", "too many tokens", "prompt is too long", "context_length_exceeded", "exceeds the context"):
 		return "context_exhausted"

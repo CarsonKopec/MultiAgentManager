@@ -149,6 +149,11 @@ func (r *Runner) Run(ctx context.Context) error {
 		return ErrLeaseHeld
 	}
 	defer r.St.ReleaseRunner(r.RunID, r.Instance)
+	// The run's clock runs only while a runner serves it: it stops when
+	// this runner does (or, if it dies, at its last heartbeat; see
+	// AcquireRunner), and the first scheduling pass restarts it if there
+	// is work.
+	defer r.stopClock()
 	defer r.C.Ext.Close() // stop external MCP servers
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -291,6 +296,18 @@ func (r *Runner) Run(ctx context.Context) error {
 				idleSince = time.Time{}
 			}
 		}
+	}
+}
+
+// stopClock starts the waiting clock as the runner stops, so time without a
+// runner does not count toward the run's time limit.
+func (r *Runner) stopClock() {
+	run, err := r.St.GetRun(r.RunID)
+	if err != nil || run.Status.Terminal() {
+		return
+	}
+	if err := r.C.SetWaiting(true); err != nil {
+		r.Log.Printf("waiting clock: %v", err)
 	}
 }
 

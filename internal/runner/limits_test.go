@@ -57,3 +57,42 @@ func TestWaitingForApprovalStopsTheClock(t *testing.T) {
 		t.Fatalf("waiting time %dms should include the wait for approval", run.WaitingMillis)
 	}
 }
+
+// The run's clock stops when its runner does: time with no runner does not
+// count toward the run's time limit. The next runner restarts the clock
+// once it has work.
+func TestClockStopsWithTheRunner(t *testing.T) {
+	team := mockTeam(t, "workflow:\n  approve_plan: false\n", map[string]string{"developer": "slow"})
+	h := start(t, team, "Write the mock file")
+	h.waitFor("developer working", 30*time.Second, func() bool {
+		tasks, _ := h.st.ListTasks(h.run.ID)
+		for _, task := range tasks {
+			if task.Kind == model.KindImplement && task.State == model.TaskRunning {
+				r, _ := h.st.GetRun(h.run.ID)
+				return r.WaitingAt == nil
+			}
+		}
+		return false
+	})
+	h.stop()
+	r, _ := h.st.GetRun(h.run.ID)
+	if r.WaitingAt == nil {
+		t.Fatal("the clock kept running after the runner stopped")
+	}
+	before := r.Elapsed(time.Now())
+	time.Sleep(2 * time.Second)
+	r, _ = h.st.GetRun(h.run.ID)
+	if after := r.Elapsed(time.Now()); after-before > 500*time.Millisecond {
+		t.Fatalf("elapsed went from %v to %v with no runner", before, after)
+	}
+
+	h.startRunner()
+	h.waitFor("clock running again", 30*time.Second, func() bool {
+		r, _ := h.st.GetRun(h.run.ID)
+		return r.WaitingAt == nil
+	})
+	r, _ = h.st.GetRun(h.run.ID)
+	if r.WaitingMillis < 2000 {
+		t.Fatalf("waiting time %dms should include the 2s without a runner", r.WaitingMillis)
+	}
+}

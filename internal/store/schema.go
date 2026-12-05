@@ -307,4 +307,21 @@ ALTER TABLE artifacts ADD COLUMN name TEXT NOT NULL DEFAULT '';
 ALTER TABLE runs ADD COLUMN waiting_ms INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE runs ADD COLUMN waiting_at TEXT;
 `,
+	// 4: runs started before crew kept the waiting clock counted all the
+	// time since they started, including days with no runner. Count only
+	// their turns' time: everything else becomes waiting time, and an
+	// unfinished run's waiting clock starts now (its runner is not going).
+	`
+UPDATE runs SET
+  waiting_ms = MAX(0,
+    CAST((julianday(COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) - julianday(started_at)) * 86400000 AS INTEGER)
+    - paused_ms
+    - CASE WHEN paused_at IS NOT NULL AND finished_at IS NULL
+        THEN CAST((julianday('now') - julianday(paused_at)) * 86400000 AS INTEGER) ELSE 0 END
+    - COALESCE((SELECT CAST(SUM((julianday(t.ended_at) - julianday(t.started_at)) * 86400000) AS INTEGER)
+        FROM turns t WHERE t.run_id = runs.id AND t.ended_at IS NOT NULL), 0)),
+  waiting_at = CASE WHEN finished_at IS NULL AND paused_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END
+WHERE started_at IS NOT NULL AND waiting_ms = 0 AND waiting_at IS NULL
+  AND created_at < (SELECT applied_at FROM schema_migrations WHERE version = 3);
+`,
 }

@@ -65,8 +65,13 @@ type Run struct {
 	WaitingAt     *time.Time `json:"waiting_at,omitempty"`
 }
 
+// StaleBeat is how old a runner's heartbeat gets before the runner counts
+// as gone (it beats every 5 seconds).
+const StaleBeat = 30 * time.Second
+
 // Elapsed returns the time the run's agents could work: paused and waiting
-// time are left out. It is what limits.max_run_minutes bounds.
+// time, and time with no runner, are left out. It is what
+// limits.max_run_minutes bounds.
 func (r *Run) Elapsed(now time.Time) time.Duration {
 	if r.StartedAt == nil {
 		return 0
@@ -74,6 +79,10 @@ func (r *Run) Elapsed(now time.Time) time.Duration {
 	end := now
 	if r.FinishedAt != nil {
 		end = *r.FinishedAt
+	} else if r.WaitingAt == nil && r.PausedAt == nil && r.RunnerBeat != nil && now.Sub(*r.RunnerBeat) > StaleBeat {
+		// The runner stopped without saying so (it crashed or was killed):
+		// the clock stopped with its last heartbeat.
+		end = *r.RunnerBeat
 	}
 	d := end.Sub(*r.StartedAt) - time.Duration(r.PausedMillis+r.WaitingMillis)*time.Millisecond
 	if r.PausedAt != nil && r.FinishedAt == nil {

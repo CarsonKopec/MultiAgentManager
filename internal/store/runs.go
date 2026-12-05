@@ -171,11 +171,17 @@ func (q *Q) IncRunTurns(id string) (int, error) {
 }
 
 // AcquireRunner claims the coordinator lease for a run. It succeeds when no
-// other live runner holds it (heartbeat older than staleAfter).
+// other live runner holds it (heartbeat older than staleAfter). Taking over
+// from a runner that stopped without releasing the run (it crashed or was
+// killed) starts the waiting clock at that runner's last heartbeat: the run
+// had no runner since.
 func (q *Q) AcquireRunner(id string, pid int, instance string, staleAfter time.Duration) (bool, error) {
 	cutoff := ts(time.Now().Add(-staleAfter))
-	res, err := q.exec(`UPDATE runs SET runner_pid=?, runner_instance=?, runner_beat=? WHERE id=? AND (runner_instance='' OR runner_instance=? OR runner_beat IS NULL OR runner_beat < ?)`,
-		pid, instance, ts(time.Now()), id, instance, cutoff)
+	res, err := q.exec(`UPDATE runs SET runner_pid=?, runner_instance=?, runner_beat=?,
+		waiting_at = CASE WHEN waiting_at IS NULL AND paused_at IS NULL AND finished_at IS NULL AND started_at IS NOT NULL
+			AND runner_beat IS NOT NULL AND runner_instance<>'' AND runner_instance<>? THEN runner_beat ELSE waiting_at END
+		WHERE id=? AND (runner_instance='' OR runner_instance=? OR runner_beat IS NULL OR runner_beat < ?)`,
+		pid, instance, ts(time.Now()), instance, id, instance, cutoff)
 	if err != nil {
 		return false, err
 	}

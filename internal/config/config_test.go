@@ -189,3 +189,23 @@ func TestCodeRabbitBackend(t *testing.T) {
 		t.Fatalf("a bad gate must be rejected: %v", err)
 	}
 }
+
+// Limits default high enough for real work; reports get more review
+// rounds than code, and runs pinned before max_report_revisions existed
+// get its default.
+func TestLimitDefaults(t *testing.T) {
+	team, err := Parse([]byte("schema_version: 1\nagents:\n  planner: { backend: mock, permissions: plan }\n  developer: { backend: mock, permissions: develop }\n  reviewer: { backend: mock, permissions: review }\n"), "defaults")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := team.Limits
+	if l.MaxTotalTurns != 100 || l.MaxReviewRevisions != 5 || l.ReportRevisions() != 8 || l.MaxRunMinutes != 120 || l.MaxTurnMinutes != 30 || l.MaxStepsPerTurn != 60 {
+		t.Fatalf("defaults: %+v", l)
+	}
+	if got := (Limits{MaxReviewRevisions: 3}).ReportRevisions(); got != 8 {
+		t.Errorf("a run pinned without max_report_revisions gets %d report rounds, want 8", got)
+	}
+	if got := (Limits{MaxReviewRevisions: 12}).ReportRevisions(); got != 12 {
+		t.Errorf("a higher max_review_revisions should carry over to reports, got %d", got)
+	}
+}

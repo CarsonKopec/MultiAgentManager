@@ -60,12 +60,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "max_total_turns": { "type": "integer", "minimum": 1, "default": 60 },
-        "max_review_revisions": { "type": "integer", "minimum": 1, "default": 3 },
-        "max_run_minutes": { "type": "integer", "minimum": 1, "default": 60 },
+        "max_total_turns": { "type": "integer", "minimum": 1, "default": 100 },
+        "max_review_revisions": { "type": "integer", "minimum": 1, "default": 5 },
+        "max_report_revisions": { "type": "integer", "minimum": 1, "default": 8, "description": "Review rounds on a written report; defaults to 8, or max_review_revisions if higher." },
+        "max_run_minutes": { "type": "integer", "minimum": 1, "default": 120, "description": "Time the run's agents could work; paused and waiting time, and time with no runner, do not count." },
         "question_timeout_minutes": { "type": "integer", "minimum": 1, "default": 30 },
-        "max_turn_minutes": { "type": "integer", "minimum": 1, "default": 20 },
-        "max_steps_per_turn": { "type": "integer", "minimum": 1, "default": 40 },
+        "max_turn_minutes": { "type": "integer", "minimum": 1, "default": 30 },
+        "max_steps_per_turn": { "type": "integer", "minimum": 1, "default": 60 },
         "max_idle_turns": { "type": "integer", "minimum": 1, "default": 3 },
         "max_cost_usd": { "type": "number", "minimum": 0 }
       }

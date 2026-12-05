@@ -155,14 +155,27 @@ type Execution struct {
 }
 
 type Limits struct {
-	MaxTotalTurns          int     `yaml:"max_total_turns,omitempty" json:"max_total_turns"`
-	MaxReviewRevisions     int     `yaml:"max_review_revisions,omitempty" json:"max_review_revisions"`
+	MaxTotalTurns      int `yaml:"max_total_turns,omitempty" json:"max_total_turns"`
+	MaxReviewRevisions int `yaml:"max_review_revisions,omitempty" json:"max_review_revisions"`
+	// MaxReportRevisions bounds review rounds on a written report; reviewers
+	// tend to ask for more rounds on prose, and a round costs no checks.
+	MaxReportRevisions     int     `yaml:"max_report_revisions,omitempty" json:"max_report_revisions,omitempty"`
 	MaxRunMinutes          int     `yaml:"max_run_minutes,omitempty" json:"max_run_minutes"`
 	QuestionTimeoutMinutes int     `yaml:"question_timeout_minutes,omitempty" json:"question_timeout_minutes"`
 	MaxTurnMinutes         int     `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes"`
 	MaxStepsPerTurn        int     `yaml:"max_steps_per_turn,omitempty" json:"max_steps_per_turn"`
 	MaxIdleTurns           int     `yaml:"max_idle_turns,omitempty" json:"max_idle_turns"`
 	MaxCostUSD             float64 `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
+}
+
+// ReportRevisions is the review-round limit for written reports:
+// max_report_revisions, or by default 8 (max_review_revisions if higher).
+// Runs pinned before the setting existed get the default too.
+func (l Limits) ReportRevisions() int {
+	if l.MaxReportRevisions > 0 {
+		return l.MaxReportRevisions
+	}
+	return max(8, l.MaxReviewRevisions)
 }
 
 type Inference struct {
@@ -359,12 +372,13 @@ func (t *Team) ApplyDefaults() {
 			t.setDefault(key)
 		}
 	}
-	defInt(&l.MaxTotalTurns, 60, "limits.max_total_turns")
-	defInt(&l.MaxReviewRevisions, 3, "limits.max_review_revisions")
-	defInt(&l.MaxRunMinutes, 60, "limits.max_run_minutes")
+	defInt(&l.MaxTotalTurns, 100, "limits.max_total_turns")
+	defInt(&l.MaxReviewRevisions, 5, "limits.max_review_revisions")
+	defInt(&l.MaxReportRevisions, l.ReportRevisions(), "limits.max_report_revisions")
+	defInt(&l.MaxRunMinutes, 120, "limits.max_run_minutes")
 	defInt(&l.QuestionTimeoutMinutes, 30, "limits.question_timeout_minutes")
-	defInt(&l.MaxTurnMinutes, 20, "limits.max_turn_minutes")
-	defInt(&l.MaxStepsPerTurn, 40, "limits.max_steps_per_turn")
+	defInt(&l.MaxTurnMinutes, 30, "limits.max_turn_minutes")
+	defInt(&l.MaxStepsPerTurn, 60, "limits.max_steps_per_turn")
 	defInt(&l.MaxIdleTurns, 3, "limits.max_idle_turns")
 	defInt(&t.Inference.MaxConcurrentPerOllama, 1, "inference.max_concurrent_requests_per_ollama_endpoint")
 	if t.Publish.Remote == "" {
@@ -629,7 +643,7 @@ func (t *Team) Validate() error {
 		add("execution.max_concurrent_turns must be between 1 and 16")
 	}
 	l := t.Limits
-	if l.MaxTotalTurns < 1 || l.MaxReviewRevisions < 1 || l.MaxRunMinutes < 1 || l.QuestionTimeoutMinutes < 1 {
+	if l.MaxTotalTurns < 1 || l.MaxReviewRevisions < 1 || l.MaxReportRevisions < 0 || l.MaxRunMinutes < 1 || l.QuestionTimeoutMinutes < 1 || l.MaxCostUSD < 0 {
 		add("limits: values must be positive")
 	}
 	if t.Inference.MaxConcurrentPerOllama < 1 {
@@ -865,9 +879,13 @@ func (t *Team) Effective() string {
 	line("execution.command_timeout_seconds", t.Execution.CommandTimeoutSeconds)
 	line("limits.max_total_turns", t.Limits.MaxTotalTurns)
 	line("limits.max_review_revisions", t.Limits.MaxReviewRevisions)
+	line("limits.max_report_revisions", t.Limits.ReportRevisions())
 	line("limits.max_run_minutes", t.Limits.MaxRunMinutes)
 	line("limits.question_timeout_minutes", t.Limits.QuestionTimeoutMinutes)
 	line("limits.max_turn_minutes", t.Limits.MaxTurnMinutes)
+	if t.Limits.MaxCostUSD > 0 {
+		line("limits.max_cost_usd", fmt.Sprintf("%.2f", t.Limits.MaxCostUSD))
+	}
 	line("inference.max_concurrent_requests_per_ollama_endpoint", t.Inference.MaxConcurrentPerOllama)
 	line("publish.remote", t.Publish.Remote)
 	t.effectiveMCP(line)

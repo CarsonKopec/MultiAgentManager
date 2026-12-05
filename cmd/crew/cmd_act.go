@@ -89,17 +89,18 @@ func cmdExtend(args []string) error {
 	turns := fs.Int("turns", 0, "")
 	minutes := fs.Int("minutes", 0, "")
 	revisions := fs.Int("revisions", 0, "")
+	cost := fs.Float64("cost", 0, "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || (*turns == 0 && *minutes == 0 && *revisions == 0) {
-		return usageErr("usage: crew extend <run-id> [--turns N] [--minutes M] [--revisions R]")
+	if len(pos) != 1 || (*turns == 0 && *minutes == 0 && *revisions == 0 && *cost == 0) {
+		return usageErr("usage: crew extend <run-id> [--turns N] [--minutes M] [--revisions R] [--cost USD]")
 	}
 	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("extend", map[string]any{"turns": *turns, "minutes": *minutes, "revisions": *revisions}, nil)
+		return call("extend", map[string]any{"turns": *turns, "minutes": *minutes, "revisions": *revisions, "cost_usd": *cost}, nil)
 	}, func(c *coord.Coordinator) error {
-		return c.ExtendLimits(*turns, *minutes, *revisions, "human")
+		return c.ExtendLimits(*turns, *minutes, *revisions, *cost, "human")
 	})
 	if err == nil {
 		eprintf("limits extended\n")

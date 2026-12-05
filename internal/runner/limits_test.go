@@ -27,10 +27,45 @@ func TestExtendRevisionsRequeuesBlockedTask(t *testing.T) {
 	if want := "crew extend " + h.run.ID + " --revisions"; !strings.Contains(reason, want) {
 		t.Fatalf("block reason %q should say %q", reason, want)
 	}
-	if err := h.r.C.ExtendLimits(0, 0, 1, "human"); err != nil {
+	if err := h.r.C.ExtendLimits(0, 0, 1, 0, "human"); err != nil {
 		t.Fatal(err)
 	}
 	h.waitFor("run completion after extending", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
+}
+
+// A report gets more review rounds than a code change: one stuck at the
+// code limit still completes.
+func TestReportsGetMoreReviewRounds(t *testing.T) {
+	team := mockTeam(t, "workflow:\n  approve_plan: false\nlimits:\n  max_review_revisions: 1\n", map[string]string{"developer": "report", "reviewer": "changes-once"})
+	h := start(t, team, "How could this repository be improved?")
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted || h.status() == model.RunBlocked })
+	if s := h.status(); s != model.RunCompleted {
+		h.dumpEvents()
+		t.Fatalf("run %s: the report stopped at the code review limit", s)
+	}
+}
+
+// The cost limit can be extended like the others, but only when the run
+// has one.
+func TestExtendCost(t *testing.T) {
+	h := start(t, mockTeam(t, "limits:\n  max_cost_usd: 1.5\n", nil), "Write the mock file")
+	if err := h.r.C.ExtendLimits(0, 0, 0, 2, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.r.C.Cfg.Limits.MaxCostUSD; got != 3.5 {
+		t.Fatalf("cost limit %v, want 3.5", got)
+	}
+	run, _ := h.st.GetRun(h.run.ID)
+	if !strings.Contains(string(run.ConfigJSON), `"max_cost_usd":3.5`) {
+		t.Errorf("the pinned configuration was not updated")
+	}
+	if err := h.r.C.ExtendLimits(0, 0, 0, -1, "human"); err == nil {
+		t.Error("a negative extension was accepted")
+	}
+	n := start(t, mockTeam(t, "", nil), "Write the mock file")
+	if err := n.r.C.ExtendLimits(0, 0, 0, 5, "human"); err == nil || !strings.Contains(err.Error(), "no cost limit") {
+		t.Fatalf("extending a missing cost limit: %v", err)
+	}
 }
 
 // While the run waits on the operator its clock stops, so waiting does not

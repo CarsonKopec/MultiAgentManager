@@ -183,6 +183,8 @@ export interface Snapshot {
   data_policy: string;
   execution_mode: string;
   now: string;
+  /** The time the run's limit counts: paused and waiting time left out. */
+  elapsed_ms?: number;
 }
 
 // ---- CI on the published pull request ---------------------------------------

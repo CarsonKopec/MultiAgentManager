@@ -146,11 +146,13 @@ execution:
   image: golang:1.23          # must contain your toolchain; never pulled implicitly
   max_concurrent_turns: 2
   max_writers_per_run: 1
-limits:
-  max_total_turns: 60
-  max_review_revisions: 3
-  max_run_minutes: 60
+limits:                       # the defaults
+  max_total_turns: 100
+  max_review_revisions: 5       # review rounds on a code change
+  max_report_revisions: 8       # on a written report (answers are reviewed once)
+  max_run_minutes: 120          # time the agents could work: paused and waiting time don't count
   question_timeout_minutes: 30
+  # max_cost_usd: 10            # no cost limit unless set
 ```
 
 ### Several models from one provider
@@ -169,7 +171,7 @@ workflow:
 
 Agents beyond the first planner can answer questions and receive handoffs; the pilot keeps exactly one developer (one writer per run).
 
-Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend` changes it deliberately and records the change.
+Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its developer.
 
 `effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
 

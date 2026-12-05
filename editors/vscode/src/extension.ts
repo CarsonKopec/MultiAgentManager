@@ -722,19 +722,21 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (!run) {
       return;
     }
-    const pick = await vscode.window.showQuickPick(
-      [
-        { label: "+20 turns", t: 20, m: 0, r: 0 },
-        { label: "+30 minutes", t: 0, m: 30, r: 0 },
-        { label: "+20 turns and +30 minutes", t: 20, m: 30, r: 0 },
-        { label: "+1 review revision", t: 0, m: 0, r: 1 },
-      ],
-      { placeHolder: "Extend the run's limits (a run blocked by a limit resumes)" },
-    );
+    const items = [
+      { label: "+20 turns", t: 20, m: 0, r: 0, c: 0 },
+      { label: "+30 minutes", t: 0, m: 30, r: 0, c: 0 },
+      { label: "+20 turns and +30 minutes", t: 20, m: 30, r: 0, c: 0 },
+      { label: "+1 review revision", t: 0, m: 0, r: 1, c: 0 },
+    ];
+    const cost = (await snapshot(run)).limits?.max_cost_usd;
+    if (typeof cost === "number" && cost > 0) {
+      items.push({ label: "+$5 cost limit", description: `now $${cost.toFixed(2)}`, t: 0, m: 0, r: 0, c: 5 } as (typeof items)[number]);
+    }
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: "Extend the run's limits (a run blocked by a limit resumes)" });
     if (!pick) {
       return;
     }
-    await state.client.extend(run, pick.t, pick.m, pick.r);
+    await state.client.extend(run, pick.t, pick.m, pick.r, pick.c);
     await state.afterAction(run);
   });
 

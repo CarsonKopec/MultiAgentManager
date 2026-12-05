@@ -24,6 +24,7 @@ import {
   duration,
   firstLine,
   groupByStage,
+  isAnswer,
   stageName,
   isTerminal,
   prLabel,
@@ -132,7 +133,7 @@ function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
     usage.push(`${compact(r.input_tokens + r.output_tokens)} tokens`);
   }
   const started = r.started_at ?? r.created_at;
-  const elapsed = duration(started, r.finished_at, now);
+  const elapsed = s.elapsed_ms !== undefined ? duration(new Date(0).toISOString(), new Date(s.elapsed_ms).toISOString()) : duration(started, r.finished_at, now);
   return `<header class="hero">
   <div class="hero-top">
     ${stuck ? pill("interrupted", "warn", "!") : pill(r.status, runTone(r.status), live ? "●" : "")}
@@ -304,9 +305,10 @@ function usageCard(s: Snapshot, now: number): string {
   meters.push(meter("Turns", r.total_turns, num("max_total_turns"), String(r.total_turns)));
   const start = r.started_at ?? r.created_at;
   const end = r.finished_at ? new Date(r.finished_at).getTime() : now;
-  const minutes = Math.max(0, Math.round((end - new Date(start).getTime()) / 60000));
+  // The limit counts only time the agents could work (crew's elapsed_ms).
+  const minutes = Math.max(0, Math.round((s.elapsed_ms ?? end - new Date(start).getTime()) / 60000));
   meters.push(meter("Minutes", minutes, num("max_run_minutes"), `${minutes}m`));
-  const rev = Math.max(0, ...(s.tasks ?? []).filter((t) => t.kind === "implement").map((t) => t.revision));
+  const rev = Math.max(0, ...(s.tasks ?? []).filter((t) => t.kind === "implement" && !isAnswer(t)).map((t) => t.revision));
   if (rev > 0) {
     meters.push(meter("Review rounds", rev, num("max_review_revisions"), String(rev)));
   }
@@ -429,9 +431,10 @@ function teamSections(info: TeamInfo): Section[] {
       title: "Limits",
       note: "A run that reaches a limit stops and asks you; Extend Limits continues it.",
       fields: [
-        { path: ["limits", "max_review_revisions"], label: "Review revisions", kind: "int", min: 1, help: "Review rounds a task may take before the run stops." },
+        { path: ["limits", "max_review_revisions"], label: "Review revisions", kind: "int", min: 1, help: "Review rounds a code change may take before the run stops." },
+        { path: ["limits", "max_report_revisions"], label: "Report review revisions", kind: "int", min: 1, placeholder: "8", help: "Review rounds a written report may take. Answers to questions are reviewed once." },
         { path: ["limits", "max_total_turns"], label: "Total turns", kind: "int", min: 1, help: "Agent turns across the whole run." },
-        { path: ["limits", "max_run_minutes"], label: "Run minutes", kind: "int", min: 1, help: "Wall-clock time for the run." },
+        { path: ["limits", "max_run_minutes"], label: "Run minutes", kind: "int", min: 1, help: "Time the agents could work; paused and waiting time do not count." },
         { path: ["limits", "max_cost_usd"], label: "Cost (USD)", kind: "number", min: 0, placeholder: "no limit", help: "Stop when the run's known cost passes this. Empty means no limit." },
         { path: ["limits", "max_turn_minutes"], label: "Turn minutes", kind: "int", min: 1, help: "Time one agent turn may take." },
         { path: ["limits", "max_steps_per_turn"], label: "Steps per turn", kind: "int", min: 1 },

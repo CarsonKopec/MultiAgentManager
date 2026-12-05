@@ -145,7 +145,7 @@ Act on a run (also in the TUI)
   crew task <run> <description>         add a task
   crew retry <run> <task>               requeue a blocked task
   crew reassign <run> <task> <agent>
-  crew extend <run> [--turns N] [--minutes M] [--revisions R]
+  crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]
   crew pause|resume|cancel <run> [--headless]
 
 Clean up

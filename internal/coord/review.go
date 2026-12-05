@@ -150,6 +150,15 @@ func (t *Txn) createReviewTasks(impl *model.Task, summary, patchArtifact string)
 	return out, nil
 }
 
+// revisionLimit is the review-round limit for an implementation task, and
+// its setting: reports get limits.max_report_revisions.
+func (c *Coordinator) revisionLimit(q artifactLister, task *model.Task) (int, string) {
+	if c.reportFor(q, task.CandidateCommit) != nil {
+		return c.Cfg.Limits.ReportRevisions(), "max_report_revisions"
+	}
+	return c.Cfg.Limits.MaxReviewRevisions, "max_review_revisions"
+}
+
 // panelApproved applies the review quorum to submitted verdicts.
 func panelApproved(quorum string, approvals, submitted int) bool {
 	if submitted == 0 {
@@ -431,9 +440,9 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 			Body: fb.String(), IdempotencyKey: "findings-" + r.ID}); err != nil {
 			return err
 		}
-		if parent.Revision >= c.Cfg.Limits.MaxReviewRevisions {
-			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision. For more rounds: crew extend %s --revisions 2", c.Cfg.Limits.MaxReviewRevisions, c.RunID)
-			t.Emit(model.EvLimit, parent.ID, "", "coordinator", reason, map[string]any{"limit": "max_review_revisions", "findings": merged})
+		if most, key := c.revisionLimit(t, parent); parent.Revision >= most {
+			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision. For more rounds: crew extend %s --revisions 2", most, c.RunID)
+			t.Emit(model.EvLimit, parent.ID, "", "coordinator", reason, map[string]any{"limit": key, "findings": merged})
 			out = tools.OK("Changes requested. The review revision limit is reached, so the task is blocked for a human decision. End your turn.")
 			return t.Transition(parent, model.TaskBlocked, reason, "coordinator")
 		}

@@ -384,7 +384,7 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 			res.CancelActive = activeTurns > 0
 		case c.Cfg.Limits.MaxCostUSD > 0 && run.CostKnown && run.CostUSD >= c.Cfg.Limits.MaxCostUSD:
 			limit = fmt.Sprintf("cost limit reached ($%.2f)", c.Cfg.Limits.MaxCostUSD)
-			next = "limits.max_cost_usd is set in the team file; cancel the run or start a new one"
+			next = fmt.Sprintf("to continue: crew extend %s --cost 5", c.RunID)
 			res.CancelActive = activeTurns > 0
 		}
 		if limit == "" {

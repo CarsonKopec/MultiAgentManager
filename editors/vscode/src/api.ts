@@ -284,8 +284,8 @@ export class CrewClient extends EventEmitter {
     return this.request("reassign", { run, task_id: taskId, agent });
   }
 
-  extend(run: string, turns: number, minutes: number, revisions: number): Promise<void> {
-    return this.request("extend", { run, turns, minutes, revisions });
+  extend(run: string, turns: number, minutes: number, revisions: number, costUSD = 0): Promise<void> {
+    return this.request("extend", { run, turns, minutes, revisions, cost_usd: costUSD });
   }
 
   /** The repository's team file with its effective values. */

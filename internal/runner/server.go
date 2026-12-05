@@ -61,23 +61,24 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 		return r.serveAgent(ctx, s, method, params)
 	}
 	var p struct {
-		Cursor     int64  `json:"cursor"`
-		TaskID     string `json:"task_id"`
-		Limit      int    `json:"limit"`
-		ID         string `json:"id"`
-		Offset     int    `json:"offset"`
-		To         string `json:"to"`
-		Text       string `json:"text"`
-		Key        string `json:"key"`
-		QuestionID string `json:"question_id"`
-		ApprovalID string `json:"approval_id"`
-		Approve    bool   `json:"approve"`
-		Note       string `json:"note"`
-		Edited     string `json:"edited"`
-		Agent      string `json:"agent"`
-		Turns      int    `json:"turns"`
-		Minutes    int    `json:"minutes"`
-		Revisions  int    `json:"revisions"`
+		Cursor     int64   `json:"cursor"`
+		TaskID     string  `json:"task_id"`
+		Limit      int     `json:"limit"`
+		ID         string  `json:"id"`
+		Offset     int     `json:"offset"`
+		To         string  `json:"to"`
+		Text       string  `json:"text"`
+		Key        string  `json:"key"`
+		QuestionID string  `json:"question_id"`
+		ApprovalID string  `json:"approval_id"`
+		Approve    bool    `json:"approve"`
+		Note       string  `json:"note"`
+		Edited     string  `json:"edited"`
+		Agent      string  `json:"agent"`
+		Turns      int     `json:"turns"`
+		Minutes    int     `json:"minutes"`
+		Revisions  int     `json:"revisions"`
+		CostUSD    float64 `json:"cost_usd"`
 		// Documents are files the operator referenced with @path.
 		Documents []docref.Doc `json:"documents"`
 	}
@@ -131,7 +132,7 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 	case "reassign":
 		return nil, r.C.Reassign(p.TaskID, p.Agent, actor)
 	case "extend":
-		err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, actor)
+		err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, p.CostUSD, actor)
 		r.wake()
 		return nil, err
 	case "active":

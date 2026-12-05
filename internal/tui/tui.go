@@ -815,6 +815,9 @@ func (m *Model) openPalette() {
 		{"Extend limits (+20 turns, +30 minutes, +1 review revision)", func(m *Model) tea.Cmd {
 			return m.call("extend", map[string]any{"turns": 20, "minutes": 30, "revisions": 1}, "limits extended")
 		}},
+		{"Extend the cost limit (+$5)", func(m *Model) tea.Cmd {
+			return m.call("extend", map[string]any{"cost_usd": 5}, "cost limit raised by $5")
+		}},
 		{"Export run to JSON", func(m *Model) tea.Cmd {
 			p := filepath.Join(m.opts.Home, "runs", m.opts.RunID, "export-"+time.Now().Format("150405")+".json")
 			return m.exportRun(p)

@@ -199,13 +199,27 @@ func (c *Coordinator) Reassign(ref, to, actor string) error {
 // updated and the change recorded. What the limits stopped carries on: a
 // blocked run resumes, and with more review revisions a task stopped at the
 // old limit goes back to its developer.
-func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) error {
+func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, costUSD float64, actor string) error {
+	if turns < 0 || minutes < 0 || revisions < 0 || costUSD < 0 {
+		return errors.New("limits can only be extended, not reduced")
+	}
+	if costUSD > 0 && c.Cfg.Limits.MaxCostUSD <= 0 {
+		return errors.New("this run has no cost limit (limits.max_cost_usd is not set), so there is none to extend")
+	}
 	return c.Update(func(t *Txn) error {
-		oldRevisions := c.Cfg.Limits.MaxReviewRevisions
-		c.Cfg.Limits.MaxTotalTurns += turns
-		c.Cfg.Limits.MaxRunMinutes += minutes
-		c.Cfg.Limits.MaxReviewRevisions += revisions
-		c.Cfg.Sources["limits.max_total_turns"] = "extended by " + actor
+		l := &c.Cfg.Limits
+		oldReview, oldReport := l.MaxReviewRevisions, l.ReportRevisions()
+		l.MaxTotalTurns += turns
+		l.MaxRunMinutes += minutes
+		l.MaxReviewRevisions += revisions
+		l.MaxReportRevisions = oldReport + revisions
+		l.MaxCostUSD += costUSD
+		for key, n := range map[string]float64{"limits.max_total_turns": float64(turns), "limits.max_run_minutes": float64(minutes),
+			"limits.max_review_revisions": float64(revisions), "limits.max_report_revisions": float64(revisions), "limits.max_cost_usd": costUSD} {
+			if n > 0 {
+				c.Cfg.Sources[key] = "extended by " + actor
+			}
+		}
 		b, _, err := c.Cfg.Snapshot()
 		if err != nil {
 			return err
@@ -213,16 +227,28 @@ func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) 
 		if err := t.SetRunConfig(c.RunID, b); err != nil {
 			return err
 		}
-		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: +%d turns, +%d minutes, +%d review revisions", actor, turns, minutes, revisions),
-			map[string]any{"max_total_turns": c.Cfg.Limits.MaxTotalTurns, "max_run_minutes": c.Cfg.Limits.MaxRunMinutes, "max_review_revisions": c.Cfg.Limits.MaxReviewRevisions})
+		what := fmt.Sprintf("+%d turns, +%d minutes, +%d review revisions", turns, minutes, revisions)
+		if costUSD > 0 {
+			what += fmt.Sprintf(", +$%.2f cost (now $%.2f)", costUSD, l.MaxCostUSD)
+		}
+		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: %s", actor, what),
+			map[string]any{"max_total_turns": l.MaxTotalTurns, "max_run_minutes": l.MaxRunMinutes, "max_review_revisions": l.MaxReviewRevisions,
+				"max_report_revisions": l.MaxReportRevisions, "max_cost_usd": l.MaxCostUSD})
 		if revisions > 0 {
 			tasks, err := t.ListTasks(c.RunID)
 			if err != nil {
 				return err
 			}
 			for _, task := range tasks {
-				if task.Kind != model.KindImplement || task.State != model.TaskBlocked ||
-					task.Revision < oldRevisions || task.Revision >= c.Cfg.Limits.MaxReviewRevisions {
+				if task.Kind != model.KindImplement || task.State != model.TaskBlocked {
+					continue
+				}
+				// Only tasks stopped at their revision limit go back.
+				old, now := oldReview, l.MaxReviewRevisions
+				if c.reportFor(t, task.CandidateCommit) != nil {
+					old, now = oldReport, l.MaxReportRevisions
+				}
+				if task.Revision < old || task.Revision >= now {
 					continue
 				}
 				task.IdleTurns, task.Attempts = 0, 0

@@ -27,6 +27,9 @@ type Snapshot struct {
 	DataPolicy string            `json:"data_policy"`
 	ExecMode   string            `json:"execution_mode"`
 	Now        time.Time         `json:"now"`
+	// ElapsedMS is the time limits.max_run_minutes counts (see
+	// model.Run.Elapsed): paused and waiting time are left out.
+	ElapsedMS int64 `json:"elapsed_ms"`
 }
 
 // BuildSnapshot reads the current state of a run from the store.
@@ -54,6 +57,7 @@ func BuildSnapshot(q *store.Q, runID string) (*Snapshot, error) {
 	}
 	_ = json.Unmarshal(s.Run.ConfigJSON, &cfg)
 	s.DataPolicy, s.ExecMode, s.Limits = cfg.DataPolicy, cfg.Execution.Mode, cfg.Limits
+	s.ElapsedMS = s.Run.Elapsed(s.Now).Milliseconds()
 	s.Run.ConfigJSON = nil
 	return s, nil
 }

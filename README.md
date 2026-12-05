@@ -82,11 +82,18 @@ State is always shown as text labels, not only color. Untrusted output (model te
 | `crew logs <run> [--follow] [--json] [--task N]` | Ordered event log |
 | `crew pause / resume / cancel <run>` | Run control; `resume` reconciles interrupted work |
 | `crew export <run> --format json [-o f]` | Redacted, revision-linked export |
+| `crew delete <run>…`, `crew prune [--older-than 7d] [--all]` | Remove runs: worktree, checkouts, logs and records. Reviewed reports and answers are kept in `.crew/reports`; see [Cleaning up runs](#cleaning-up-runs) |
 | `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
 | `crew api` | JSON-lines API on stdin/stdout for editor integrations (used by the VS Code extension) |
+
+### Cleaning up runs
+
+Every run leaves a `crew/<run>` branch, a worktree, snapshot and review checkouts under `.crew/runs/<run>`, and its records in `.crew/crew.db`. `crew prune` removes this repository's finished runs (completed, failed or cancelled); `--older-than 7d` keeps recent ones and `--all` covers every repository crew knows. It lists the runs and asks first; `--dry-run` only lists them, and `--yes` skips the question. `crew delete <run>…` removes specific runs; a run that has not finished needs `--force`, and a run a runner is serving is never removed.
+
+Each reviewed report or answer is kept as `.crew/reports/<run>.md` (skip with `--no-reports`), and `--export DIR` writes each run's full JSON export there first. A run's branch is deleted only when that loses nothing: it changes no files (a report or answer), or its commits are merged into your checked-out branch or on a remote. Otherwise the branch stays and crew says so; `--delete-branches` deletes it anyway. In VS Code, finished runs have **Delete Run…** in their context menu.
 
 ### VS Code extension
 

@@ -71,6 +71,10 @@ func run(args []string) int {
 		err = cmdTaskOp(cmd, rest)
 	case "extend":
 		err = cmdExtend(rest)
+	case "delete":
+		err = cmdDelete(rest)
+	case "prune":
+		err = cmdPrune(rest)
 	case "migrate":
 		err = cmdMigrate(rest)
 	case "config":
@@ -143,6 +147,15 @@ Act on a run (also in the TUI)
   crew reassign <run> <task> <agent>
   crew extend <run> [--turns N] [--minutes M] [--revisions R]
   crew pause|resume|cancel <run> [--headless]
+
+Clean up
+  crew delete <run>... [--force] [--delete-branch] [--no-reports] [--export DIR] [--dry-run]
+                                        remove runs: worktree, checkouts, logs and records
+  crew prune [--older-than 7d] [--all] [--delete-branches] [--no-reports] [--export DIR] [--dry-run] [--yes]
+                                        remove this repository's finished runs
+                                        Reviewed reports and answers are kept in .crew/reports.
+                                        A branch with commits that are not merged or pushed is
+                                        kept unless --delete-branches.
 
 Set up
   crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]

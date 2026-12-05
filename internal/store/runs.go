@@ -148,6 +148,19 @@ func (q *Q) SetRunWaiting(id string, waiting bool) error {
 	return q.execOne(`UPDATE runs SET waiting_at=NULL, waiting_ms=waiting_ms+? WHERE id=?`, add, id)
 }
 
+// DeleteRun removes a run's records: its tasks, conversations, events and
+// everything else that refers to it.
+func (q *Q) DeleteRun(id string) error {
+	res, err := q.exec(`DELETE FROM runs WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return fmt.Errorf("run %s not found", id)
+	}
+	return nil
+}
+
 func (q *Q) SetRunConfig(id string, cfg []byte) error {
 	return q.execOne(`UPDATE runs SET config_json=? WHERE id=?`, string(cfg), id)
 }

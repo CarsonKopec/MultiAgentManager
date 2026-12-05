@@ -9,6 +9,7 @@ import type {
   AgentEvent,
   Artifact,
   DiffView,
+  RemovedRun,
   RunSummary,
   Snapshot,
   StartResult,
@@ -264,6 +265,11 @@ export class CrewClient extends EventEmitter {
 
   decide(run: string, approvalId: string, approve: boolean, note = "", edited = ""): Promise<void> {
     return this.request("decide", { run, approval_id: approvalId, approve, note, edited });
+  }
+
+  /** Removes a finished run; its reviewed reports are kept in .crew/reports. */
+  deleteRun(run: string, deleteBranch = false): Promise<RemovedRun> {
+    return this.request("delete_run", { run, delete_branch: deleteBranch }, 120_000);
   }
 
   control(run: string, action: "pause" | "resume" | "cancel"): Promise<void> {

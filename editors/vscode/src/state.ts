@@ -137,6 +137,13 @@ export class CrewState implements vscode.Disposable {
     return p;
   }
 
+  /** Drops a deleted run and reloads the run list. */
+  async forget(run: string): Promise<void> {
+    this.live.delete(run);
+    this.snapshots.delete(run);
+    await this.refreshRuns();
+  }
+
   /** Refreshes a run after an operation that may have started its runner. */
   async afterAction(run: string): Promise<void> {
     this.live.delete(run);

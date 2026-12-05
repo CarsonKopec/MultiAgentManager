@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"time"
 
 	"crew/internal/config"
@@ -98,42 +97,9 @@ func printRunDetail(st *store.Store, s *runner.Status) {
 	}
 }
 
-// deliverable is a reviewed report or answer: the run's written result.
-type deliverable struct {
-	*model.Artifact
-	Kind  string // report or answer
-	Label string // how review left it
-}
-
-// approvedReports returns the reports and answers accepted by review, in
-// task order. An answer whose reviewers added notes is the annotated copy.
-func approvedReports(st *store.Store, runID string) []deliverable {
-	tasks, _ := st.ListTasks(runID)
-	arts, _ := st.ListArtifacts(runID)
-	var out []deliverable
-	for _, t := range tasks {
-		if t.Kind != model.KindImplement || t.ReviewedCommit == "" {
-			continue
-		}
-		var last *model.Artifact
-		for _, a := range arts {
-			if a.Kind == "report" && a.Revision == t.ReviewedCommit {
-				last = a
-			}
-		}
-		if last == nil {
-			continue
-		}
-		d := deliverable{Artifact: last, Kind: "report", Label: "approved"}
-		if strings.HasPrefix(t.Title, "Answer: ") {
-			d.Kind, d.Label = "answer", "approved"
-			if strings.Contains(t.StateReason, "notes") {
-				d.Label = "reviewed once, with reviewer notes"
-			}
-		}
-		out = append(out, d)
-	}
-	return out
+// approvedReports returns the reports and answers accepted by review.
+func approvedReports(st *store.Store, runID string) []runner.Deliverable {
+	return runner.Deliverables(st, runID)
 }
 
 func cmdLogs(args []string) error {
@@ -194,6 +160,31 @@ func cmdLogs(args []string) error {
 
 // ---- export -------------------------------------------------------------
 
+// exportRun renders a run's full record as JSON, redacted like persisted
+// logs.
+func exportRun(st *store.Store, run *model.Run) ([]byte, error) {
+	e, err := coord.BuildExport(&st.Q, run.ID)
+	if err != nil {
+		return nil, err
+	}
+	red := redact.New()
+	if cfg, err := config.FromSnapshot(run.ConfigJSON); err == nil {
+		for _, a := range cfg.Agents {
+			if a.APIKeyEnv != "" {
+				red.AddEnv(a.APIKeyEnv)
+			}
+		}
+		if cfg.Publish.TokenEnv != "" {
+			red.AddEnv(cfg.Publish.TokenEnv)
+		}
+	}
+	b, err := json.MarshalIndent(e, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return red.Bytes(b), nil
+}
+
 func cmdExport(args []string) error {
 	fs := flag.NewFlagSet("export", flag.ContinueOnError)
 	format := fs.String("format", "json", "")
@@ -213,27 +204,10 @@ func cmdExport(args []string) error {
 		return err
 	}
 	defer st.Close()
-	e, err := coord.BuildExport(&st.Q, run.ID)
+	b, err := exportRun(st, run)
 	if err != nil {
 		return err
 	}
-	// Exports follow the same redaction rules as persisted logs.
-	red := redact.New()
-	if cfg, err := config.FromSnapshot(run.ConfigJSON); err == nil {
-		for _, a := range cfg.Agents {
-			if a.APIKeyEnv != "" {
-				red.AddEnv(a.APIKeyEnv)
-			}
-		}
-		if cfg.Publish.TokenEnv != "" {
-			red.AddEnv(cfg.Publish.TokenEnv)
-		}
-	}
-	b, err := json.MarshalIndent(e, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = red.Bytes(b)
 	if *out == "" {
 		os.Stdout.Write(b)
 		fmt.Println()
@@ -242,6 +216,6 @@ func cmdExport(args []string) error {
 	if err := os.WriteFile(*out, b, 0o600); err != nil {
 		return err
 	}
-	eprintf("exported %s to %s (%d events, %d checks)\n", run.ID, *out, len(e.Events), len(e.Checks))
+	eprintf("exported %s to %s (%s)\n", run.ID, *out, humanSize(int64(len(b))))
 	return nil
 }

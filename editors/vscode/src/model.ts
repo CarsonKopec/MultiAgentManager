@@ -522,6 +522,14 @@ export function serverEnvRefs(s: MCPServer): string[] {
   return out;
 }
 
+/** What deleting a run removed and kept (runner.Removed). */
+export interface RemovedRun {
+  run: Run;
+  reports?: string[];
+  kept_branch?: string;
+  bytes: number;
+}
+
 /** A run as `crew api runs` lists it (runner.Status). */
 export interface RunSummary {
   run: Run;

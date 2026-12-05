@@ -46,6 +46,7 @@ const stateIgnore = `# crew's state for this repository: the run database (chats
 crew.db
 crew.db-*
 runs/
+reports/
 .gitignore
 `
 

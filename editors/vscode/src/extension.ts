@@ -672,6 +672,29 @@ export function activate(ctx: vscode.ExtensionContext): void {
     });
   }
 
+  reg("crew.deleteRun", async (n?: Node) => {
+    const run = await pickRun(n, (r) => isTerminal(r.status));
+    if (!run) {
+      return;
+    }
+    const ok = await vscode.window.showWarningMessage(
+      `Delete run ${run}?`,
+      {
+        modal: true,
+        detail:
+          "Its worktree, checkouts, logs and records are deleted. Reviewed reports and answers are kept in .crew/reports. Its branch is kept if it has commits that are not merged or pushed.",
+      },
+      "Delete Run",
+    );
+    if (ok !== "Delete Run") {
+      return;
+    }
+    const res = await state.client.deleteRun(run);
+    await state.forget(run);
+    const notes = [...(res.reports ?? []).map((p) => `kept ${p}`), ...(res.kept_branch ? [`kept branch: ${res.kept_branch}`] : [])];
+    void vscode.window.showInformationMessage(`crew: deleted ${run}${notes.length ? ` (${notes.join("; ")})` : ""}.`);
+  });
+
   reg("crew.retry", async (n?: Node) => {
     if (n?.kind !== "task") {
       return;

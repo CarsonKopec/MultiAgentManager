@@ -202,6 +202,80 @@ func (m *Manager) forget(ctx context.Context, path string) bool {
 	return removed
 }
 
+// Destroy removes every checkout the run made (its worktree, snapshot and
+// review checkouts) and then the run directory. Only worktrees registered
+// under the run directory are touched; the run's branch is kept.
+func (m *Manager) Destroy(ctx context.Context) error {
+	if out, err := Git(ctx, m.Repo, "worktree", "list", "--porcelain"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			p, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree ")
+			if !ok {
+				continue
+			}
+			p = filepath.Clean(filepath.FromSlash(p))
+			if !inside(m.RunDir, p) {
+				continue
+			}
+			m.Remove(ctx, p)
+			if _, err := os.Stat(p); err == nil {
+				m.forget(ctx, p)
+			}
+		}
+	}
+	if err := os.RemoveAll(m.RunDir); err != nil {
+		return err
+	}
+	_, _ = Git(ctx, m.Repo, "worktree", "prune")
+	return nil
+}
+
+// inside reports whether p is inside dir (not dir itself), ignoring case
+// on Windows.
+func inside(dir, p string) bool {
+	if runtime.GOOS == "windows" {
+		dir, p = strings.ToLower(dir), strings.ToLower(p)
+	}
+	rel, err := filepath.Rel(filepath.Clean(dir), p)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// UnsavedWork says why deleting the run's branch would lose work: it has
+// commits that change files and are neither merged into the repository's
+// checked-out branch nor on a remote. It returns "" when deleting the
+// branch loses nothing (or there is no branch).
+func (m *Manager) UnsavedWork(ctx context.Context) string {
+	tip, err := Git(ctx, m.Repo, "rev-parse", "--verify", "-q", "refs/heads/"+m.Branch)
+	if err != nil || tip == "" {
+		return ""
+	}
+	if m.Base != "" {
+		if diff, err := Git(ctx, m.Repo, "diff", "--stat", m.Base, tip); err == nil && strings.TrimSpace(diff) == "" {
+			return "" // only reports and answers: empty commits
+		}
+	}
+	if _, err := Git(ctx, m.Repo, "merge-base", "--is-ancestor", tip, "HEAD"); err == nil {
+		return ""
+	}
+	if r, err := Git(ctx, m.Repo, "branch", "-r", "--contains", tip); err == nil && strings.TrimSpace(r) != "" {
+		return ""
+	}
+	if m.Base != "" {
+		if n, err := Git(ctx, m.Repo, "rev-list", "--count", m.Base+".."+tip); err == nil {
+			return fmt.Sprintf("%s has %s commit(s) that are not merged or pushed", m.Branch, n)
+		}
+	}
+	return fmt.Sprintf("%s has commits that are not merged or pushed", m.Branch)
+}
+
+// DeleteBranch deletes the run's branch, if it still exists.
+func (m *Manager) DeleteBranch(ctx context.Context) error {
+	if _, err := Git(ctx, m.Repo, "rev-parse", "--verify", "-q", "refs/heads/"+m.Branch); err != nil {
+		return nil
+	}
+	_, err := Git(ctx, m.Repo, "branch", "-D", m.Branch)
+	return err
+}
+
 // Remove deletes an isolated checkout.
 func (m *Manager) Remove(ctx context.Context, path string) {
 	if _, err := Git(ctx, m.Repo, "worktree", "remove", "--force", path); err != nil {

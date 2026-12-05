@@ -150,6 +150,8 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		}
 		s.mu.Unlock()
 		return nil, nil
+	case "delete_run":
+		return s.deleteRun(params)
 	case "subscribe", "tools/list", "tools/call", "policy/decide":
 		return nil, fmt.Errorf("%s is not available through crew api", method)
 	}
@@ -209,6 +211,30 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return err
 	})
 	return out, err
+}
+
+// deleteRun removes a finished run, keeping its reviewed reports (see
+// crew delete).
+func (s *apiServer) deleteRun(params json.RawMessage) (any, error) {
+	var p struct {
+		Run          string `json:"run"`
+		DeleteBranch bool   `json:"delete_branch"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		return nil, fmt.Errorf("invalid params: %w", err)
+	}
+	run, dir, err := locateRun(p.Run)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	delete(s.watching, run.ID)
+	if cl := s.clients[run.ID]; cl != nil {
+		cl.Close()
+		delete(s.clients, run.ID)
+	}
+	s.mu.Unlock()
+	return removeOne(dir, run, cleanFlags{deleteBranches: p.DeleteBranch})
 }
 
 // resolve accepts a full run id or a unique prefix.

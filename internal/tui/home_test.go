@@ -179,3 +179,25 @@ func TestHomeOffersToResumeOrCancelAnInterruptedRun(t *testing.T) {
 		t.Fatalf("cancelled %q, flash %q", cancelled, m.flash)
 	}
 }
+
+// A team that runs agent commands on the host says so under the team line.
+func TestHomeWarnsAboutTheHostShell(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(t.TempDir(), "crew.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	warn := "agent commands run directly on this machine, with no sandbox"
+	opts := HomeOptions{Dir: root, RepoRoot: root, Store: st,
+		Team: func() TeamInfo { return TeamInfo{File: "team.yaml", Summary: "planner mock", Warning: warn} }}
+	m := &homeModel{opts: opts, ta: textarea.New(), ac: newAtComplete(root, root), team: opts.Team()}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	if v := m.View(); !strings.Contains(v, "! "+warn) {
+		t.Fatalf("the warning is missing:\n%s", v)
+	}
+	m.team.Warning = ""
+	if v := m.View(); strings.Contains(v, warn) {
+		t.Fatalf("a warning shows without one:\n%s", v)
+	}
+}

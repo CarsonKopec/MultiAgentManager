@@ -159,7 +159,7 @@ Clean up
 
 Set up
   crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]
-  crew doctor [--team team.yaml] [--online] [--json]
+  crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
   crew config [--team team.yaml]        effective configuration and where each value comes from
   crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into
                                         their repositories' .crew folders

@@ -396,6 +396,9 @@ func cmdHome() error {
 			info.Agents = append(info.Agents, tui.TeamAgent{Name: n, Role: a.Role, Backend: a.Backend, Model: a.Model})
 		}
 		info.Summary = strings.Join(parts, " · ")
+		if t.Execution.Mode == "local" {
+			info.Warning = "agent commands run directly on this machine, with no sandbox (execution.mode: local); crew doctor shows how to use containers"
+		}
 		return info
 	}
 	opts := tui.HomeOptions{

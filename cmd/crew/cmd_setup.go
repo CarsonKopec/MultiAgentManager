@@ -6,9 +6,11 @@ import (
 	"context"
 	"crew/internal/config"
 	"crew/internal/doctor"
+	"crew/internal/execm"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -65,11 +67,65 @@ func cmdConfig(args []string) error {
 	return nil
 }
 
+// switchToContainers sets a team file's execution to container mode with an
+// image, keeping its comments and layout, and says how to get the image.
+func switchToContainers(ctx context.Context, path, image string) error {
+	if err := execm.ContainerAvailable(ctx); err != nil {
+		return fmt.Errorf("%v: start Docker first, then run this again", err)
+	}
+	why := "--image"
+	if image == "" {
+		root := filepath.Dir(path)
+		if abs, err := filepath.Abs(path); err == nil {
+			if r := gitRoot(filepath.Dir(abs)); r != "" {
+				root = r
+			}
+		}
+		image, why = doctor.SuggestImage(root)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	out, err := containerTeam(data, path, image)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("%s now runs agent commands in containers (execution.mode: container, image %s from %s).\n", path, image, why)
+	fmt.Println("The image must contain your build tools; change execution.image if it does not. Runs already started keep their settings.")
+	if !execm.ImagePresent(ctx, image) {
+		fmt.Printf("crew never pulls images itself. Pull this one first: docker pull %s\n", image)
+	}
+	fmt.Println()
+	return nil
+}
+
+// containerTeam returns a team file's text set to container mode with an
+// image, refusing a result that would not validate.
+func containerTeam(data []byte, path, image string) ([]byte, error) {
+	if strings.TrimSpace(image) == "" {
+		return nil, usageErr("--image needs an image name, such as golang:1.24")
+	}
+	out, err := config.Edit(data, []config.Change{{Path: []string{"execution", "mode"}, Value: "container"}, {Path: []string{"execution", "image"}, Value: image}})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := config.Parse(out, path); err != nil {
+		return nil, fmt.Errorf("the changed team file would not be valid: %w", err)
+	}
+	return out, nil
+}
+
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	team := fs.String("team", "", "")
 	online := fs.Bool("online", false, "")
 	asJSON := fs.Bool("json", false, "")
+	useContainers := fs.Bool("use-containers", false, "")
+	image := fs.String("image", "", "")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -78,6 +134,14 @@ func cmdDoctor(args []string) error {
 	if path == "" {
 		if _, err := os.Stat(defaultTeamFile()); err == nil {
 			path = defaultTeamFile()
+		}
+	}
+	if *useContainers {
+		if path == "" {
+			return usageErr("--use-containers changes a team file; none found here (pass --team)")
+		}
+		if err := switchToContainers(context.Background(), path, *image); err != nil {
+			return err
 		}
 	}
 	if path != "" {

@@ -45,6 +45,7 @@ type TeamInfo struct {
 	Summary string      // one line: agents with backends and models
 	Agents  []TeamAgent // the same, for the team table
 	Problem string      // why a run cannot start, if anything
+	Warning string      // a risk worth seeing before starting, such as no sandbox
 	Missing bool        // no team file: offer the presets
 }
 
@@ -438,11 +439,21 @@ func (m *homeModel) renderCompose(w int) string {
 		boxPart{title: "Team · " + m.team.File, right: sDim.Render("ctrl+r reloads"), lines: team})
 }
 
-// teamRows lists the agents in columns: name, backend and model.
+// teamRows lists the agents in columns: name, backend and model, then any
+// warning about the team.
 func (m *homeModel) teamRows(w int) []string {
 	if m.team.Problem != "" {
 		return []string{sBad.Render(sanitize.OneLine(m.team.Problem, w))}
 	}
+	out := m.agentRows(w)
+	if m.team.Warning != "" {
+		out = append(out, sWarn.Render(sanitize.OneLine("! "+m.team.Warning, w)))
+	}
+	return out
+}
+
+// agentRows lists the team's agents, or its summary when it has none listed.
+func (m *homeModel) agentRows(w int) []string {
 	if len(m.team.Agents) == 0 {
 		return []string{sDim.Render(sanitize.OneLine(m.team.Summary, w))}
 	}

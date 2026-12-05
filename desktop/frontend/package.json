@@ -1,0 +1,20 @@
+{
+  "name": "crew-desktop-frontend",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The crew desktop app's page: sidebar, project home and views, around the VS Code extension's run dashboard and team editor.",
+  "scripts": {
+    "build": "node build.mjs",
+    "watch": "node build.mjs --watch",
+    "check": "tsc --noEmit -p . && tsc --noEmit -p test",
+    "test": "node build.mjs --test && node --test out-test/*.mjs"
+  },
+  "dependencies": {
+    "marked": "^18.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.28.2",
+    "typescript": "~5.9.3"
+  }
+}

@@ -113,6 +113,10 @@ Each reviewed report or answer is kept as `.crew/reports/<run>.md` (skip with `-
 
 It talks to `crew api` and never resumes a stopped run on its own; a runner starts only when you act on the run. `crew api` also serves `team` and `set_team`, which read the team file with each value's source and change values in place (comments and formatting stay; an invalid result or a file that changed since it was read is refused). To build the extension: `cd editors/vscode`, `npm install`, `npm run compile`, then press F5 in VS Code. `npm run package` makes a `.vsix`.
 
+### Desktop app
+
+[`desktop`](desktop/README.md) is a desktop app for Windows, macOS and Linux with the same run dashboard and team settings as the VS Code extension, plus a sidebar of your repositories and runs, a **Needs you** list with Approve / Reject / Reply, a page to start runs with `@path` attachments, rendered plans, conversations, reports and diffs, `crew doctor` as **Check setup**, and notifications. It talks to `crew api` and ships with the crew CLI inside it. Its archives are built by the [desktop workflow](.github/workflows/desktop.yml), or locally with `desktop/package.sh` (needs the Wails CLI; see [desktop/README.md](desktop/README.md)).
+
 ### CI (Jenkins etc.)
 
 `crew run --headless --json` coordinates in the foreground, streams events as JSON lines and exits with:
@@ -290,7 +294,7 @@ flowchart TD
 * **Ollama**: per-endpoint concurrency limit (default 1, queued requests cancellable), probes for endpoint health, installed model and digest, tool capability and context length, plus an optional tool-call probe (`doctor --online`). Models are never pulled implicitly. Context construction reserves room for tool schemas and output; exhaustion, missing models, OOM and malformed tool calls become specific, recoverable blocked states.
 * **`data_policy: local_only`** rejects cloud backends, non-loopback endpoints (unless listed in `inference.approved_local_endpoints`), publication and container network access at validation time, and is re-checked before execution. The runner never escalates a local task to a cloud model.
 
-Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extension), `internal/integrations` (external MCP servers), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
+Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extension), `desktop` (desktop app, its own Go module), `internal/integrations` (external MCP servers), `internal/coord` (coordinator), `internal/runner` (scheduler, socket server, recovery), `internal/adapter/*` (backends), `internal/tui`, `internal/store` (SQLite + migrations), `internal/workspace` (git), `internal/execm` (process trees, containers), `internal/mcpbridge`, `internal/config` (+ `schema.json`), `internal/redact`, `internal/sanitize`, `internal/doctor`.
 
 ## Verification status
 
@@ -319,5 +323,6 @@ Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extensio
 | CI watching and CI fixes | Tested end to end against a fake `gh` and a local bare remote: a failing check becomes an approval, then a "Fix CI" task that is reviewed and pushed to the same pull request and watched again; declining finishes the run; CodeRabbit app comments on the pull request reach the developer. Not run against real GitHub Actions or the CodeRabbit GitHub app |
 | CodeRabbit reviewer | Contract-tested against a fake `coderabbit` CLI that emits the documented `--agent` JSON events (findings and the gate, clean approval, sign-in and skipped-review failures, detached checkouts). Not run against the real CodeRabbit service |
 | `crew api` and the VS Code extension | The extension's API client is tested against a real `crew api` with a scripted team (start with `@file`, live events, plan approval, reply, completion, offline reads) and with team file edits (comments and CRLF kept, stale hash and invalid values refused, reset to default). The dashboard and settings pages are unit-tested and were checked in a browser with sample data; the extension has not been exercised in a running VS Code |
+| Desktop app | The `crew api` bridge is tested against a fake `crew api` process (concurrent calls, pushed events, timeouts, a crash mid-request and restart); finding crew, links, shell-environment parsing, the command allowlist and settings are unit-tested, as are markdown safety, paths, diffs and run states in the frontend. Built and packaged on Windows and checked against real runs in the dev server's browser view (dashboard, documents, team settings, `crew doctor`, the new-run composer). The macOS and Linux builds are made by CI and have not been run by hand |
 
 Not yet done (and honest about it): live qualification of Gemini CLI, Grok and Ollama (not installed / no key on the build machine); container execution was implemented but not exercised (Docker daemon was not running); a central tamper-resistant audit service, remote runners and multi-organization features are later milestones in the spec.

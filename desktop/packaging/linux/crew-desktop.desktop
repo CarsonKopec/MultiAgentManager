@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=crew
+GenericName=AI agent teams
+Comment=Supervise teams of AI agents working on your repositories
+Exec=crew-desktop
+Icon=crew-desktop
+Terminal=false
+Categories=Development;
+StartupWMClass=crew

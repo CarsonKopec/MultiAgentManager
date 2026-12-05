@@ -768,3 +768,12 @@ export const COMPOSER = `<div id="composer" class="composer hidden" role="region
   </div>
 </div>
 <div id="toast" class="toast" role="status"></div>`;
+
+/** The team page's save bar (outside <main>, so redraws keep it). */
+export const SAVE_BAR = `<div id="savebar" class="savebar" role="region" aria-label="Unsaved changes">
+  <span id="dirty-count"></span><span class="grow"></span>
+  <span class="muted small">Ctrl+S saves</span>
+  <button id="discard" class="btn ghost">Discard</button>
+  <button id="save" class="btn primary">Save</button>
+</div>
+<div id="toast" class="toast" role="status"></div>`;

@@ -1,0 +1,85 @@
+# crew desktop
+
+A desktop app for crew on Windows, macOS and Linux. It shows every repository you use crew in and its runs, and lets you supervise them without a terminal or an editor:
+
+- a sidebar with your repositories and their runs, and a **Needs you** list of approvals and agent questions with Approve, Reject and Reply buttons;
+- a repository page to start a run (type `@` to attach files from the repository), see the team, and see its runs;
+- the run dashboard from the VS Code extension: stages, decisions waiting for you, tasks, CI, usage against the run's limits, agents, and a message box that mentions agents with `@`;
+- plans, task conversations, reports, CI failure logs and changes, rendered in the app;
+- the team settings editor from the VS Code extension, including MCP servers (*Add Jenkins…*, *Add GitHub…*, *List tools*);
+- **Check setup**, which runs `crew doctor` and can switch the team to container mode;
+- notifications when a run needs you while the app is in the background.
+
+It talks to `crew api`, like the VS Code extension, and never resumes a stopped run on its own: a runner starts only when you act on the run.
+
+## Install
+
+Download the archive for your platform from a run of the **desktop** workflow on GitHub (Actions → desktop → a run → Artifacts), or build it (below). Each archive includes the crew CLI.
+
+- **Windows**: unzip and run `crew-desktop.exe`. Keep `crew.exe` next to it.
+- **macOS**: unzip and move `crew.app` to Applications. The app is not signed with a Developer ID, so the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/crew.app`. The crew CLI is at `crew.app/Contents/MacOS/crew`; to use it in a terminal, link it onto your PATH: `ln -s /Applications/crew.app/Contents/MacOS/crew /usr/local/bin/crew`.
+- **Linux**: extract it and run `./install.sh`, which puts `crew` and `crew-desktop` in `~/.local/bin` and adds crew to the applications menu. The app needs GTK 3 and WebKitGTK (`libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora).
+
+## Which crew it uses
+
+The app runs the first of:
+
+1. `CREW_BIN`, if set (an error if it doesn't point to a file);
+2. `crew` next to the app's executable (on macOS, also in `Contents/Resources`);
+3. `crew` on `PATH`;
+4. `crew` in the usual install folders: `GOBIN`, `GOPATH/bin`, `~/go/bin`, `~/.local/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `/usr/bin`.
+
+Hover the version in the footer to see which one it found.
+
+## Environment
+
+Agents run with the environment crew starts in, so they need your `PATH` and the variables your team file references (such as `${GITHUB_TOKEN}`). Apps started from the Dock, Finder or a desktop launcher on macOS and Linux don't get your shell's environment, so the app loads it at startup: it runs your login shell (`$SHELL -i -l`) once and copies its environment. Set `CREW_DESKTOP_SKIP_SHELL_ENV=1` to turn that off. On Windows, apps get your user environment already; restart the app after changing a variable.
+
+When you add an MCP server, the app says which variables it reads and whether they are set in the app's environment, by name only; it never shows their values.
+
+## Safety
+
+Agents write the text the app shows, so the app treats it as untrusted:
+
+- markdown from agents is rendered with raw HTML shown as text (except the `<details>` folds crew's own conversations use), links only to `http`, `https` and in-page anchors, and no images;
+- the pages run under a content security policy that only loads the app's own files;
+- files from runs are never opened with the system's default program, which could run them: they open in VS Code when it's installed, or are shown in the file manager;
+- links open in your browser only for `http` and `https`;
+- the app can run only `crew doctor`, `crew init`, `crew mcp` and `crew version` as commands; everything else goes through `crew api`.
+
+Settings (your repositories, collapsed sections, drafts) are kept in `crew/desktop.json` in your user config folder (`%AppData%`, `~/Library/Application Support` or `~/.config`).
+
+## Build
+
+You need Go (the version in [go.mod](go.mod)), Node 22 or later, and the Wails CLI:
+
+```sh
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+```
+
+On Linux, also install the GTK and WebKitGTK development packages (`libgtk-3-dev libwebkit2gtk-4.1-dev` on Debian and Ubuntu). `wails doctor` checks all of this.
+
+```sh
+cd desktop
+./package.sh            # builds the app and the crew CLI, archives them in build/dist/
+wails dev               # runs the app with live reload; also serves it at http://localhost:34115
+wails build             # just the app, in build/bin/
+```
+
+`package.sh` builds for the platform it runs on (on Windows, run it from Git Bash). The [desktop workflow](../.github/workflows/desktop.yml) runs it on Windows, macOS and Linux.
+
+Tests:
+
+```sh
+cd desktop/frontend && npm run check && npm test   # types, markdown safety, paths, diffs, run states
+cd desktop && go test ./...                        # the crew api bridge, finding crew, links, settings
+```
+
+On Linux, add `-tags webkit2_41` to `go vet`, `go test` and `wails build` when only WebKitGTK 4.1 is installed (`package.sh` does this itself).
+
+## How it is built
+
+The app is a [Wails](https://wails.io) program: Go in this folder and a TypeScript frontend in [frontend](frontend).
+
+- Go starts `crew api`, sends it requests and forwards the events it pushes to the frontend ([api.go](api.go)). It also finds crew ([crewbin.go](crewbin.go)), loads the login shell's environment ([shellenv_unix.go](shellenv_unix.go)), and opens folders, files, links and terminals ([open.go](open.go)).
+- The frontend ([frontend/src](frontend/src)) draws the sidebar, repository pages, documents and dialogs. The run dashboard and team settings are the VS Code extension's own pages ([editors/vscode](../editors/vscode)), loaded in frames with a small stand-in for the VS Code webview API ([frontend/public/vs/shim.js](frontend/public/vs/shim.js)), so both stay the same in VS Code and here.

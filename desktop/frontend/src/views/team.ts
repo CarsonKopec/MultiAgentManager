@@ -1,0 +1,289 @@
+// A repository's team settings: the VS Code extension's team page (html.ts
+// teamPage and team.js) in a frame, saved through crew api set_team.
+
+import { SAVE_BAR, teamPage } from "../../../../editors/vscode/src/html";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
+import { app } from "../bridge";
+import type { Crumb, Ctx, View } from "../context";
+import { PageFrame, type FrameMessage } from "../frame";
+import { baseName } from "../paths";
+import { choose, confirm, guard, h, icon, prompt, showOutput, toast } from "../ui";
+import { pickPreset } from "./project";
+
+export class TeamView implements View {
+  private frame?: PageFrame;
+  private info?: TeamInfo;
+  private saving = false;
+  private poll?: ReturnType<typeof setInterval>;
+  private pendingJump?: string;
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly repo: string,
+    private file = "",
+    section = "",
+  ) {
+    this.pendingJump = section || undefined;
+  }
+
+  crumbs(): Crumb[] {
+    return [{ label: baseName(this.repo), title: this.repo, route: { view: "project", repo: this.repo } }, { label: "Team settings", title: this.info?.path }];
+  }
+
+  actions(): Node[] {
+    const path = this.info?.exists ? this.info.path : "";
+    return path
+      ? [h("button", { class: "btn ghost small", title: path, onclick: () => void guard(() => app().OpenFile(path, 1)) }, icon("folder"), this.ctx.info.vscode ? "Open in VS Code" : "Show file")]
+      : [];
+  }
+
+  mount(el: HTMLElement): void {
+    this.frame = new PageFrame({
+      scripts: ["team.js"],
+      extra: SAVE_BAR,
+      title: "crew team settings",
+      onMessage: (m) => void this.onMessage(m).catch((err) => toast((err as Error).message, "bad")),
+    });
+    el.appendChild(this.frame.el);
+    // The file may change on disk (an editor, crew doctor --use-containers).
+    this.poll = setInterval(() => void this.checkDisk(), 3000);
+  }
+
+  private async checkDisk(): Promise<void> {
+    if (this.saving || !this.info || document.hidden) {
+      return;
+    }
+    try {
+      const fresh = await this.ctx.client.team(this.repo, this.file);
+      if (fresh.hash !== this.info.hash || fresh.exists !== this.info.exists) {
+        this.frame?.post({ type: "changed" });
+      }
+    } catch {
+      // Reported when the page reloads.
+    }
+  }
+
+  private async load(keepBanner = false): Promise<void> {
+    try {
+      this.info = await this.ctx.client.team(this.repo, this.file);
+      if (this.info.exists) {
+        this.file = this.info.path;
+      }
+      this.post(keepBanner);
+      this.ctx.refreshBar();
+    } catch (err) {
+      this.frame?.post({ type: "error", text: (err as Error).message });
+    }
+  }
+
+  private post(keepBanner = false): void {
+    if (!this.info) {
+      return;
+    }
+    this.frame?.post({ type: "render", html: teamPage(this.info), hash: this.info.hash ?? "", choices: this.info.choices, keepBanner });
+  }
+
+  private async save(changes: TeamChange[], hash: string, done: string): Promise<boolean> {
+    this.saving = true;
+    try {
+      this.info = await this.ctx.client.setTeam(this.repo, changes, hash, this.file);
+      this.file = this.info.path;
+      this.post();
+      this.frame?.post({ type: "saved", text: done });
+      return true;
+    } catch (err) {
+      const text = (err as Error).message;
+      this.frame?.post({ type: "error", text: `Not saved: ${text}`, reload: /changed on disk/.test(text) });
+      return false;
+    } finally {
+      setTimeout(() => (this.saving = false), 800);
+    }
+  }
+
+  private async listTools(server: string): Promise<void> {
+    const args = ["mcp", ...(this.info?.path ? ["--team", this.info.path] : []), server];
+    toast(`Connecting to ${server}…`);
+    const res = await app().RunCrew(args, this.repo);
+    await showOutput(
+      res.code === 0 ? `${server}: tools and their policy` : `Could not list ${server}'s tools`,
+      res.output,
+      (t) => void app().CopyText(t),
+      res.code === 0 ? "Each tool shows its policy: run, ask or hidden." : undefined,
+    );
+  }
+
+  private async init(): Promise<void> {
+    const preset = await pickPreset(`Writes a starter team file at the root of ${baseName(this.repo)}.`);
+    if (!preset) {
+      return;
+    }
+    const res = await app().RunCrew(["init", "--preset", preset], this.repo);
+    if (res.code !== 0) {
+      throw new Error(res.output.trim() || "crew init failed");
+    }
+    toast(res.output.trim() || "Created team.yaml", "good");
+    this.file = "";
+    await this.load();
+  }
+
+  private async onMessage(m: FrameMessage): Promise<void> {
+    const changes = (m.changes as TeamChange[] | undefined) ?? [];
+    const hash = String(m.hash ?? "");
+    switch (m.cmd) {
+      case "ready":
+        if (this.info) {
+          this.post();
+        } else {
+          await this.load();
+        }
+        if (this.pendingJump) {
+          this.frame?.post({ type: "jump", section: this.pendingJump });
+          this.pendingJump = undefined;
+        }
+        return;
+      case "reload":
+        return this.load();
+      case "save":
+        if (changes.length) {
+          await this.save(changes, hash, `Saved ${changes.length} change${changes.length === 1 ? "" : "s"}`);
+        }
+        return;
+      case "addServer": {
+        const added = await askServer(String(m.arg ?? "other"), Object.keys(this.info?.team?.mcp_servers ?? {}));
+        if (!added) {
+          return;
+        }
+        if (await this.save([...changes, ...serverChanges(added.name, added.server)], hash, `Added ${added.name}`)) {
+          await this.announce(added.name, added.server);
+        }
+        return;
+      }
+      case "listTools":
+        if (m.arg) {
+          await this.listTools(String(m.arg));
+        }
+        return;
+      case "open":
+        if (this.info?.exists) {
+          await app().OpenFile(this.info.path, 1);
+        }
+        return;
+      case "init":
+        return this.init();
+      case "extendHelp":
+        toast("Extend a running run's limits from its dashboard with Extend…; these values apply to new runs.");
+        return;
+    }
+  }
+
+  /** Says which environment variables a new server needs, by name only. */
+  private async announce(name: string, server: MCPServer): Promise<void> {
+    const refs = serverEnvRefs(server);
+    let missing: string[] = [];
+    if (refs.length) {
+      try {
+        const set = await app().EnvSet(refs);
+        missing = refs.filter((r) => !set[r]);
+      } catch {
+        missing = [];
+      }
+    }
+    const needs = refs.length ? ` It reads ${refs.join(" and ")} from the environment crew runs in.` : "";
+    const unset = missing.length
+      ? ` ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set in this app's environment; set ${missing.length === 1 ? "it" : "them"} and restart the app so the runs it starts see ${missing.length === 1 ? "it" : "them"}.`
+      : "";
+    const pick = await confirm({ title: `Added the ${name} server`, detail: `${needs}${unset}`.trim() || undefined, ok: "List tools" });
+    if (pick === "ok") {
+      await this.listTools(name);
+    }
+  }
+
+  dispose(): void {
+    clearInterval(this.poll);
+    this.frame?.dispose();
+  }
+}
+
+/** Asks for a new MCP server: its kind, name and endpoint or command. */
+async function askServer(kind: string, taken: string[]): Promise<{ name: string; server: MCPServer } | undefined> {
+  let tpl: ServerTemplate | undefined;
+  let suggested = "";
+  if (kind === "jenkins") {
+    tpl = "jenkins";
+    suggested = "jenkins";
+  } else if (kind === "github") {
+    tpl = await choose<ServerTemplate>("Add GitHub", [
+      { label: "GitHub's hosted server", description: "api.githubcopilot.com, nothing to install", value: "github-hosted" },
+      { label: "github-mcp-server on this machine", description: "a stdio server on PATH", value: "github-local" },
+      { label: "github-mcp-server in Docker", description: "ghcr.io/github/github-mcp-server", value: "github-docker" },
+    ], "How should crew reach GitHub's MCP server?");
+    suggested = "github";
+  } else {
+    tpl = await choose<ServerTemplate>("Add an MCP server", [
+      { label: "HTTP endpoint", description: "a streamable HTTP MCP server (url)", value: "http" },
+      { label: "Command", description: "a program that serves MCP on stdio", value: "stdio" },
+    ], "How does crew reach the server?");
+  }
+  if (!tpl) {
+    return undefined;
+  }
+  const free = (n: string) => !taken.includes(n);
+  let value = suggested && free(suggested) ? suggested : "";
+  if (!value && suggested) {
+    for (let i = 2; i < 10 && !value; i++) {
+      value = free(`${suggested}-${i}`) ? `${suggested}-${i}` : "";
+    }
+  }
+  const name = await prompt({
+    title: "Server name",
+    prompt: "Agents see its tools as <name>__<tool>.",
+    value,
+    validate: (v) =>
+      !MCP_SERVER_NAME.test(v) || v === "crew"
+        ? "1-16 lowercase letters, digits or hyphens, starting with a letter (not crew)"
+        : !free(v)
+          ? `The team already has a server named ${v}`
+          : "",
+  });
+  if (!name) {
+    return undefined;
+  }
+  let target = "";
+  if (tpl === "jenkins" || tpl === "http") {
+    const url = await prompt({
+      title: tpl === "jenkins" ? "Jenkins MCP endpoint" : "Server URL",
+      prompt:
+        tpl === "jenkins"
+          ? "The endpoint of the Jenkins MCP Server plugin, usually <your Jenkins URL>/mcp-server/mcp. Credentials are not part of the URL."
+          : "The server's streamable HTTP endpoint. Credentials are not part of the URL.",
+      placeholder: "https://jenkins.example.com/mcp-server/mcp",
+      validate: (v) => {
+        try {
+          const u = new URL(v);
+          if (u.protocol !== "http:" && u.protocol !== "https:") {
+            return "Use an http or https URL";
+          }
+          return u.username || u.password ? "Leave credentials out of the URL; crew sends them from environment variables" : "";
+        } catch {
+          return "Enter a URL, such as https://jenkins.example.com/mcp-server/mcp";
+        }
+      },
+    });
+    if (!url) {
+      return undefined;
+    }
+    target = url.trim();
+  } else if (tpl === "stdio") {
+    const cmd = await prompt({
+      title: "Server command",
+      prompt: "The command line that starts the server. Reference secrets as ${NAME}, never their values.",
+      placeholder: "my-mcp-server --stdio",
+      validate: (v) => (v.trim() ? "" : "Enter a command"),
+    });
+    if (!cmd) {
+      return undefined;
+    }
+    target = cmd.trim();
+  }
+  return { name, server: serverTemplate(tpl, target) };
+}

@@ -1,0 +1,373 @@
+// A repository's home: start a run, see the team that will work on it, and
+// the runs so far.
+
+import { ago } from "../../../../editors/vscode/src/html";
+import { RunSummary, TeamInfo, firstLine, matchFiles } from "../../../../editors/vscode/src/model";
+import { app } from "../bridge";
+import type { Crumb, Ctx, View } from "../context";
+import { baseName } from "../paths";
+import { runState } from "../status";
+import { choose, confirm, fill, guard, h, icon, toast } from "../ui";
+
+/** crew init's presets, as `crew init --preset` names them. */
+export const PRESETS = [
+  { name: "claude", description: "Claude Code planner, developer and reviewer" },
+  { name: "antigravity", description: "Google Antigravity CLI agents" },
+  { name: "mixed", description: "agents on different backends" },
+  { name: "grok-ollama", description: "Grok and a local Ollama model" },
+  { name: "local", description: "local models only" },
+  { name: "mock", description: "scripted agents, no model calls (try crew out)" },
+];
+
+/** A row for a run in a list; clicking opens it. */
+export function runRow(ctx: Ctx, r: RunSummary, now = Date.now()): HTMLElement {
+  const st = runState(r);
+  return h(
+    "button",
+    { class: "run-row", title: r.run.goal, onclick: () => ctx.nav({ view: "run", run: r.run.id }) },
+    h("span", { class: `pill tone-${st.tone}` }, st.live ? h("span", { class: "dot pulse" }) : null, st.label),
+    h("span", { class: "goal" }, firstLine(r.run.goal, 140) || r.run.id),
+    st.needs > 0 ? h("span", { class: "badge", title: "Approvals and questions waiting for you" }, String(st.needs)) : null,
+    h("span", { class: "muted small mono" }, r.run.id),
+    h("span", { class: "muted small age", title: r.run.created_at }, ago(r.run.created_at, now)),
+  );
+}
+
+export class ProjectView implements View {
+  private team?: TeamInfo;
+  private teamError = "";
+  private files?: string[];
+  private runsEl?: HTMLElement;
+  private teamEl?: HTMLElement;
+  private ta?: HTMLTextAreaElement;
+  private startBtn?: HTMLButtonElement;
+  private suggest?: HTMLElement;
+  private matches: string[] = [];
+  private sel = 0;
+  private token?: { start: number; end: number; query: string };
+  private starting = false;
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly repo: string,
+  ) {}
+
+  private get key(): string {
+    return `project:${this.repo}`;
+  }
+
+  crumbs(): Crumb[] {
+    return [{ label: baseName(this.repo), title: this.repo }];
+  }
+
+  actions(): Node[] {
+    return [
+      h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) }, icon("gear"), "Team settings"),
+      h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "doctor", repo: this.repo }) }, icon("stethoscope"), "Check setup"),
+      h("button", { class: "btn ghost small", title: this.repo, onclick: () => void guard(() => app().OpenFolder(this.repo)) }, icon("folder"), "Open folder"),
+    ];
+  }
+
+  mount(el: HTMLElement): void {
+    const draft = (this.ctx.settings.pageState[this.key] as { draft?: string } | undefined)?.draft ?? "";
+    this.ta = h("textarea", {
+      id: "goal",
+      rows: 4,
+      placeholder: "What should the team do? Attach files with @path, such as @docs/spec.md",
+      "aria-label": "Goal for a new run",
+    });
+    this.ta.value = draft;
+    this.suggest = h("div", { class: "suggest hidden", role: "listbox" });
+    this.startBtn = h("button", { class: "btn primary", onclick: () => void this.start() }, "Start run");
+    this.teamEl = h("div", { class: "team-summary" }, h("p", { class: "muted" }, "Loading the team…"));
+    this.runsEl = h("div", { class: "run-list" });
+    const mod = this.ctx.info.platform === "darwin" ? "⌘" : "Ctrl";
+    fill(
+      el,
+      h(
+        "div",
+        { class: "page" },
+        h("header", { class: "page-head" }, h("h1", {}, baseName(this.repo)), h("p", { class: "muted mono small" }, this.repo)),
+        h(
+          "section",
+          { class: "card compose-card" },
+          h("h2", {}, "New run"),
+          h("div", { class: "compose-wrap" }, this.ta, this.suggest),
+          h(
+            "div",
+            { class: "row" },
+            h("span", { class: "muted small" }, `You approve the plan before work starts. ${mod}+Enter starts the run.`),
+            h("span", { class: "grow" }),
+            this.startBtn,
+          ),
+        ),
+        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Team"), h("span", { class: "grow" }), h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) }, "Edit…")), this.teamEl),
+        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Runs")), this.runsEl),
+      ),
+    );
+    this.ta.addEventListener("input", () => {
+      this.saveDraft();
+      void this.updateSuggest();
+    });
+    this.ta.addEventListener("keydown", (e) => this.onKey(e));
+    this.ta.addEventListener("blur", () => setTimeout(() => this.hideSuggest(), 150));
+    this.renderRuns();
+    void this.loadTeam();
+    setTimeout(() => this.ta?.focus());
+  }
+
+  private saveDraft(): void {
+    this.ctx.settings.pageState[this.key] = { draft: this.ta?.value ?? "" };
+    this.ctx.saveSettings();
+  }
+
+  private async loadTeam(): Promise<void> {
+    try {
+      this.team = await this.ctx.client.team(this.repo);
+      this.teamError = "";
+    } catch (err) {
+      this.teamError = (err as Error).message;
+    }
+    this.renderTeam();
+  }
+
+  private renderTeam(): void {
+    const el = this.teamEl;
+    if (!el) {
+      return;
+    }
+    if (this.teamError) {
+      fill(el, h("p", { class: "tone-bad" }, this.teamError));
+      return;
+    }
+    const t = this.team;
+    if (!t) {
+      return;
+    }
+    if (!t.exists) {
+      fill(
+        el,
+        h("p", {}, "This repository has no team file yet. A team file says which agents work on runs: their backends, models and permissions."),
+        h(
+          "div",
+          { class: "presets" },
+          PRESETS.map((p) => h("button", { class: "choice", onclick: () => void guard(() => this.init(p.name)) }, h("span", { class: "label" }, p.name), h("span", { class: "desc" }, p.description))),
+        ),
+      );
+      return;
+    }
+    const parts: Node[] = [];
+    if (!t.valid || (t.problems?.length ?? 0) > 0) {
+      parts.push(h("div", { class: "problems" }, h("strong", {}, "The team file has problems; runs cannot start until they are fixed:"), h("ul", {}, (t.problems ?? []).map((p) => h("li", {}, p)))));
+    }
+    const team = t.team;
+    if (team) {
+      const order = team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {});
+      parts.push(
+        h(
+          "table",
+          { class: "agents" },
+          h("tbody", {}, order.map((name) => {
+            const a = team.agents[name];
+            return a ? h("tr", {}, h("td", { class: "name" }, name), h("td", { class: "muted" }, a.role), h("td", {}, a.backend), h("td", { class: "muted" }, a.model ?? "")) : null;
+          })),
+        ),
+      );
+      const mode = String(team.execution?.mode ?? "");
+      const chips = [h("span", { class: "chip" }, `data: ${team.data_policy}`), h("span", { class: "chip" }, `execution: ${mode}${mode === "container" && team.execution?.image ? ` (${String(team.execution.image)})` : ""}`)];
+      parts.push(h("div", { class: "chips-row" }, chips, h("span", { class: "muted small mono" }, t.path)));
+      if (mode === "local") {
+        parts.push(
+          h(
+            "div",
+            { class: "warning" },
+            h("strong", {}, "No sandbox. "),
+            "Agent commands run directly on this machine (execution.mode: local). ",
+            h("button", { class: "link", onclick: () => this.ctx.nav({ view: "doctor", repo: this.repo }) }, "Check setup"),
+            " shows how to run them in containers.",
+          ),
+        );
+      }
+    }
+    fill(el, parts);
+  }
+
+  private async init(preset: string): Promise<void> {
+    const res = await app().RunCrew(["init", "--preset", preset], this.repo);
+    if (res.code !== 0) {
+      throw new Error(res.output.trim() || "crew init failed");
+    }
+    toast(res.output.trim() || `Created team.yaml (preset ${preset})`, "good");
+    await this.loadTeam();
+  }
+
+  private renderRuns(): void {
+    if (!this.runsEl) {
+      return;
+    }
+    const runs = this.ctx.store.runsOf(this.repo);
+    const now = Date.now();
+    if (runs.length === 0) {
+      fill(this.runsEl, h("p", { class: "muted" }, this.ctx.store.loaded ? "No runs yet. Describe a goal above to start one." : "Loading runs…"));
+      return;
+    }
+    fill(this.runsEl, runs.map((r) => runRow(this.ctx, r, now)));
+  }
+
+  changed(run: string | undefined): void {
+    if (!run) {
+      this.renderRuns();
+    }
+  }
+
+  tick(): void {
+    this.renderRuns();
+  }
+
+  private async start(): Promise<void> {
+    const text = this.ta?.value.trim() ?? "";
+    if (!text) {
+      toast("Describe what the team should do first.");
+      this.ta?.focus();
+      return;
+    }
+    if (this.starting || !this.startBtn) {
+      return;
+    }
+    if (this.team && (!this.team.exists || !this.team.valid)) {
+      const ok = await confirm({
+        title: this.team.exists ? "The team file has problems" : "No team file",
+        detail: this.team.exists ? "crew will refuse to start the run until the team file is fixed. Try anyway?" : "crew needs a team file to start a run. Create one from a preset first, or try anyway to see crew's message.",
+        ok: "Try anyway",
+      });
+      if (ok !== "ok") {
+        return;
+      }
+    }
+    this.starting = true;
+    this.startBtn.disabled = true;
+    this.startBtn.textContent = "Starting…";
+    try {
+      const res = await this.ctx.client.start(this.repo, text);
+      if (this.ta) {
+        this.ta.value = "";
+      }
+      this.saveDraft();
+      const attached = res.documents.length ? ` Attached ${res.documents.join(", ")}.` : "";
+      toast(`Started ${res.run_id} on ${res.branch}.${attached}`, "good", 6000);
+      for (const w of res.warnings) {
+        toast(`Warning: ${w}`, "bad");
+      }
+      await this.ctx.store.refreshRuns();
+      void this.ctx.store.load(res.run_id);
+      this.ctx.nav({ view: "run", run: res.run_id });
+    } catch (err) {
+      toast((err as Error).message, "bad");
+    } finally {
+      this.starting = false;
+      if (this.startBtn) {
+        this.startBtn.disabled = false;
+        this.startBtn.textContent = "Start run";
+      }
+    }
+  }
+
+  // ---- @path suggestions ------------------------------------------------------
+
+  private onKey(e: KeyboardEvent): void {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      void this.start();
+      return;
+    }
+    if (this.suggest?.classList.contains("hidden") || this.matches.length === 0) {
+      return;
+    }
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      this.sel = (this.sel + (e.key === "ArrowDown" ? 1 : this.matches.length - 1)) % this.matches.length;
+      this.drawSuggest();
+    } else if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      this.accept(this.matches[this.sel]);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      this.hideSuggest();
+    }
+  }
+
+  private async updateSuggest(): Promise<void> {
+    const ta = this.ta;
+    if (!ta) {
+      return;
+    }
+    const upto = ta.value.slice(0, ta.selectionStart ?? ta.value.length);
+    const m = /(^|\s)@([^\s@"]*)$/.exec(upto);
+    if (!m) {
+      this.hideSuggest();
+      return;
+    }
+    const start = upto.length - m[2].length - 1;
+    this.token = { start, end: upto.length, query: m[2] };
+    if (!this.files) {
+      try {
+        this.files = (await app().RepoFiles(this.repo)) ?? [];
+      } catch {
+        this.files = [];
+      }
+    }
+    this.matches = matchFiles(this.files, m[2]);
+    this.sel = 0;
+    this.drawSuggest();
+  }
+
+  private drawSuggest(): void {
+    if (!this.suggest) {
+      return;
+    }
+    if (this.matches.length === 0) {
+      this.hideSuggest();
+      return;
+    }
+    fill(
+      this.suggest,
+      this.matches.map((f, i) =>
+        h("div", { class: `item${i === this.sel ? " sel" : ""}`, role: "option", onmousedown: (e: MouseEvent) => (e.preventDefault(), this.accept(f)) }, h("span", { class: "mono" }, f)),
+      ),
+    );
+    this.suggest.classList.remove("hidden");
+  }
+
+  private hideSuggest(): void {
+    this.suggest?.classList.add("hidden");
+    this.matches = [];
+  }
+
+  private accept(file: string): void {
+    const ta = this.ta;
+    const tok = this.token;
+    if (!ta || !tok) {
+      return;
+    }
+    const ref = /\s/.test(file) ? `@"${file}" ` : `@${file} `;
+    ta.value = ta.value.slice(0, tok.start) + ref + ta.value.slice(tok.end);
+    const caret = tok.start + ref.length;
+    ta.setSelectionRange(caret, caret);
+    this.hideSuggest();
+    this.saveDraft();
+    ta.focus();
+  }
+
+  dispose(): void {
+    this.hideSuggest();
+  }
+}
+
+/** Asks which preset to create team.yaml from. */
+export function pickPreset(hint = ""): Promise<string | undefined> {
+  return choose(
+    "Create team.yaml",
+    PRESETS.map((p) => ({ label: p.name, description: p.description, value: p.name })),
+    hint,
+  );
+}

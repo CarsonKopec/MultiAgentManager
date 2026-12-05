@@ -5,7 +5,7 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { COMPOSER, composerData, esc, runPage, teamPage } from "./html";
+import { COMPOSER, SAVE_BAR, composerData, esc, runPage, teamPage } from "./html";
 import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, firstLine, isTerminal, matchFiles, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
@@ -362,14 +362,6 @@ export class RunPanels implements vscode.Disposable {
 }
 
 // ---- team settings ---------------------------------------------------------------
-
-const SAVE_BAR = `<div id="savebar" class="savebar" role="region" aria-label="Unsaved changes">
-  <span id="dirty-count"></span><span class="grow"></span>
-  <span class="muted small">Ctrl+S saves</span>
-  <button id="discard" class="btn ghost">Discard</button>
-  <button id="save" class="btn primary">Save</button>
-</div>
-<div id="toast" class="toast" role="status"></div>`;
 
 class TeamPanel {
   info?: TeamInfo;

@@ -1,0 +1,70 @@
+// The Go side of the app, as Wails exposes it: the bound App methods and the
+// runtime's events. Wails injects window.go and window.runtime into the page.
+
+export interface AppInfo {
+  version: string;
+  platform: "windows" | "darwin" | "linux" | string;
+  crew: string;
+  crew_error: string;
+  vscode: boolean;
+  notify: boolean;
+}
+
+export interface CrewOutput {
+  output: string;
+  code: number;
+}
+
+interface GoApp {
+  Info(): Promise<AppInfo>;
+  Call(method: string, params: string, timeoutMs: number): Promise<string>;
+  Reconnect(): Promise<AppInfo>;
+  Logs(): Promise<string[]>;
+  PickFolder(title: string): Promise<string>;
+  RepoRoot(dir: string): Promise<string>;
+  RepoFiles(repo: string): Promise<string[] | null>;
+  RunCrew(args: string[], dir: string): Promise<CrewOutput>;
+  OpenURL(url: string): Promise<void>;
+  OpenFolder(dir: string): Promise<void>;
+  OpenFile(path: string, line: number): Promise<void>;
+  OpenTerminal(run: string, dir: string): Promise<void>;
+  CopyText(text: string): Promise<void>;
+  SetTitle(title: string): Promise<void>;
+  Notify(id: string, title: string, body: string, run: string): Promise<void>;
+  EnvSet(names: string[]): Promise<Record<string, boolean>>;
+  LoadSettings(): Promise<string>;
+  SaveSettings(data: string): Promise<void>;
+}
+
+interface WailsRuntime {
+  EventsOn(name: string, cb: (...data: unknown[]) => void): () => void;
+}
+
+declare global {
+  interface Window {
+    go?: { main?: { App?: GoApp } };
+    runtime?: WailsRuntime;
+  }
+}
+
+/** The bound Go methods. Throws when the page runs outside the app. */
+export function app(): GoApp {
+  const a = window.go?.main?.App;
+  if (!a) {
+    throw new Error("the crew desktop app is not available (is this page running inside it?)");
+  }
+  return a;
+}
+
+/** Subscribes to an event the Go side emits; returns the unsubscribe. */
+export function on(name: string, cb: (...data: unknown[]) => void): () => void {
+  return window.runtime?.EventsOn(name, cb) ?? (() => undefined);
+}
+
+/** Wails rejects with the Go error's text; make it an Error. */
+export function asError(err: unknown): Error {
+  if (err instanceof Error) {
+    return err;
+  }
+  return new Error(typeof err === "string" ? err : JSON.stringify(err));
+}

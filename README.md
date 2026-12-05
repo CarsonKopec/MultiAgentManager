@@ -22,6 +22,8 @@ go build -o crew.exe ./cmd/crew
 
 Run `crew` with no arguments inside a repository (`go install ./cmd/crew` puts it on your PATH). It shows the team file it will use and every run for that repository. Type what the team should do and press **Ctrl+S** to start a run, or press **Tab** to pick an existing run and **Enter** to open it. From a run, `q` brings you back to the home screen and Ctrl+C leaves crew. With no `team.yaml` yet, the home screen offers the presets and writes one at the repository root.
 
+A run whose runner stopped while it still had work (the process was killed, the machine slept or crashed) shows as **interrupted** on the home screen, in `crew status` and in VS Code, instead of "running". Press **Enter** on it to resume it (opening a run starts its runner), or **x** twice to cancel it; from the command line, use `crew resume <run>` or `crew cancel <run>`. A run waiting for your answer or approval is not interrupted: crew starts its runner again when you act.
+
 ### Referencing files with `@path`
 
 Write `@path` anywhere in a run description, a new task (`n`) or a message (`m`) to attach a file, for example `Build the importer described in @docs/spec.md`. Type `@` to get a file picker: it lists the files git does not ignore, Markdown first. Tab or Enter inserts the selected file. Use quotes for paths with spaces (`@"docs/my spec.md"`). The same syntax works on the command line: `crew run "Implement @docs/spec.md"`, `crew task <run> …` and `crew message <run> <agent> …`.

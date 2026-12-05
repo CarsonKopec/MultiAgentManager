@@ -35,6 +35,8 @@ type HomeOptions struct {
 	Start func(goal string, docs []docref.Doc) (string, error)
 	// Notice, if set, is shown for a while when the screen opens.
 	Notice string
+	// Cancel cancels a run (with or without a runner serving it).
+	Cancel func(runID string) error
 }
 
 // TeamInfo describes the team file the home screen would start a run with.
@@ -71,6 +73,8 @@ type homeModel struct {
 	focus         homeFocus
 	team          TeamInfo
 	runs          []*model.Run
+	stuck         map[string]bool // interrupted runs: no runner, but work to do
+	confirm       string          // the run x was pressed on once
 	runSel        int
 	presetSel     int
 	busy          string
@@ -81,8 +85,15 @@ type homeModel struct {
 	quitting      bool
 }
 
-type homeRunsMsg []*model.Run
+type homeRunsMsg struct {
+	runs  []*model.Run
+	stuck map[string]bool
+}
 type homeTickMsg struct{}
+type homeCancelledMsg struct {
+	runID string
+	err   error
+}
 type homeStartedMsg struct {
 	runID string
 	err   error
@@ -95,7 +106,7 @@ func Home(opts HomeOptions) (HomeResult, error) {
 	if m.team.Missing {
 		m.focus = focusPresets
 	}
-	m.runs = m.loadRuns()
+	m.runs, m.stuck = m.loadRuns()
 	if opts.Notice != "" {
 		m.setFlash(opts.Notice, false)
 		m.flashAt = m.flashAt.Add(30 * time.Second) // longer than a flash
@@ -132,18 +143,45 @@ func homeTick() tea.Cmd {
 	return tea.Tick(2*time.Second, func(time.Time) tea.Msg { return homeTickMsg{} })
 }
 
-func (m *homeModel) loadRuns() []*model.Run {
+// loadRuns lists this repository's runs and which of them are interrupted.
+func (m *homeModel) loadRuns() ([]*model.Run, map[string]bool) {
 	all, err := m.opts.Store.ListRuns(200)
 	if err != nil {
-		return m.runs
+		return m.runs, m.stuck
 	}
 	var out []*model.Run
+	stuck := map[string]bool{}
+	now := time.Now()
 	for _, r := range all {
-		if samePath(r.RepoPath, m.opts.RepoRoot) {
-			out = append(out, r)
+		if !samePath(r.RepoPath, m.opts.RepoRoot) {
+			continue
+		}
+		out = append(out, r)
+		if r.Status.Terminal() {
+			continue
+		}
+		needsHuman := false
+		if qs, err := m.opts.Store.ListQuestions(r.ID, true); err == nil {
+			for _, q := range qs {
+				needsHuman = needsHuman || q.Addressee == model.HumanName
+			}
+		}
+		if aps, err := m.opts.Store.ListApprovals(r.ID, true); err == nil && len(aps) > 0 {
+			needsHuman = true
+		}
+		if r.Interrupted(now, needsHuman) {
+			stuck[r.ID] = true
 		}
 	}
-	return out
+	return out, stuck
+}
+
+// selected returns the run under the cursor, or nil.
+func (m *homeModel) selected() *model.Run {
+	if m.runSel < len(m.runs) {
+		return m.runs[m.runSel]
+	}
+	return nil
 }
 
 func samePath(a, b string) bool {
@@ -167,12 +205,24 @@ func (m *homeModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.flash != "" && time.Since(m.flashAt) > 8*time.Second {
 			m.flash = ""
 		}
-		return m, tea.Batch(homeTick(), func() tea.Msg { return homeRunsMsg(m.loadRuns()) })
+		return m, tea.Batch(homeTick(), func() tea.Msg {
+			runs, stuck := m.loadRuns()
+			return homeRunsMsg{runs, stuck}
+		})
 	case homeRunsMsg:
-		m.runs = msg
+		m.runs, m.stuck = msg.runs, msg.stuck
 		if m.runSel >= len(m.runs) {
 			m.runSel = max(0, len(m.runs)-1)
 		}
+		return m, nil
+	case homeCancelledMsg:
+		m.busy = ""
+		if msg.err != nil {
+			m.setFlash("could not cancel "+msg.runID+": "+msg.err.Error(), true)
+		} else {
+			m.setFlash("cancelled "+msg.runID+"; its branch and commits stay", false)
+		}
+		m.runs, m.stuck = m.loadRuns()
 		return m, nil
 	case homeStartedMsg:
 		m.busy = ""
@@ -228,7 +278,24 @@ func (m *homeModel) onKey(k tea.KeyMsg) tea.Cmd {
 		}
 		return nil
 	case focusRuns:
+		if key != "x" {
+			m.confirm = ""
+		}
 		switch key {
+		case "x":
+			r := m.selected()
+			if r == nil || r.Status.Terminal() || m.opts.Cancel == nil {
+				return nil
+			}
+			if m.confirm != r.ID {
+				m.confirm = r.ID
+				m.setFlash("press x again to cancel "+r.ID+" (its branch and commits stay); any other key keeps it", true)
+				return nil
+			}
+			m.confirm = ""
+			m.busy = "cancelling " + r.ID + "…"
+			cancel, id := m.opts.Cancel, r.ID
+			return func() tea.Msg { return homeCancelledMsg{id, cancel(id)} }
 		case "up", "k":
 			if m.runSel > 0 {
 				m.runSel--
@@ -329,9 +396,12 @@ func (m *homeModel) renderTop(w int) string {
 	if rel, err := filepath.Rel(m.opts.RepoRoot, m.opts.Dir); err == nil && rel != "." {
 		where += sDim.Render(" · in " + filepath.ToSlash(rel))
 	}
-	active := 0
+	active, stuck := 0, 0
 	for _, r := range m.runs {
-		if !r.Status.Terminal() {
+		switch {
+		case m.stuck[r.ID]:
+			stuck++
+		case !r.Status.Terminal():
 			active++
 		}
 	}
@@ -344,6 +414,9 @@ func (m *homeModel) renderTop(w int) string {
 	}
 	if active > 0 {
 		count += sDim.Render(" · ") + sGood.Render(fmt.Sprintf("%d active", active))
+	}
+	if stuck > 0 {
+		count += sDim.Render(" · ") + sWarn.Render(fmt.Sprintf("%d interrupted", stuck))
 	}
 	return " " + spread(where, sDim.Render(count), w-2)
 }
@@ -418,6 +491,9 @@ func (m *homeModel) renderRuns(w, rows int) string {
 		r := m.runs[i]
 		icon, word := runMark(r.Status)
 		status := runStyle(r.Status).Render(fit(icon+" "+word, 12))
+		if m.stuck[r.ID] {
+			status = sWarn.Render(fit("! interrupted", 12))
+		}
 		sel := m.focus == focusRuns && i == m.runSel
 		mark, goal := "  ", sanitize.OneLine(firstGoalLine(r.Goal), iw)
 		if sel {
@@ -453,7 +529,14 @@ func (m *homeModel) footer() string {
 	case focusCompose:
 		keys = [][2]string{{"ctrl+s", "start run"}, {"@", "attach a file"}, {"tab", "runs"}, {"ctrl+r", "reload team"}, {"ctrl+c", "quit"}}
 	case focusRuns:
-		keys = [][2]string{{"↑/↓", "select"}, {"enter", "open run"}, {"tab", "new run"}, {"q", "quit"}}
+		keys = [][2]string{{"↑/↓", "select"}, {"enter", "open run"}}
+		if r := m.selected(); r != nil && !r.Status.Terminal() {
+			if m.stuck[r.ID] {
+				keys[1] = [2]string{"enter", "resume"}
+			}
+			keys = append(keys, [2]string{"x", "cancel run"})
+		}
+		keys = append(keys, [2]string{"tab", "new run"}, [2]string{"q", "quit"})
 	case focusPresets:
 		keys = [][2]string{{"↑/↓", "select"}, {"enter", "create team.yaml"}, {"q", "quit"}}
 	}

@@ -120,7 +120,7 @@
         { "command": "crew.addTask", "when": "viewItem =~ /^run\\.active/", "group": "2_act@1" },
         { "command": "crew.message", "when": "viewItem =~ /^run\\.active/", "group": "2_act@2" },
         { "command": "crew.pause", "when": "viewItem == run.active.running", "group": "3_control@1" },
-        { "command": "crew.resume", "when": "viewItem =~ /^run\\.active\\.(paused|blocked)$/", "group": "3_control@1" },
+        { "command": "crew.resume", "when": "viewItem =~ /^run\\.active\\.(paused|blocked|interrupted)$/", "group": "3_control@1" },
         { "command": "crew.extend", "when": "viewItem =~ /^run\\.active/", "group": "3_control@2" },
         { "command": "crew.cancel", "when": "viewItem =~ /^run\\.active/", "group": "3_control@3" },
         { "command": "crew.deleteRun", "when": "viewItem =~ /^run\\.done/", "group": "3_control@4" },

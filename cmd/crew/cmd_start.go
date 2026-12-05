@@ -414,6 +414,7 @@ func cmdHome() error {
 			}
 			return "team.yaml", nil
 		},
+		Cancel: cancelRun,
 		Start: func(goal string, docs []docref.Doc) (string, error) {
 			t, err := loadTeam(teamFile(), nil)
 			if err != nil {

@@ -103,7 +103,8 @@ export class Items {
     it.id = `run/${r.run.id}`;
     const waiting = r.pending_approvals + r.open_human_questions;
     const snap = this.state.snapshots.get(r.run.id);
-    const parts = [r.run.status as string];
+    const stuck = !!r.interrupted && !live;
+    const parts = [stuck ? "interrupted" : (r.run.status as string)];
     if (snap?.ci) {
       const m = ciMark(snap.ci);
       parts.push(`CI ${m.sym} ${m.word}`);
@@ -113,7 +114,7 @@ export class Items {
         parts.push(stage);
       }
     }
-    if (!isTerminal(r.run.status) && !live && r.runner !== "running") {
+    if (!isTerminal(r.run.status) && !live && r.runner !== "running" && !stuck) {
       parts.push("runner stopped");
     }
     if (waiting > 0) {
@@ -121,16 +122,20 @@ export class Items {
     }
     parts.push(relTime(r.run.created_at));
     it.description = parts.join(" · ");
-    it.iconPath =
-      waiting > 0
+    it.iconPath = stuck
+      ? new vscode.ThemeIcon("warning", toneColor("warn"))
+      : waiting > 0
         ? new vscode.ThemeIcon("bell-dot", toneColor("warn"))
         : snap?.ci?.state === "failed" && !isTerminal(r.run.status)
           ? new vscode.ThemeIcon("error", toneColor("bad"))
           : new vscode.ThemeIcon(runIcon(r.run.status, live), toneColor(runTone(r.run.status)));
-    it.contextValue = `run.${isTerminal(r.run.status) ? "done" : "active"}.${r.run.status}`;
+    it.contextValue = `run.${isTerminal(r.run.status) ? "done" : "active"}.${stuck ? "interrupted" : r.run.status}`;
     const tip = new vscode.MarkdownString(undefined, true);
     tip.appendMarkdown(`**${escapeMd(firstLine(r.run.goal, 200))}**\n\n`);
     tip.appendMarkdown(`\`${r.run.id}\` · ${r.run.status}${r.run.status_reason ? " — " + escapeMd(r.run.status_reason) : ""}\n\n`);
+    if (stuck) {
+      tip.appendMarkdown(`**Interrupted:** its runner stopped. Resume or cancel it from the context menu.\n\n`);
+    }
     if (snap) {
       tip.appendMarkdown(`${escapeMd(pipeline(snap))}\n\n`);
     }

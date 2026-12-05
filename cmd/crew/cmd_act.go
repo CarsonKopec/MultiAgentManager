@@ -70,6 +70,20 @@ func cmdControl(cmd string, args []string) error {
 	return nil
 }
 
+// cancelRun cancels a run through its runner, or directly when none serves
+// it (nothing is executing, so cancellation completes at once).
+func cancelRun(ref string) error {
+	_, err := withRun(ref, func(call func(string, any, any) error) error {
+		return call("cancel", nil, nil)
+	}, func(c *coord.Coordinator) error {
+		if err := c.RequestCancel("human"); err != nil {
+			return err
+		}
+		return c.FinalizeCancel(nil)
+	})
+	return err
+}
+
 func cmdExtend(args []string) error {
 	fs := flag.NewFlagSet("extend", flag.ContinueOnError)
 	turns := fs.Int("turns", 0, "")

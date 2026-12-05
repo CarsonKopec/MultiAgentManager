@@ -162,6 +162,12 @@ test("the run dashboard escapes text and offers the decisions", () => {
   assert.match(html, /<span class="meter-label">Turns<\/span><span class="meter-value">3 <span class="muted">\/ 60/);
   assert.match(html, /class="live"/);
   assert.equal(ciCard(snap([])), "", "no CI card before publishing");
+
+  const stuck = runPage(snap([task(1, "plan", "running")]), { live: false, interrupted: true });
+  assert.match(stuck, />interrupted</);
+  assert.match(stuck, /data-cmd="resume"/);
+  assert.match(stuck, /data-cmd="cancel"/);
+  assert.ok(!stuck.includes('data-cmd="pause"'), "an interrupted run offers resume, not pause");
 });
 
 function teamInfo(): TeamInfo {

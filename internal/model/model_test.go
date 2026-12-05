@@ -36,3 +36,31 @@ func TestElapsedStopsAtADeadRunnersLastHeartbeat(t *testing.T) {
 		t.Fatalf("live runner: %v", got)
 	}
 }
+
+func TestInterrupted(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) *time.Time { v := now.Add(-d); return &v }
+	old := now.Add(-48 * time.Hour)
+	cases := []struct {
+		name       string
+		r          Run
+		needsHuman bool
+		want       bool
+	}{
+		{"runner died two days ago", Run{Status: RunRunning, CreatedAt: old, RunnerBeat: ago(47 * time.Hour)}, false, true},
+		{"runner released the run", Run{Status: RunRunning, CreatedAt: old}, false, true},
+		{"live runner", Run{Status: RunRunning, CreatedAt: old, RunnerBeat: ago(5 * time.Second)}, false, false},
+		{"just created", Run{Status: RunCreated, CreatedAt: now.Add(-10 * time.Second)}, false, false},
+		{"never started", Run{Status: RunCreated, CreatedAt: old}, false, true},
+		{"waits for the human", Run{Status: RunRunning, CreatedAt: old}, true, false},
+		{"cancel never finished", Run{Status: RunCancelling, CreatedAt: old}, true, true},
+		{"paused", Run{Status: RunPaused, CreatedAt: old}, false, false},
+		{"blocked", Run{Status: RunBlocked, CreatedAt: old}, false, false},
+		{"completed", Run{Status: RunCompleted, CreatedAt: old}, false, false},
+	}
+	for _, c := range cases {
+		if got := c.r.Interrupted(now, c.needsHuman); got != c.want {
+			t.Errorf("%s: interrupted %v, want %v", c.name, got, c.want)
+		}
+	}
+}

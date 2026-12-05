@@ -91,6 +91,8 @@ function compact(n: number): string {
 export interface RunPageOptions {
   /** Whether a runner serves the run (its events stream). */
   live: boolean;
+  /** The run should be making progress but its runner stopped. */
+  interrupted?: boolean;
   now?: number;
 }
 
@@ -104,6 +106,7 @@ function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
   const r = s.run;
   const active = !isTerminal(r.status);
   const live = opts.live && active;
+  const stuck = !!opts.interrupted && active && !live;
   const actions: string[] = [button("Plan", "plan", { kind: "ghost", title: "Show the plan" }), button("Changes", "diff", { kind: "ghost", title: "Show the run's changes" }), button("Report", "report", { kind: "ghost", title: "Show a report" }), button("Terminal UI", "terminal", { kind: "ghost", title: "Open crew attach in a terminal" })];
   if (r.pr_url) {
     actions.unshift(button("Pull request", "openUrl", { arg: r.pr_url, kind: "ghost", title: r.pr_url }));
@@ -111,7 +114,9 @@ function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
   if (active) {
     actions.push(`<span class="sep"></span>`);
     actions.push(button("Message…", "message", { kind: "ghost", title: "Message an agent" }));
-    if (r.status === "running") {
+    if (stuck) {
+      actions.push(button("Resume", "resume", { kind: "primary", title: "Start a runner and continue the run" }));
+    } else if (r.status === "running") {
       actions.push(button("Pause", "pause", { kind: "ghost" }));
     } else if (r.status === "paused" || r.status === "blocked") {
       actions.push(button("Resume", "resume", { kind: "primary" }));
@@ -130,8 +135,8 @@ function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
   const elapsed = duration(started, r.finished_at, now);
   return `<header class="hero">
   <div class="hero-top">
-    ${pill(r.status, runTone(r.status), live ? "●" : "")}
-    ${live ? `<span class="live" title="A runner is serving this run; it updates live">live</span>` : active ? `<span class="muted" title="No runner is serving this run. Acting on it starts one.">runner stopped</span>` : ""}
+    ${stuck ? pill("interrupted", "warn", "!") : pill(r.status, runTone(r.status), live ? "●" : "")}
+    ${live ? `<span class="live" title="A runner is serving this run; it updates live">live</span>` : stuck ? `<span class="muted">its runner stopped while the run was ${esc(r.status)}; resume or cancel it</span>` : active ? `<span class="muted" title="No runner is serving this run. Acting on it starts one.">runner stopped</span>` : ""}
     <span class="grow"></span>
     <button class="btn ghost small" data-cmd="settings" title="Edit the team settings for this repository">Team settings</button>
   </div>

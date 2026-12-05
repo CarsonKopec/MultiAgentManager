@@ -266,7 +266,7 @@ export class RunPanels implements vscode.Disposable {
       return;
     }
     v.panel.title = this.title(run);
-    void v.panel.webview.postMessage({ type: "render", html: runPage(s, { live: this.state.live.has(run) }), composer: composerData(s) });
+    void v.panel.webview.postMessage({ type: "render", html: runPage(s, { live: this.state.live.has(run), interrupted: this.state.summary(run)?.interrupted }), composer: composerData(s) });
   }
 
   private async onMessage(run: string, m: RunMessage): Promise<void> {

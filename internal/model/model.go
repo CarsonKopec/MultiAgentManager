@@ -69,6 +69,27 @@ type Run struct {
 // as gone (it beats every 5 seconds).
 const StaleBeat = 30 * time.Second
 
+// Interrupted reports whether the run should be making progress but no
+// runner has served it for StaleBeat: it is running, cancelling or not yet
+// started, and its runner stopped or died. A running run that waits for the
+// human (needsHuman) is not interrupted: crew starts a runner when the
+// human answers.
+func (r *Run) Interrupted(now time.Time, needsHuman bool) bool {
+	switch r.Status {
+	case RunRunning, RunCancelling, RunCreated:
+	default:
+		return false
+	}
+	if needsHuman && r.Status == RunRunning {
+		return false
+	}
+	last := r.CreatedAt
+	if r.RunnerBeat != nil && r.RunnerBeat.After(last) {
+		last = *r.RunnerBeat
+	}
+	return now.Sub(last) > StaleBeat
+}
+
 // Elapsed returns the time the run's agents could work: paused and waiting
 // time, and time with no runner, are left out. It is what
 // limits.max_run_minutes bounds.

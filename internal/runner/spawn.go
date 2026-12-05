@@ -137,11 +137,14 @@ func EnsureRunner(home string, run *model.Run) error {
 
 // Status of a run for CLI output.
 type Status struct {
-	Run       *model.Run    `json:"run"`
-	Runner    string        `json:"runner"`
-	Tasks     []*model.Task `json:"tasks,omitempty"`
-	Questions int           `json:"open_human_questions"`
-	Approvals int           `json:"pending_approvals"`
+	Run    *model.Run `json:"run"`
+	Runner string     `json:"runner"`
+	// Interrupted: the run should be making progress but its runner
+	// stopped (see model.Run.Interrupted). Resume or cancel it.
+	Interrupted bool          `json:"interrupted,omitempty"`
+	Tasks       []*model.Task `json:"tasks,omitempty"`
+	Questions   int           `json:"open_human_questions"`
+	Approvals   int           `json:"pending_approvals"`
 }
 
 // LoadStatus summarizes a run directly from the store.
@@ -158,6 +161,7 @@ func LoadStatus(st *store.Store, home string, run *model.Run, detail bool) *Stat
 	}
 	aps, _ := st.ListApprovals(run.ID, true)
 	s.Approvals = len(aps)
+	s.Interrupted = s.Runner != "running" && run.Interrupted(time.Now(), s.Questions+s.Approvals > 0)
 	if detail {
 		s.Tasks, _ = st.ListTasks(run.ID)
 	}

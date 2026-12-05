@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/bubbles/textarea"
 	tea "github.com/charmbracelet/bubbletea"
 
 	"crew/internal/docref"
+	"crew/internal/model"
 	"crew/internal/store"
 )
 
@@ -126,5 +128,54 @@ func TestHomeStartsRunWithDocuments(t *testing.T) {
 	typeText(m2, "Use @docs/nope.md")
 	if _, cmd := m2.Update(tea.KeyMsg{Type: tea.KeyCtrlS}); cmd != nil || !strings.Contains(m2.flash, "no such file") {
 		t.Fatalf("expected an error flash, got %q", m2.flash)
+	}
+}
+
+// A run whose runner died shows as interrupted; enter resumes it and x,
+// pressed twice, cancels it.
+func TestHomeOffersToResumeOrCancelAnInterruptedRun(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(t.TempDir(), "crew.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	run := &model.Run{ID: "r-dead", Status: model.RunRunning, Goal: "Improve the tool", RepoPath: root, Branch: "crew/r-dead",
+		DataPolicy: "standard", ConfigJSON: []byte("{}"), CreatedAt: time.Now().Add(-48 * time.Hour)}
+	if err := st.InsertRun(run); err != nil {
+		t.Fatal(err)
+	}
+	var cancelled string
+	opts := HomeOptions{Dir: root, RepoRoot: root, Store: st,
+		Team:   func() TeamInfo { return TeamInfo{File: "team.yaml", Summary: "planner mock"} },
+		Cancel: func(id string) error { cancelled = id; return nil }}
+	m := &homeModel{opts: opts, ta: textarea.New(), ac: newAtComplete(root, root), team: opts.Team()}
+	m.runs, m.stuck = m.loadRuns()
+	m.focus = focusRuns
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	v := m.View()
+	for _, want := range []string{"interrupted", "enter resume", "x cancel run", "1 interrupted"} {
+		if !strings.Contains(v, want) {
+			t.Errorf("view lacks %q:\n%s", want, v)
+		}
+	}
+	key := func(s string) tea.Cmd {
+		_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(s)})
+		return cmd
+	}
+	if cmd := key("x"); cmd != nil || cancelled != "" || !strings.Contains(m.flash, "press x again") {
+		t.Fatalf("the first x must only ask (flash %q)", m.flash)
+	}
+	key("j") // any other key keeps the run
+	if key("x"); cancelled != "" {
+		t.Fatal("x after another key cancelled without asking again")
+	}
+	cmd := key("x")
+	if cmd == nil {
+		t.Fatal("the second x did not cancel")
+	}
+	m.Update(cmd())
+	if cancelled != "r-dead" || !strings.Contains(m.flash, "cancelled r-dead") {
+		t.Fatalf("cancelled %q, flash %q", cancelled, m.flash)
 	}
 }

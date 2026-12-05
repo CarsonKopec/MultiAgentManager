@@ -61,7 +61,11 @@ func cmdStatus(args []string) error {
 		if n := s.Questions + s.Approvals; n > 0 {
 			input = fmt.Sprintf("%d", n)
 		}
-		fmt.Printf("%-20s %-11s %-8s %-6d %-8s %-6s %s\n", s.Run.ID, s.Run.Status, s.Runner, s.Run.TotalTurns,
+		status := string(s.Run.Status)
+		if s.Interrupted {
+			status = "interrupted"
+		}
+		fmt.Printf("%-20s %-11s %-8s %-6d %-8s %-6s %s\n", s.Run.ID, status, s.Runner, s.Run.TotalTurns,
 			s.Run.Elapsed(time.Now()).Round(time.Second), input, sanitize.OneLine(s.Run.Goal, 60))
 	}
 	return nil
@@ -80,6 +84,9 @@ func printRunDetail(st *store.Store, s *runner.Status) {
 		fmt.Printf("pr       %s\n", r.PRURL)
 	}
 	fmt.Printf("goal     %s\n\n", sanitize.OneLine(r.Goal, 200))
+	if s.Interrupted {
+		fmt.Printf("INTERRUPTED: the run is %s but %s.\n  resume: crew resume %s    cancel: crew cancel %s\n\n", r.Status, stoppedSince(r), r.ID, r.ID)
+	}
 	agents, _ := st.ListAgents(r.ID)
 	fmt.Println("AGENTS")
 	for _, a := range agents {
@@ -95,6 +102,22 @@ func printRunDetail(st *store.Store, s *runner.Status) {
 	if s.Questions+s.Approvals > 0 {
 		fmt.Printf("\n%d question(s) and %d approval(s) need you: crew inbox %s\n", s.Questions, s.Approvals, r.ID)
 	}
+}
+
+// stoppedSince says when an interrupted run's runner stopped.
+func stoppedSince(r *model.Run) string {
+	if r.RunnerBeat != nil {
+		d := time.Since(*r.RunnerBeat)
+		when := fmt.Sprintf("%d minutes", int(d.Minutes()))
+		switch {
+		case d >= 48*time.Hour:
+			when = fmt.Sprintf("%d days", int(d.Hours()/24))
+		case d >= 2*time.Hour:
+			when = fmt.Sprintf("%d hours", int(d.Hours()))
+		}
+		return "its runner stopped " + when + " ago"
+	}
+	return "no runner is serving it"
 }
 
 // approvedReports returns the reports and answers accepted by review.

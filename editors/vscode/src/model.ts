@@ -534,6 +534,8 @@ export interface RemovedRun {
 export interface RunSummary {
   run: Run;
   runner: "running" | "stopped";
+  /** The run should be making progress but its runner stopped: resume or cancel it. */
+  interrupted?: boolean;
   open_human_questions: number;
   pending_approvals: number;
 }

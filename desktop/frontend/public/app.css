@@ -180,6 +180,20 @@ html.backdrop .sidebar {
   flex-shrink: 0;
 }
 
+/* A narrow window (a tiling window manager, say) shows the buttons' icons
+   alone; their text stays as the tooltip. */
+.bar {
+  container: bar / inline-size;
+}
+@container bar (max-width: 600px) {
+  .bar-actions .btn .label {
+    display: none;
+  }
+  .bar-actions .btn {
+    padding: 0 8px;
+  }
+}
+
 .view {
   position: relative;
   flex: 1;
@@ -830,6 +844,7 @@ select:focus {
   box-shadow: none;
 }
 .compose-foot {
+  container: compose-foot / inline-size;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -840,8 +855,27 @@ select:focus {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px 6px;
+  min-width: 0;
   color: var(--muted);
   font-size: 0.88em;
+}
+.compose-foot .hint > span:not(.sep) {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.compose-foot .btn {
+  flex-shrink: 0;
+}
+@container compose-foot (max-width: 640px) {
+  .compose-foot .hint {
+    column-gap: 14px;
+  }
+  .compose-foot .hint > span.optional,
+  .compose-foot .hint > span.sep {
+    display: none;
+  }
 }
 .compose-foot .hint .sep {
   color: var(--dim);
@@ -904,19 +938,27 @@ select:focus {
 .run-row:hover + .run-row {
   box-shadow: none;
 }
+/* Each part keeps its column whether or not the row has a badge. */
 .run-row .goal {
+  grid-column: 2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 500;
 }
 .run-row .pill {
+  grid-column: 1;
   justify-self: start;
 }
+.run-row .badge {
+  grid-column: 3;
+}
 .run-row .mono {
+  grid-column: 4;
   color: var(--dim);
 }
 .run-row .age {
+  grid-column: -2 / -1;
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
@@ -1557,6 +1599,19 @@ pre.output.small {
   }
   .features {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 760px) {
+  .shell {
+    --side-w: 208px;
+  }
+  .run-row {
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    gap: 10px;
+  }
+  .page {
+    padding: 20px 18px 48px;
   }
 }
 

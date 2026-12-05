@@ -159,7 +159,7 @@ class Shell implements Ctx {
         c.route ? h("button", { class: "crumb link", title: c.title ?? "", onclick: () => this.nav(c.route!) }, c.label) : h("span", { class: "crumb", title: c.title ?? "" }, c.label),
       ]),
     );
-    fill(this.actionsEl, v.actions?.() ?? []);
+    fill(this.actionsEl, (v.actions?.() ?? []).map(labelled));
     this.backBtn.disabled = this.history.length === 0;
     void app().SetTitle(this.title(crumbs.map((c) => c.label)));
   }
@@ -447,6 +447,23 @@ function shortAgo(iso: string, now: number): string {
     return `${Math.floor(s / 3600)}h`;
   }
   return `${Math.floor(s / 86400)}d`;
+}
+
+// labelled puts a top-bar button's text in a span, so a narrow window can
+// show the icon alone; the text stays as its accessible name and tooltip.
+function labelled(node: Node): Node {
+  if (!(node instanceof HTMLElement)) {
+    return node;
+  }
+  for (const child of [...node.childNodes]) {
+    const text = child.nodeType === Node.TEXT_NODE ? (child.textContent ?? "").trim() : "";
+    if (text) {
+      child.replaceWith(h("span", { class: "label" }, text));
+      node.setAttribute("aria-label", text);
+      node.title ||= text;
+    }
+  }
+  return node;
 }
 
 function loadSettings(raw: string): Settings {

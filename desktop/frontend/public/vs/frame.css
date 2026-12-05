@@ -207,6 +207,8 @@ code {
 /* ---- cards and rows ---- */
 
 .grid {
+  /* One column once the page is narrower than a card. */
+  grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr));
   gap: 16px;
 }
 

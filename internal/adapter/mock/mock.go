@@ -84,6 +84,14 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 	if script == "fail-auth" {
 		return res, adapter.Fail("auth", "mock backend: credentials rejected (401 unauthorized)")
 	}
+	if script == "lose-session" && req.NativeSession != "" {
+		// Like Claude Code resuming from a directory that moved.
+		msg := "No conversation found with session ID: " + req.NativeSession
+		return adapter.TurnResult{}, adapter.Fail(adapter.Classify(msg), "mock backend: %s", msg)
+	}
+	if strings.Contains(req.Prompt, "## Recap") {
+		t.say("Picking up from the recap of my earlier conversation.")
+	}
 	if script == "slow" {
 		t.say("working slowly…")
 		if req.Writable {

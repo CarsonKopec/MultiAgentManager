@@ -118,13 +118,14 @@ const (
 	FailTimeout      = "timeout"
 	FailCancelled    = "cancelled"
 	FailPolicy       = "policy"
+	FailSessionLost  = "session_lost"
 	FailOther        = "error"
 )
 
 // Transient failures are retried with backoff before blocking the task.
 func transient(kind string) bool {
 	switch kind {
-	case FailNetwork, FailTimeout, FailOther, FailQuota:
+	case FailNetwork, FailTimeout, FailOther, FailQuota, FailSessionLost:
 		return true
 	}
 	return false
@@ -172,7 +173,11 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 			t.Emit(model.EvUsage, turn.TaskID, a.ID, a.Name, usage,
 				map[string]any{"cost_usd": out.CostUSD, "cost_known": out.CostKnown, "input_tokens": out.InputTokens, "output_tokens": out.OutputTokens})
 		}
-		if out.NativeSession != "" && out.NativeSession != a.SessionID {
+		if out.FailureKind == FailSessionLost {
+			// The runner could not continue in a new conversation either;
+			// the next attempt starts one.
+			_ = t.SetAgentSession(a.ID, "")
+		} else if out.NativeSession != "" && out.NativeSession != a.SessionID {
 			_ = t.SetAgentSession(a.ID, out.NativeSession)
 			_ = t.InsertSession(ids.New("ses"), c.RunID, a.ID, a.Backend, out.NativeSession, "active", "turn "+turn.ID)
 		}

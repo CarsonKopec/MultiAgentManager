@@ -257,6 +257,12 @@ func (q *Q) AddAgentUsage(id string, cost float64, costKnown bool, tokens int64)
 		cost, b2i(costKnown), tokens, id)
 }
 
+// SetSessionStatus marks an agent's recorded conversation, e.g. lost.
+func (q *Q) SetSessionStatus(runID, agentID, native, status, reason string) error {
+	_, err := q.exec(`UPDATE sessions SET status=?, reason=? WHERE run_id=? AND agent_id=? AND native_id=?`, status, reason, runID, agentID, native)
+	return err
+}
+
 func (q *Q) InsertSession(id, runID, agentID, backend, native, status, reason string) error {
 	_, err := q.exec(`INSERT INTO sessions(id,run_id,agent_id,backend,native_id,status,reason,created_at) VALUES(?,?,?,?,?,?,?,?)`,
 		id, runID, agentID, backend, native, status, reason, ts(time.Now()))

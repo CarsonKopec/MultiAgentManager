@@ -76,6 +76,26 @@ func (q *Q) TaskTimeline(runID, taskID string, limit int) ([]*model.Event, error
 	return out, rows.Err()
 }
 
+// AgentTexts returns the payloads of an agent's newest turn.text events,
+// newest first.
+func (q *Q) AgentTexts(runID, agentID string, limit int) ([]json.RawMessage, error) {
+	rows, err := q.ex.QueryContext(q.ctx, `SELECT payload FROM events WHERE run_id=? AND agent_id=? AND type=? ORDER BY seq DESC LIMIT ?`,
+		runID, agentID, model.EvTurnText, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []json.RawMessage
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, json.RawMessage(p))
+	}
+	return out, rows.Err()
+}
+
 func (q *Q) LastEventSeq(runID string) (int64, error) {
 	var n int64
 	err := q.ex.QueryRowContext(q.ctx, `SELECT COALESCE(MAX(seq),0) FROM events WHERE run_id=?`, runID).Scan(&n)

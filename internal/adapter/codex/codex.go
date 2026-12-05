@@ -270,9 +270,14 @@ func (c *Codex) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.T
 		for k, v := range threadParams {
 			resume[k] = v
 		}
-		if _, err := cn.call(ctx, "thread/resume", resume); err == nil {
-			threadID = req.NativeSession
+		if _, err := cn.call(ctx, "thread/resume", resume); err != nil {
+			if ctx.Err() != nil {
+				return res, ctx.Err()
+			}
+			// crew starts a new thread with a recap of the old one.
+			return res, adapter.Fail("session_lost", "codex could not resume thread %s: %v", req.NativeSession, err)
 		}
+		threadID = req.NativeSession
 	}
 	if threadID == "" {
 		r, err := cn.call(ctx, "thread/start", threadParams)

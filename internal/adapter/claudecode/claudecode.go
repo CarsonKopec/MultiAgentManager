@@ -141,6 +141,7 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 			// result
 			IsError    bool            `json:"is_error"`
 			Result     string          `json:"result"`
+			Errors     []string        `json:"errors"`
 			TotalCost  *float64        `json:"total_cost_usd"`
 			Usage      json.RawMessage `json:"usage"`
 			APIError   any             `json:"api_error_status"`
@@ -222,6 +223,11 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 			h.Emit(adapter.Event{Kind: adapter.EvUsage, Meta: map[string]any{"cost_usd": res.CostUSD, "input_tokens": res.InputTokens, "output_tokens": res.OutputTokens}})
 			if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
 				msg := ev.Result
+				if msg == "" {
+					// e.g. error_during_execution with "No conversation found with
+					// session ID: …" when a resumed conversation is gone.
+					msg = strings.Join(ev.Errors, "; ")
+				}
 				if msg == "" {
 					msg = ev.Subtype
 				}

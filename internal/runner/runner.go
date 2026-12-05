@@ -473,6 +473,21 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 	go func() {
 		defer cancel()
 		res, err := r.runAdapter(tctx, ad, req)
+		if err != nil && adapter.KindOf(err) == coord.FailSessionLost && req.NativeSession != "" && tctx.Err() == nil {
+			// The backend no longer has the agent's conversation (its
+			// working directory moved, or the conversation is gone):
+			// continue this turn in a new one that starts with a recap.
+			r.Log.Printf("turn %s: %s's conversation %s could not be resumed: %v", ts.Turn.ID, ts.Agent.Name, req.NativeSession, err)
+			r.C.SessionLost(ts, req.NativeSession, err)
+			lost := res
+			req.NativeSession = ""
+			req.Prompt = r.Red.String(r.C.Recap(ts.Agent)) + req.Prompt
+			res, err = r.runAdapter(tctx, ad, req)
+			res.CostUSD += lost.CostUSD
+			res.CostKnown = res.CostKnown || lost.CostKnown
+			res.InputTokens += lost.InputTokens
+			res.OutputTokens += lost.OutputTokens
+		}
 		out := coord.TurnOutcome{CostUSD: res.CostUSD, CostKnown: res.CostKnown, InputTokens: res.InputTokens,
 			OutputTokens: res.OutputTokens, NativeSession: res.NativeSession, FinalText: res.FinalText}
 		if err != nil {

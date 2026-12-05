@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -148,6 +149,10 @@ func KindOf(err error) string {
 	return Classify(err.Error())
 }
 
+// reLostConversation matches "conversation "<id>" not found" (Antigravity)
+// and the like, where the id sits between the noun and "not found".
+var reLostConversation = regexp.MustCompile(`(?i)\b(conversation|session|thread)\s+["']?[a-z0-9_-]{6,}["']?\s+(was\s+)?not\s+found`)
+
 // Classify maps provider error text to a failure kind.
 func Classify(s string) string {
 	l := strings.ToLower(s)
@@ -163,6 +168,10 @@ func Classify(s string) string {
 	case has("401", "403", "unauthorized", "invalid api key", "invalid x-api-key", "authentication", "not logged in", "please run /login", "login required", "api key not valid", "permission_denied", "forbidden",
 		"not eligible", "must be 18", "verify your age", "account is not eligible"):
 		return "auth"
+	case has("no conversation found", "conversation not found", "could not find conversation", "session not found", "no session found",
+		"could not find session", "invalid session identifier", "no previous sessions found", "no such session", "unknown session",
+		"thread not found", "no rollout found") || reLostConversation.MatchString(s):
+		return "session_lost"
 	case has("429", "rate limit", "rate_limit", "quota", "usage limit", "insufficient_quota", "credit balance", "overloaded", "resource_exhausted", "too many requests"):
 		return "quota"
 	case has("context length", "context window", "maximum context", "too many tokens", "prompt is too long", "context_length_exceeded", "exceeds the context"):

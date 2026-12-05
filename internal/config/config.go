@@ -564,7 +564,7 @@ func (t *Team) Validate() error {
 			}
 		case BackendMock:
 			switch a.Script {
-			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report":
+			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session":
 			default:
 				add("%s.script: unknown mock script %q", where, a.Script)
 			}

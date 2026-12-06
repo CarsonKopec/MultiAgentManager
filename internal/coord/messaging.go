@@ -206,9 +206,13 @@ func (c *Coordinator) Ask(asker, to, taskRef, currentTask, turnID, text, key str
 			out, err = t.GetQuestion(m.QuestionID)
 			return err
 		}
-		deadline := time.Now().Add(time.Duration(c.Cfg.Limits.QuestionTimeoutMinutes) * time.Minute).UTC()
 		q := &model.Question{ID: qid, RunID: c.RunID, TaskID: task.ID, Asker: asker, Addressee: to, Text: m.Body,
-			Status: model.QuestionOpen, MessageID: m.ID, AskerTurnID: turnID, Deadline: &deadline, CreatedAt: time.Now().UTC()}
+			Status: model.QuestionOpen, MessageID: m.ID, AskerTurnID: turnID, CreatedAt: time.Now().UTC()}
+		// With no question timeout a question waits until it is answered.
+		if lim := c.Cfg.Limits.QuestionTimeoutMinutes; !lim.Unlimited() {
+			deadline := q.CreatedAt.Add(lim.Minutes())
+			q.Deadline = &deadline
+		}
 		if err := t.InsertQuestion(q); err != nil {
 			return err
 		}

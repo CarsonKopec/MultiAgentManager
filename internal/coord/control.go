@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"crew/internal/config"
 	"crew/internal/docref"
 	"crew/internal/ids"
 	"crew/internal/model"
@@ -173,7 +174,7 @@ func (c *Coordinator) RetryTask(ref, actor string) error {
 		}
 		task.IdleTurns, task.Attempts = 0, 0
 		to := model.TaskQueued
-		if task.Kind == model.KindImplement && task.Revision >= c.Cfg.Limits.MaxReviewRevisions {
+		if most, _ := c.revisionLimit(t, task); task.Kind == model.KindImplement && most.Reached(task.Revision) {
 			return fmt.Errorf("task #%d reached the review revision limit; extend limits first (palette: extend limits)", task.Seq)
 		}
 		if a, err := t.GetAgent(task.OwnerAgentID); err == nil && a.State == model.AgentBlocked {
@@ -202,29 +203,67 @@ func (c *Coordinator) Reassign(ref, to, actor string) error {
 }
 
 // ExtendLimits deliberately raises run limits; the pinned configuration is
-// updated and the change recorded. What the limits stopped carries on: a
-// blocked run resumes, and with more review revisions a task stopped at the
-// old limit goes back to its developer.
+// updated and the change recorded. NoLimit (-1) for a limit switches it off:
+// the run has no turn, time, review revision or cost limit from then on.
+// What the limits stopped carries on: a blocked run resumes, and with more
+// review revisions a task stopped at the old limit goes back to its
+// developer.
 func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, costUSD float64, actor string) error {
-	if turns < 0 || minutes < 0 || revisions < 0 || costUSD < 0 {
+	lift := func(n int) bool { return n == int(config.NoLimit) }
+	for _, n := range []int{turns, minutes, revisions} {
+		if n < 0 && !lift(n) {
+			return errors.New("limits can only be extended, not reduced")
+		}
+	}
+	liftCost := costUSD == float64(config.NoLimit)
+	if costUSD < 0 && !liftCost {
 		return errors.New("limits can only be extended, not reduced")
 	}
-	if costUSD > 0 && c.Cfg.Limits.MaxCostUSD <= 0 {
+	if costUSD != 0 && c.Cfg.Limits.MaxCostUSD <= 0 {
 		return errors.New("this run has no cost limit (limits.max_cost_usd is not set), so there is none to extend")
 	}
 	return c.Update(func(t *Txn) error {
 		l := &c.Cfg.Limits
 		oldReview, oldReport := l.MaxReviewRevisions, l.ReportRevisions()
-		l.MaxTotalTurns += turns
-		l.MaxRunMinutes += minutes
-		l.MaxReviewRevisions += revisions
-		l.MaxReportRevisions = oldReport + revisions
-		l.MaxCostUSD += costUSD
-		for key, n := range map[string]float64{"limits.max_total_turns": float64(turns), "limits.max_run_minutes": float64(minutes),
-			"limits.max_review_revisions": float64(revisions), "limits.max_report_revisions": float64(revisions), "limits.max_cost_usd": costUSD} {
-			if n > 0 {
-				c.Cfg.Sources[key] = "extended by " + actor
+		var what []string
+		raise := func(lim *config.Limit, n int, key, unit, off string) {
+			switch {
+			case n == 0:
+				return
+			case lift(n):
+				*lim = config.NoLimit
+				what = append(what, off)
+			case lim.Unlimited():
+				return
+			default:
+				*lim = lim.Plus(n)
+				what = append(what, fmt.Sprintf("+%d %s (now %d)", n, unit, *lim))
 			}
+			c.Cfg.Sources[key] = "extended by " + actor
+		}
+		raise(&l.MaxTotalTurns, turns, "limits.max_total_turns", "turns", "no turn limit")
+		raise(&l.MaxRunMinutes, minutes, "limits.max_run_minutes", "minutes", "no time limit")
+		raise(&l.MaxReviewRevisions, revisions, "limits.max_review_revisions", "review revisions", "no review revision limit")
+		if revisions != 0 {
+			if lift(revisions) {
+				l.MaxReportRevisions = config.NoLimit
+			} else {
+				l.MaxReportRevisions = oldReport.Plus(revisions)
+			}
+			c.Cfg.Sources["limits.max_report_revisions"] = "extended by " + actor
+		}
+		switch {
+		case liftCost:
+			l.MaxCostUSD = 0
+			what = append(what, "no cost limit")
+			c.Cfg.Sources["limits.max_cost_usd"] = "removed by " + actor
+		case costUSD > 0:
+			l.MaxCostUSD += config.Cost(costUSD)
+			what = append(what, fmt.Sprintf("+$%.2f cost (now $%.2f)", costUSD, l.MaxCostUSD))
+			c.Cfg.Sources["limits.max_cost_usd"] = "extended by " + actor
+		}
+		if len(what) == 0 {
+			what = append(what, "no change; those limits are already off")
 		}
 		b, _, err := c.Cfg.Snapshot()
 		if err != nil {
@@ -233,14 +272,10 @@ func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, costUSD float6
 		if err := t.SetRunConfig(c.RunID, b); err != nil {
 			return err
 		}
-		what := fmt.Sprintf("+%d turns, +%d minutes, +%d review revisions", turns, minutes, revisions)
-		if costUSD > 0 {
-			what += fmt.Sprintf(", +$%.2f cost (now $%.2f)", costUSD, l.MaxCostUSD)
-		}
-		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: %s", actor, what),
+		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: %s", actor, strings.Join(what, ", ")),
 			map[string]any{"max_total_turns": l.MaxTotalTurns, "max_run_minutes": l.MaxRunMinutes, "max_review_revisions": l.MaxReviewRevisions,
 				"max_report_revisions": l.MaxReportRevisions, "max_cost_usd": l.MaxCostUSD})
-		if revisions > 0 {
+		if revisions != 0 {
 			tasks, err := t.ListTasks(c.RunID)
 			if err != nil {
 				return err
@@ -254,7 +289,7 @@ func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, costUSD float6
 				if c.reportFor(t, task.CandidateCommit) != nil {
 					old, now = oldReport, l.MaxReportRevisions
 				}
-				if task.Revision < old || task.Revision >= now {
+				if old.Unlimited() || task.Revision < int(old) || now.Reached(task.Revision) {
 					continue
 				}
 				task.IdleTurns, task.Attempts = 0, 0

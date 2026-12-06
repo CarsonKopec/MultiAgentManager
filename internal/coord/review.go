@@ -152,7 +152,7 @@ func (t *Txn) createReviewTasks(impl *model.Task, summary, patchArtifact string)
 
 // revisionLimit is the review-round limit for an implementation task, and
 // its setting: reports get limits.max_report_revisions.
-func (c *Coordinator) revisionLimit(q artifactLister, task *model.Task) (int, string) {
+func (c *Coordinator) revisionLimit(q artifactLister, task *model.Task) (config.Limit, string) {
 	if c.reportFor(q, task.CandidateCommit) != nil {
 		return c.Cfg.Limits.ReportRevisions(), "max_report_revisions"
 	}
@@ -440,7 +440,7 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 			Body: fb.String(), IdempotencyKey: "findings-" + r.ID}); err != nil {
 			return err
 		}
-		if most, key := c.revisionLimit(t, parent); parent.Revision >= most {
+		if most, key := c.revisionLimit(t, parent); most.Reached(parent.Revision) {
 			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision. For more rounds: crew extend %s --revisions 2", most, c.RunID)
 			t.Emit(model.EvLimit, parent.ID, "", "coordinator", reason, map[string]any{"limit": key, "findings": merged})
 			out = tools.OK("Changes requested. The review revision limit is reached, so the task is blocked for a human decision. End your turn.")

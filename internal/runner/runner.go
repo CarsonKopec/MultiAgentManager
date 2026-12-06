@@ -439,8 +439,8 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 }
 
 // turnMinutes is an agent's turn time limit.
-func (r *Runner) turnMinutes(agentID string) int {
-	if a := r.Cfg.Agents[r.C.AgentName(agentID)]; a != nil && a.MaxTurnMinutes > 0 {
+func (r *Runner) turnMinutes(agentID string) config.Limit {
+	if a := r.Cfg.Agents[r.C.AgentName(agentID)]; a != nil && a.MaxTurnMinutes != 0 {
 		return a.MaxTurnMinutes
 	}
 	return r.Cfg.Limits.MaxTurnMinutes
@@ -448,7 +448,11 @@ func (r *Runner) turnMinutes(agentID string) int {
 
 func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 	minutes := r.turnMinutes(cand.AgentID)
-	lease := time.Duration(minutes+5) * time.Minute
+	// A turn with no time limit keeps its task for as long as it runs.
+	lease := minutes.Minutes() + 5*time.Minute
+	if minutes.Unlimited() {
+		lease = 7 * 24 * time.Hour
+	}
 	ts, err := r.C.BeginTurn(cand.AgentID, cand.TaskID, cand.Purpose, lease)
 	if err != nil {
 		return err
@@ -467,7 +471,13 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 	}
 	native := ad.Capabilities().ToolInterface == "mcp"
 	caller := coord.Caller{Agent: ts.Agent, TurnID: ts.Turn.ID, TaskID: cand.TaskID, Workdir: workdir, Writable: writable, Native: native}
-	tctx, cancel := context.WithTimeout(context.Background(), time.Duration(minutes)*time.Minute)
+	var tctx context.Context
+	var cancel context.CancelFunc
+	if minutes.Unlimited() {
+		tctx, cancel = context.WithCancel(context.Background())
+	} else {
+		tctx, cancel = context.WithTimeout(context.Background(), minutes.Minutes())
+	}
 	at := &activeTurn{ts: ts, caller: caller, cancel: cancel, token: ids.Token(), writer: writable, started: time.Now(),
 		backend: acfg.Backend, textSeen: map[string]bool{}, done: make(chan struct{})}
 	r.mu.Lock()
@@ -482,7 +492,7 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 		Prompt:        r.Red.String(r.C.TurnPrompt(ctx, ts, workdir, writable)),
 		NativeSession: ts.Agent.SessionID,
 		Tools:         r.C.ToolsFor(ctx, ts.Agent, !native),
-		MaxSteps:      r.Cfg.Limits.MaxStepsPerTurn,
+		MaxSteps:      int(r.Cfg.Limits.MaxStepsPerTurn),
 		ScratchDir:    filepath.Join(r.RunDir, "tmp"),
 		Host:          &host{r: r, at: at},
 		Inference:     r.Cfg.Inference,

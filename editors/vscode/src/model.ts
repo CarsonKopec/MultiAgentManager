@@ -400,6 +400,71 @@ export interface TeamInfo {
   choices: TeamChoices;
 }
 
+// ---- limits -------------------------------------------------------------------
+
+/** A limit that is switched off (unlimited in a team file) is -1 in crew's JSON. */
+export const NO_LIMIT = -1;
+
+/** A run limit's value, or 0 when the run has none (unset or switched off). */
+export function limitOf(limits: Record<string, unknown> | undefined, key: string): number {
+  const v = limits?.[key];
+  return typeof v === "number" && v > 0 ? v : 0;
+}
+
+/** One way to extend a run's limits; NO_LIMIT switches that limit off. */
+export interface ExtendChoice {
+  label: string;
+  description?: string;
+  t: number;
+  m: number;
+  r: number;
+  c: number;
+}
+
+/**
+ * The extensions that apply to a run's limits: more of each limit it has,
+ * or no limit at all. Empty when the run has no limits left.
+ */
+export function extendChoices(limits: Record<string, unknown> | undefined): ExtendChoice[] {
+  const turns = limitOf(limits, "max_total_turns");
+  const minutes = limitOf(limits, "max_run_minutes");
+  const revisions = limitOf(limits, "max_review_revisions");
+  const cost = limitOf(limits, "max_cost_usd");
+  const out: ExtendChoice[] = [];
+  const add = (label: string, t: number, m: number, r: number, c: number, description?: string) => out.push({ label, description, t, m, r, c });
+  if (turns) {
+    add("+20 turns", 20, 0, 0, 0, `limit ${turns}`);
+  }
+  if (minutes) {
+    add("+30 minutes", 0, 30, 0, 0, `limit ${minutes}m`);
+  }
+  if (turns && minutes) {
+    add("+20 turns and +30 minutes", 20, 30, 0, 0);
+  }
+  if (revisions) {
+    add("+1 review revision", 0, 0, 1, 0, `limit ${revisions}`);
+  }
+  if (cost) {
+    add("+$5 cost limit", 0, 0, 0, 5, `now $${cost.toFixed(2)}`);
+  }
+  if (turns) {
+    add("No turn limit", NO_LIMIT, 0, 0, 0, "agents take as many turns as the work needs");
+  }
+  if (minutes) {
+    add("No time limit", 0, NO_LIMIT, 0, 0, "the run works for as long as it takes");
+  }
+  if (revisions) {
+    add("No review revision limit", 0, 0, NO_LIMIT, 0, "review rounds continue until the reviewers approve");
+  }
+  if (cost) {
+    add("No cost limit", 0, 0, 0, NO_LIMIT);
+  }
+  if ([turns, minutes, revisions, cost].filter((n) => n > 0).length > 1) {
+    add("No limits at all", turns ? NO_LIMIT : 0, minutes ? NO_LIMIT : 0, revisions ? NO_LIMIT : 0, cost ? NO_LIMIT : 0, "the run never stops for a limit");
+  }
+  return out;
+}
+
 /** One value to set; a null value removes the key so the default applies. */
 export interface TeamChange {
   path: string[];

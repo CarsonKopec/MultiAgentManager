@@ -309,3 +309,33 @@ test("the composer knows who can be messaged", () => {
     assert.ok(COMPOSER.includes(`id="${id}"`), id);
   }
 });
+
+test("each limit has a No limit box, and a run's limits that are off show no limit", () => {
+  const info = teamInfo();
+  info.team!.limits = { max_review_revisions: 3, max_total_turns: -1, max_run_minutes: 120 };
+  info.team!.sources!["limits.max_total_turns"] = "file:/repo/team.yaml";
+  const html = teamPage(info);
+  const field = (key: string) => {
+    const i = html.indexOf(`data-path="${esc(JSON.stringify(key.split(".")))}"`);
+    assert.ok(i >= 0, `no field ${key}`);
+    return html.slice(html.lastIndexOf("<div", i), html.indexOf('<p class="error-text">', i));
+  };
+  const off = field("limits.max_total_turns");
+  assert.match(off, /data-nolimit[^>]* checked/, "unlimited ticks No limit");
+  assert.match(off, /type="number"[^>]* disabled/, "the number is greyed out");
+  assert.doesNotMatch(off, /value="-1"/);
+  assert.ok(off.includes(`data-orig="${esc(JSON.stringify("unlimited"))}"`), "untouched, it reads back as unlimited");
+  const on = field("limits.max_run_minutes");
+  assert.match(on, /value="120"/);
+  assert.match(on, /data-nolimit/);
+  assert.doesNotMatch(on, /data-nolimit[^>]* checked/);
+  assert.match(field("limits.max_cost_usd"), /data-nolimit[^>]* checked/, "no cost limit unless one is set");
+  assert.match(field("agents.planner.max_turn_minutes"), /data-nolimit/);
+  assert.match(field("workflow.ci.max_fix_attempts"), /data-nolimit/);
+  assert.doesNotMatch(field("execution.max_concurrent_turns"), /data-nolimit/, "only limits get the box");
+
+  const s = snap([task(1, "plan", "completed")]);
+  s.limits = { max_total_turns: -1, max_run_minutes: 90 };
+  const page = runPage(s, { live: true });
+  assert.match(page, /Turns<\/span><span class="meter-value">\d+ <span class="muted">· no limit/);
+});

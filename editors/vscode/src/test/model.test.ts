@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, agentStateLabel, matchFiles, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
+import { MCP_SERVER_NAME, NO_LIMIT, agentStateLabel, extendChoices, limitOf, matchFiles, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -54,4 +54,28 @@ test("an agent waiting out a usage limit reads as such", () => {
   assert.equal(agentStateLabel("waiting_limit"), "usage limit");
   assert.equal(agentStateLabel("waiting_reply"), "waiting reply");
   assert.equal(agentStateLabel("running"), "running");
+});
+
+test("extending offers more of each limit the run has, or no limit", () => {
+  const all = extendChoices({ max_total_turns: 100, max_run_minutes: 120, max_review_revisions: 5, max_cost_usd: 10 });
+  const pick = (label: string) => {
+    const c = all.find((x) => x.label === label);
+    assert.ok(c, `no choice ${label}`);
+    return [c.t, c.m, c.r, c.c];
+  };
+  assert.deepEqual(pick("+20 turns"), [20, 0, 0, 0]);
+  assert.deepEqual(pick("No turn limit"), [NO_LIMIT, 0, 0, 0]);
+  assert.deepEqual(pick("No time limit"), [0, NO_LIMIT, 0, 0]);
+  assert.deepEqual(pick("No review revision limit"), [0, 0, NO_LIMIT, 0]);
+  assert.deepEqual(pick("No cost limit"), [0, 0, 0, NO_LIMIT]);
+  assert.deepEqual(pick("No limits at all"), [NO_LIMIT, NO_LIMIT, NO_LIMIT, NO_LIMIT]);
+
+  // A limit that is already off offers nothing for it.
+  const some = extendChoices({ max_total_turns: NO_LIMIT, max_run_minutes: 120, max_review_revisions: 5 });
+  assert.ok(some.every((c) => c.t === 0), "turns have no limit");
+  assert.ok(some.every((c) => c.c === 0), "the run has no cost limit");
+  assert.ok(some.some((c) => c.label === "No limits at all"));
+  assert.deepEqual(extendChoices({ max_total_turns: NO_LIMIT, max_run_minutes: NO_LIMIT, max_review_revisions: NO_LIMIT }), []);
+  assert.equal(limitOf({ max_total_turns: NO_LIMIT }, "max_total_turns"), 0);
+  assert.equal(limitOf(undefined, "max_total_turns"), 0);
 });

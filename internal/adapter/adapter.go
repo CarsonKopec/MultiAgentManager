@@ -101,7 +101,7 @@ type TurnRequest struct {
 	Prompt        string
 	NativeSession string
 	Tools         []tools.Def
-	MaxSteps      int
+	MaxSteps      int // tool-calling steps a managed agent may take; negative for no limit
 	ScratchDir    string
 	Host          Host
 	Inference     config.Inference

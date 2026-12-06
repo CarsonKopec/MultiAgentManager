@@ -150,14 +150,19 @@ execution:
   image: golang:1.23          # must contain your toolchain; never pulled implicitly
   max_concurrent_turns: 2
   max_writers_per_run: 1
-limits:                       # the defaults
+limits:                       # the defaults; unlimited switches any of them off
   max_total_turns: 100
   max_review_revisions: 5       # review rounds on a code change
   max_report_revisions: 8       # on a written report (answers are reviewed once)
   max_run_minutes: 120          # time the agents could work: paused and waiting time don't count
   question_timeout_minutes: 30
+  max_turn_minutes: 30
+  max_steps_per_turn: 60        # tool calls a local or API model makes in one turn
+  max_idle_turns: 3             # turns without progress before the task blocks
   # max_cost_usd: 10            # no cost limit unless set
 ```
+
+**No limit.** Set any limit to `unlimited` (or `none`, or `no limit`) to switch it off. The same works for an agent's `max_turn_minutes` and for `workflow.ci.max_fix_attempts` and `timeout_minutes`. With no limit, a run never stops for that reason: it takes as many turns or as much time as the work needs, questions wait until they are answered, and turns run until they finish. You can still pause or cancel it. In the desktop app and VS Code, tick **No limit** beside a limit in Team settings. To switch a limit off for a run that is already going, use **Extend…** and pick a "No … limit" option, or run `crew extend <run> --turns unlimited` (`--minutes`, `--revisions` and `--cost` work the same way).
 
 ### Several models from one provider
 
@@ -175,7 +180,7 @@ workflow:
 
 Agents beyond the first planner can answer questions and receive handoffs; the pilot keeps exactly one developer (one writer per run).
 
-Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its developer.
+Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change; `unlimited` in place of a number switches that limit off. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its developer.
 
 **Usage limits.** When a backend refuses a turn because the account hit a usage or rate limit (Claude's five-hour or weekly limit, a Codex usage limit, an API's 429), the agent waits until the limit resets and then picks up where it stopped. Its task stays queued instead of blocking. crew takes the reset time from the backend: Claude Code's rate-limit event, Codex's rate-limit windows or an HTTP `Retry-After`. Failing that, it reads the time from the error message. A limit that gives no reset time is tried again after 1, 5, 15 and 30 minutes, then hourly, for about a day. The wait does not count toward `max_run_minutes`, and the refused turn does not count toward `max_total_turns`. The run continues only while its runner is going: the desktop app and the VS Code extension keep one running, and `crew start` waits as well. To try before the reset, retry the task (`crew retry <run> <task>`). An empty credit balance still blocks the task, because waiting does not refill it.
 

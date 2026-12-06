@@ -6,7 +6,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { API_VERSION, CrewClient } from "./api";
 import { CrewDocuments, GIT_SCHEME, GitContent, SCHEME, docUri, gitUri, openMarkdown } from "./docs";
-import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle } from "./model";
+import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, extendChoices, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle } from "./model";
 import { RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
 import { CrewState } from "./state";
 import { InboxProvider, Node, RunsProvider, runLabel } from "./tree";
@@ -722,17 +722,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
     if (!run) {
       return;
     }
-    const items = [
-      { label: "+20 turns", t: 20, m: 0, r: 0, c: 0 },
-      { label: "+30 minutes", t: 0, m: 30, r: 0, c: 0 },
-      { label: "+20 turns and +30 minutes", t: 20, m: 30, r: 0, c: 0 },
-      { label: "+1 review revision", t: 0, m: 0, r: 1, c: 0 },
-    ];
-    const cost = (await snapshot(run)).limits?.max_cost_usd;
-    if (typeof cost === "number" && cost > 0) {
-      items.push({ label: "+$5 cost limit", description: `now $${cost.toFixed(2)}`, t: 0, m: 0, r: 0, c: 5 } as (typeof items)[number]);
+    const items = extendChoices((await snapshot(run)).limits);
+    if (!items.length) {
+      void vscode.window.showInformationMessage("This run has no limits left to extend.");
+      return;
     }
-    const pick = await vscode.window.showQuickPick(items, { placeHolder: "Extend the run's limits (a run blocked by a limit resumes)" });
+    const pick = await vscode.window.showQuickPick(items, { placeHolder: "Extend the run's limits, or switch them off (a run blocked by a limit resumes)" });
     if (!pick) {
       return;
     }

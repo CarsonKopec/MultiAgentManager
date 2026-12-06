@@ -31,11 +31,11 @@
           "description": "Watch the draft pull request's CI checks after publishing.",
           "properties": {
             "watch": { "type": "boolean", "default": true, "description": "Keep the run open until the pull request's checks finish." },
-            "timeout_minutes": { "type": "integer", "minimum": 1, "default": 60, "description": "Stop watching after this long." },
+            "timeout_minutes": { "$ref": "#/$defs/limit", "default": 60, "description": "Stop watching after this long; unlimited watches until the checks finish." },
             "poll_seconds": { "type": "integer", "minimum": 1, "default": 30, "description": "How often to read the checks." },
             "required": { "type": "array", "items": { "type": "string" }, "description": "Checks that decide the result. Empty: every check except skipped ones." },
             "on_failure": { "enum": ["ask", "auto", "off"], "default": "ask", "description": "ask: approval before sending the failure to the developer; auto: send it right away; off: finish the run." },
-            "max_fix_attempts": { "type": "integer", "minimum": 0, "default": 2, "description": "How many times a CI failure goes back to the developer." },
+            "max_fix_attempts": { "anyOf": [{ "type": "integer", "minimum": 0 }, { "$ref": "#/$defs/no_limit" }], "default": 2, "description": "How many times a CI failure goes back to the developer; unlimited for no limit." },
             "coderabbit": { "enum": ["off", "wait", "request"], "default": "off", "description": "wait: treat the CodeRabbit app's pull request comments as findings; request: also ask for its review with an @coderabbitai comment." }
           }
         }
@@ -60,15 +60,15 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "max_total_turns": { "type": "integer", "minimum": 1, "default": 100 },
-        "max_review_revisions": { "type": "integer", "minimum": 1, "default": 5 },
-        "max_report_revisions": { "type": "integer", "minimum": 1, "default": 8, "description": "Review rounds on a written report; defaults to 8, or max_review_revisions if higher." },
-        "max_run_minutes": { "type": "integer", "minimum": 1, "default": 120, "description": "Time the run's agents could work; paused and waiting time, and time with no runner, do not count." },
-        "question_timeout_minutes": { "type": "integer", "minimum": 1, "default": 30 },
-        "max_turn_minutes": { "type": "integer", "minimum": 1, "default": 30 },
-        "max_steps_per_turn": { "type": "integer", "minimum": 1, "default": 60 },
-        "max_idle_turns": { "type": "integer", "minimum": 1, "default": 3 },
-        "max_cost_usd": { "type": "number", "minimum": 0 }
+        "max_total_turns": { "$ref": "#/$defs/limit", "default": 100 },
+        "max_review_revisions": { "$ref": "#/$defs/limit", "default": 5 },
+        "max_report_revisions": { "$ref": "#/$defs/limit", "default": 8, "description": "Review rounds on a written report; defaults to 8, or max_review_revisions if higher." },
+        "max_run_minutes": { "$ref": "#/$defs/limit", "default": 120, "description": "Time the run's agents could work; paused and waiting time, and time with no runner, do not count." },
+        "question_timeout_minutes": { "$ref": "#/$defs/limit", "default": 30, "description": "How long a question waits for an answer; unlimited waits until it is answered." },
+        "max_turn_minutes": { "$ref": "#/$defs/limit", "default": 30 },
+        "max_steps_per_turn": { "$ref": "#/$defs/limit", "default": 60 },
+        "max_idle_turns": { "$ref": "#/$defs/limit", "default": 3 },
+        "max_cost_usd": { "anyOf": [{ "type": "number", "minimum": 0 }, { "$ref": "#/$defs/no_limit" }], "description": "Stop when the run's known cost passes this; no cost limit unless set." }
       }
     },
     "inference": {
@@ -96,6 +96,14 @@
     }
   },
   "$defs": {
+    "limit": {
+      "description": "A positive whole number, or unlimited for no limit.",
+      "anyOf": [{ "type": "integer", "minimum": 1 }, { "$ref": "#/$defs/no_limit" }]
+    },
+    "no_limit": {
+      "description": "No limit: the run never stops for this one.",
+      "enum": ["unlimited", "none", "no limit"]
+    },
     "mcp_server": {
       "type": "object",
       "additionalProperties": false,
@@ -136,7 +144,7 @@
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
         "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once"] },
-        "max_turn_minutes": { "type": "integer", "minimum": 1, "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45)." }
+        "max_turn_minutes": { "$ref": "#/$defs/limit", "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45); unlimited for no limit." }
       }
     }
   }

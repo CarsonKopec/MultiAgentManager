@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"crew/internal/config"
 	"crew/internal/coord"
 	"crew/internal/model"
 )
@@ -60,13 +61,79 @@ func TestExtendCost(t *testing.T) {
 	if !strings.Contains(string(run.ConfigJSON), `"max_cost_usd":3.5`) {
 		t.Errorf("the pinned configuration was not updated")
 	}
-	if err := h.r.C.ExtendLimits(0, 0, 0, -1, "human"); err == nil {
+	if err := h.r.C.ExtendLimits(0, 0, 0, -2, "human"); err == nil {
 		t.Error("a negative extension was accepted")
+	}
+	// NoLimit (-1) switches the cost limit off.
+	if err := h.r.C.ExtendLimits(0, 0, 0, -1, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.r.C.Cfg.Limits.MaxCostUSD; got != 0 {
+		t.Fatalf("cost limit %v after removing it", got)
 	}
 	n := start(t, mockTeam(t, "", nil), "Write the mock file")
 	if err := n.r.C.ExtendLimits(0, 0, 0, 5, "human"); err == nil || !strings.Contains(err.Error(), "no cost limit") {
 		t.Fatalf("extending a missing cost limit: %v", err)
 	}
+}
+
+// A run stopped by its turn limit carries on once the limit is switched
+// off, and from then on nothing about turns stops it.
+func TestRemovingTheTurnLimitResumesTheRun(t *testing.T) {
+	h := start(t, mockTeam(t, "workflow:\n  approve_plan: false\nlimits:\n  max_total_turns: 1\n", nil), "Write the mock file")
+	h.waitFor("turn limit", 60*time.Second, func() bool { return h.status() == model.RunBlocked })
+	if run, _ := h.st.GetRun(h.run.ID); !strings.Contains(run.StatusReason, "turn limit") {
+		t.Fatalf("blocked for %q, want the turn limit", run.StatusReason)
+	}
+	if err := h.r.C.ExtendLimits(int(config.NoLimit), 0, 0, 0, "human"); err != nil {
+		t.Fatal(err)
+	}
+	if !h.r.C.Cfg.Limits.MaxTotalTurns.Unlimited() {
+		t.Fatalf("max_total_turns %v", h.r.C.Cfg.Limits.MaxTotalTurns)
+	}
+	h.waitFor("run completion without a turn limit", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
+	run, _ := h.st.GetRun(h.run.ID)
+	if !strings.Contains(string(run.ConfigJSON), `"max_total_turns":-1`) {
+		t.Errorf("the pinned configuration still has a turn limit")
+	}
+	var lifted bool
+	evs, _ := h.st.EventsAfter(h.run.ID, 0, "", 2000)
+	for _, e := range evs {
+		lifted = lifted || (e.Type == model.EvLimit && strings.Contains(e.Summary, "no turn limit"))
+	}
+	if !lifted {
+		t.Error("removing the limit was not recorded")
+	}
+	// Extending a limit that is already off changes nothing.
+	if err := h.r.C.ExtendLimits(20, 0, 0, 0, "human"); err != nil || !h.r.C.Cfg.Limits.MaxTotalTurns.Unlimited() {
+		t.Fatalf("extending an unlimited limit: %v, now %v", err, h.r.C.Cfg.Limits.MaxTotalTurns)
+	}
+}
+
+// With every limit off a run works normally, and a question to the human
+// has no deadline: it waits until it is answered.
+func TestUnlimitedRun(t *testing.T) {
+	extra := "workflow:\n  approve_plan: false\nlimits:\n  max_total_turns: unlimited\n  max_run_minutes: unlimited\n  max_review_revisions: unlimited\n" +
+		"  question_timeout_minutes: unlimited\n  max_turn_minutes: unlimited\n  max_steps_per_turn: unlimited\n  max_idle_turns: unlimited\n"
+	h := start(t, mockTeam(t, extra, map[string]string{"developer": "ask-human", "reviewer": "changes-once"}), "Write the mock file")
+	var q *model.Question
+	h.waitFor("developer question", 30*time.Second, func() bool {
+		qs, _ := h.st.ListQuestions(h.run.ID, true)
+		for _, x := range qs {
+			if x.Addressee == model.HumanName {
+				q = x
+				return true
+			}
+		}
+		return false
+	})
+	if q.Deadline != nil {
+		t.Errorf("a question with no timeout has a deadline: %v", q.Deadline)
+	}
+	if _, err := h.r.C.Reply(model.HumanName, q.ID, "Crew Heading", "reply-1"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
 }
 
 // While the run waits on the operator its clock stops, so waiting does not

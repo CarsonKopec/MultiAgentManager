@@ -29,6 +29,11 @@
     return f.querySelector("input, select, textarea");
   }
 
+  /** A limit field's No limit box, if it has one. @param {HTMLElement} f @returns {HTMLInputElement | null} */
+  function noLimitOf(f) {
+    return f.querySelector("input[data-nolimit]");
+  }
+
   /** @param {HTMLElement} f */
   function pathOf(f) {
     return /** @type {string[]} */ (JSON.parse(f.dataset.path || "[]"));
@@ -42,6 +47,11 @@
         return el.checked;
       case "int":
       case "number": {
+        // No limit: unlimited in the file, or no value for a cost.
+        const off = noLimitOf(f);
+        if (off && off.checked) {
+          return f.dataset.kind === "int" ? "unlimited" : null;
+        }
         const t = el.value.trim();
         return t === "" ? null : Number(t);
       }
@@ -93,7 +103,7 @@
     if (f.dataset.ref !== undefined && typeof v === "string" && !/\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(v)) {
       return "Reference an environment variable, such as ${JENKINS_API_TOKEN}, not the secret itself.";
     }
-    if ((kind === "int" || kind === "number") && v !== null) {
+    if ((kind === "int" || kind === "number") && typeof v === "number") {
       const n = /** @type {number} */ (v);
       if (!Number.isFinite(n)) {
         return "Enter a number.";
@@ -123,6 +133,10 @@
     if (f.classList.contains("reset") || removed(f)) {
       return;
     }
+    const off = noLimitOf(f);
+    if (off) {
+      inputOf(f).disabled = off.checked;
+    }
     const v = read(f);
     const err = problem(f, v);
     f.classList.toggle("invalid", !!err);
@@ -147,16 +161,17 @@
 
   /** @param {HTMLElement} f @param {boolean} on @param {boolean} [auto] */
   function setReset(f, on, auto) {
-    const el = inputOf(f);
+    /** @type {(HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement)[]} */
+    const els = Array.from(f.querySelectorAll("input, select, textarea"));
     if (on) {
       dirty.set(f, { value: null, reset: true, auto: !!auto });
       f.classList.add("reset", "dirty");
       f.classList.remove("invalid");
-      el.disabled = true;
+      els.forEach((el) => (el.disabled = true));
     } else {
       dirty.delete(f);
       f.classList.remove("reset", "dirty");
-      el.disabled = false;
+      els.forEach((el) => (el.disabled = false));
       update(f);
     }
     refreshBar();

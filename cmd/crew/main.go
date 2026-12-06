@@ -146,6 +146,7 @@ Act on a run (also in the TUI)
   crew retry <run> <task>               requeue a blocked task
   crew reassign <run> <task> <agent>
   crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]
+                                        unlimited for any of them removes that limit
   crew pause|resume|cancel <run> [--headless]
 
 Clean up

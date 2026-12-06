@@ -171,7 +171,7 @@ export class TeamView implements View {
       case "init":
         return this.init();
       case "extendHelp":
-        toast("Extend a running run's limits from its dashboard with Extend…; these values apply to new runs.");
+        toast("Extend a running run's limits, or switch them off, from its dashboard with Extend…; these values apply to new runs.");
         return;
     }
   }

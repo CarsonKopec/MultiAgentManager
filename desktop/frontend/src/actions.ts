@@ -1,7 +1,7 @@
 // What the operator can do to a run, shared by the run view, the sidebar and
 // the "needs you" list. Ported from the VS Code extension's commands.
 
-import { Artifact, Snapshot, approvalLabel, firstLine, isTerminal, shortRev, taskTitle } from "../../../editors/vscode/src/model";
+import { Artifact, Snapshot, approvalLabel, extendChoices, firstLine, isTerminal, shortRev, taskTitle } from "../../../editors/vscode/src/model";
 import { app } from "./bridge";
 import type { Ctx } from "./context";
 import { joinPath, parseLocation } from "./paths";
@@ -108,23 +108,18 @@ export async function control(ctx: Ctx, run: string, action: "pause" | "resume" 
 
 export async function extend(ctx: Ctx, run: string): Promise<void> {
   const s = await ctx.store.snapshot(run);
-  type Ext = { t: number; m: number; r: number; c: number };
-  const items = [
-    { label: "+20 turns", value: { t: 20, m: 0, r: 0, c: 0 } as Ext },
-    { label: "+30 minutes", value: { t: 0, m: 30, r: 0, c: 0 } },
-    { label: "+20 turns and +30 minutes", value: { t: 20, m: 30, r: 0, c: 0 } },
-    { label: "+1 review revision", value: { t: 0, m: 0, r: 1, c: 0 } },
-  ];
-  const cost = s.limits?.max_cost_usd;
-  if (typeof cost === "number" && cost > 0) {
-    items.push({ label: "+$5 cost limit", description: `now $${cost.toFixed(2)}`, value: { t: 0, m: 0, r: 0, c: 5 } } as (typeof items)[number]);
+  const choices = extendChoices(s.limits);
+  if (!choices.length) {
+    toast("This run has no limits left to extend.");
+    return;
   }
-  const pick = await choose("Extend the run's limits", items, "A run stopped by a limit resumes.");
+  const items = choices.map((c) => ({ label: c.label, description: c.description, value: c }));
+  const pick = await choose("Extend the run's limits", items, "Add more, or switch a limit off. A run stopped by a limit resumes.");
   if (!pick) {
     return;
   }
   await ctx.client.extend(run, pick.t, pick.m, pick.r, pick.c);
-  toast("Limits extended", "good");
+  toast(pick.label.startsWith("No ") ? `${pick.label} for this run` : "Limits extended", "good");
   await ctx.store.afterAction(run);
 }
 

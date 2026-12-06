@@ -7,10 +7,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
+	"crew/internal/config"
 	"crew/internal/coord"
 	"crew/internal/docref"
 	"crew/internal/model"
@@ -84,23 +87,51 @@ func cancelRun(ref string) error {
 	return err
 }
 
+// extendFlag is an extension: an amount to add, or unlimited to switch the
+// limit off.
+type extendFlag struct {
+	n    float64
+	cost bool
+}
+
+func (f *extendFlag) String() string { return strconv.FormatFloat(f.n, 'f', -1, 64) }
+
+func (f *extendFlag) Set(s string) error {
+	if config.IsNoLimit(s) {
+		f.n = float64(config.NoLimit)
+		return nil
+	}
+	n, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	switch {
+	case err != nil || n < 0:
+		return fmt.Errorf("%q: give an amount to add, or unlimited for no limit", s)
+	case !f.cost && n != math.Trunc(n):
+		return fmt.Errorf("%q: give a whole number, or unlimited for no limit", s)
+	}
+	f.n = n
+	return nil
+}
+
 func cmdExtend(args []string) error {
 	fs := flag.NewFlagSet("extend", flag.ContinueOnError)
-	turns := fs.Int("turns", 0, "")
-	minutes := fs.Int("minutes", 0, "")
-	revisions := fs.Int("revisions", 0, "")
-	cost := fs.Float64("cost", 0, "")
+	var turnsF, minutesF, revisionsF extendFlag
+	costF := extendFlag{cost: true}
+	fs.Var(&turnsF, "turns", "")
+	fs.Var(&minutesF, "minutes", "")
+	fs.Var(&revisionsF, "revisions", "")
+	fs.Var(&costF, "cost", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if len(pos) != 1 || (*turns == 0 && *minutes == 0 && *revisions == 0 && *cost == 0) {
-		return usageErr("usage: crew extend <run-id> [--turns N] [--minutes M] [--revisions R] [--cost USD]")
+	turns, minutes, revisions, cost := int(turnsF.n), int(minutesF.n), int(revisionsF.n), costF.n
+	if len(pos) != 1 || (turns == 0 && minutes == 0 && revisions == 0 && cost == 0) {
+		return usageErr("usage: crew extend <run-id> [--turns N] [--minutes M] [--revisions R] [--cost USD]  (unlimited for N, M, R or USD removes that limit)")
 	}
 	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("extend", map[string]any{"turns": *turns, "minutes": *minutes, "revisions": *revisions, "cost_usd": *cost}, nil)
+		return call("extend", map[string]any{"turns": turns, "minutes": minutes, "revisions": revisions, "cost_usd": cost}, nil)
 	}, func(c *coord.Coordinator) error {
-		return c.ExtendLimits(*turns, *minutes, *revisions, *cost, "human")
+		return c.ExtendLimits(turns, minutes, revisions, cost, "human")
 	})
 	if err == nil {
 		eprintf("limits extended\n")

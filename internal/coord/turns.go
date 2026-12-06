@@ -35,7 +35,7 @@ func (c *Coordinator) BeginTurn(agentID, taskID, purpose string, lease time.Dura
 		if run.Status != model.RunRunning {
 			return fmt.Errorf("%w: run is %s", ErrNotSchedulable, run.Status)
 		}
-		if run.TotalTurns >= c.Cfg.Limits.MaxTotalTurns {
+		if c.Cfg.Limits.MaxTotalTurns.Reached(run.TotalTurns) {
 			return fmt.Errorf("%w: turn limit", ErrNotSchedulable)
 		}
 		a, err := t.GetAgent(agentID)
@@ -273,7 +273,7 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 					nextAgent, agentReason = model.AgentWaitingReply, "waiting for answers"
 				} else {
 					task.IdleTurns++
-					if task.IdleTurns >= c.Cfg.Limits.MaxIdleTurns {
+					if c.Cfg.Limits.MaxIdleTurns.Reached(task.IdleTurns) {
 						turn.Disposition = "no_progress"
 						reason := fmt.Sprintf("%s ended %d turns without submitting, asking or reporting a blocker", a.Name, task.IdleTurns)
 						if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
@@ -412,14 +412,14 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 		}
 		var limit, next string
 		switch {
-		case run.TotalTurns >= c.Cfg.Limits.MaxTotalTurns && activeTurns == 0:
+		case c.Cfg.Limits.MaxTotalTurns.Reached(run.TotalTurns) && activeTurns == 0:
 			limit = fmt.Sprintf("turn limit reached (%d turns)", c.Cfg.Limits.MaxTotalTurns)
 			next = fmt.Sprintf("to continue: crew extend %s --turns 20", c.RunID)
-		case run.Elapsed(now) > time.Duration(c.Cfg.Limits.MaxRunMinutes)*time.Minute:
+		case !c.Cfg.Limits.MaxRunMinutes.Unlimited() && run.Elapsed(now) > c.Cfg.Limits.MaxRunMinutes.Minutes():
 			limit = fmt.Sprintf("time limit reached (%d minutes)", c.Cfg.Limits.MaxRunMinutes)
 			next = fmt.Sprintf("to continue: crew extend %s --minutes 30", c.RunID)
 			res.CancelActive = activeTurns > 0
-		case c.Cfg.Limits.MaxCostUSD > 0 && run.CostKnown && run.CostUSD >= c.Cfg.Limits.MaxCostUSD:
+		case c.Cfg.Limits.MaxCostUSD > 0 && run.CostKnown && run.CostUSD >= float64(c.Cfg.Limits.MaxCostUSD):
 			limit = fmt.Sprintf("cost limit reached ($%.2f)", c.Cfg.Limits.MaxCostUSD)
 			next = fmt.Sprintf("to continue: crew extend %s --cost 5", c.RunID)
 			res.CancelActive = activeTurns > 0

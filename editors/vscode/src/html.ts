@@ -25,7 +25,9 @@ import {
   duration,
   firstLine,
   groupByStage,
+  NO_LIMIT,
   isAnswer,
+  limitOf,
   stageName,
   isTerminal,
   prLabel,
@@ -123,7 +125,7 @@ function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
     } else if (r.status === "paused" || r.status === "blocked") {
       actions.push(button("Resume", "resume", { kind: "primary" }));
     }
-    actions.push(button("Extend…", "extend", { kind: "ghost", title: "Give the run more turns, time or review rounds" }));
+    actions.push(button("Extend…", "extend", { kind: "ghost", title: "Give the run more turns, time or review rounds, or switch a limit off" }));
     actions.push(button("Cancel…", "cancel", { kind: "danger" }));
   }
   const usage = [`${r.total_turns} turn${r.total_turns === 1 ? "" : "s"}`];
@@ -301,7 +303,8 @@ function coderabbit(ci: CIStatus): string {
 function usageCard(s: Snapshot, now: number): string {
   const r = s.run;
   const lim = s.limits ?? {};
-  const num = (k: string) => (typeof lim[k] === "number" ? (lim[k] as number) : 0);
+  // A limit that is off (unlimited, -1) shows as "no limit".
+  const num = (k: string) => limitOf(lim, k);
   const meters: string[] = [];
   meters.push(meter("Turns", r.total_turns, num("max_total_turns"), String(r.total_turns)));
   const start = r.started_at ?? r.created_at;
@@ -388,6 +391,11 @@ interface Field {
   sep?: string;
   /** The value must reference an environment variable as ${NAME}. */
   ref?: boolean;
+  /**
+   * A limit: a No limit box switches it off (unlimited in the file; for a
+   * cost, no value).
+   */
+  unlimited?: boolean;
 }
 
 interface Section {
@@ -420,27 +428,27 @@ function teamSections(info: TeamInfo): Section[] {
       fields: [
         { path: ["workflow", "ci", "watch"], label: "Watch CI", kind: "bool", help: "Keep the run open and follow the pull request's checks until they finish." },
         { path: ["workflow", "ci", "on_failure"], label: "When CI fails", kind: "enum", choices: c.on_failure, help: "ask: you approve before the failure goes to the developer · auto: send it right away · off: finish the run." },
-        { path: ["workflow", "ci", "max_fix_attempts"], label: "Fix attempts", kind: "int", min: 1, help: "CI fixes per run before crew stops trying." },
+        { path: ["workflow", "ci", "max_fix_attempts"], label: "Fix attempts", kind: "int", min: 1, unlimited: true, help: "CI fixes per run before crew stops trying." },
         { path: ["workflow", "ci", "required"], label: "Required checks", kind: "list", help: "Check names that decide the result, one per line. Empty means every check except skipped ones." },
         { path: ["workflow", "ci", "coderabbit"], label: "CodeRabbit on the pull request", kind: "enum", choices: c.coderabbit, help: "wait: treat the CodeRabbit app's review comments as findings · request: also ask for the review with @coderabbitai review." },
-        { path: ["workflow", "ci", "timeout_minutes"], label: "Timeout (minutes)", kind: "int", min: 1, help: "Stop watching when the checks take longer." },
+        { path: ["workflow", "ci", "timeout_minutes"], label: "Timeout (minutes)", kind: "int", min: 1, unlimited: true, help: "Stop watching when the checks take longer." },
         { path: ["workflow", "ci", "poll_seconds"], label: "Poll interval (seconds)", kind: "int", min: 1 },
       ],
     },
     {
       id: "limits",
       title: "Limits",
-      note: "A run that reaches a limit stops and asks you; Extend Limits continues it.",
+      note: "A run that reaches a limit stops and asks you; Extend Limits continues it. No limit switches a limit off.",
       fields: [
-        { path: ["limits", "max_review_revisions"], label: "Review revisions", kind: "int", min: 1, help: "Review rounds a code change may take before the run stops." },
-        { path: ["limits", "max_report_revisions"], label: "Report review revisions", kind: "int", min: 1, placeholder: "8", help: "Review rounds a written report may take. Answers to questions are reviewed once." },
-        { path: ["limits", "max_total_turns"], label: "Total turns", kind: "int", min: 1, help: "Agent turns across the whole run." },
-        { path: ["limits", "max_run_minutes"], label: "Run minutes", kind: "int", min: 1, help: "Time the agents could work; paused and waiting time do not count." },
-        { path: ["limits", "max_cost_usd"], label: "Cost (USD)", kind: "number", min: 0, placeholder: "no limit", help: "Stop when the run's known cost passes this. Empty means no limit." },
-        { path: ["limits", "max_turn_minutes"], label: "Turn minutes", kind: "int", min: 1, help: "Time one agent turn may take." },
-        { path: ["limits", "max_steps_per_turn"], label: "Steps per turn", kind: "int", min: 1 },
-        { path: ["limits", "max_idle_turns"], label: "Idle turns", kind: "int", min: 1, help: "Turns without progress before an agent is stopped." },
-        { path: ["limits", "question_timeout_minutes"], label: "Question timeout (minutes)", kind: "int", min: 1, help: "How long agents wait for your answer." },
+        { path: ["limits", "max_review_revisions"], label: "Review revisions", kind: "int", min: 1, unlimited: true, help: "Review rounds a code change may take before the run stops." },
+        { path: ["limits", "max_report_revisions"], label: "Report review revisions", kind: "int", min: 1, unlimited: true, placeholder: "8", help: "Review rounds a written report may take. Answers to questions are reviewed once." },
+        { path: ["limits", "max_total_turns"], label: "Total turns", kind: "int", min: 1, unlimited: true, help: "Agent turns across the whole run." },
+        { path: ["limits", "max_run_minutes"], label: "Run minutes", kind: "int", min: 1, unlimited: true, help: "Time the agents could work; paused and waiting time do not count." },
+        { path: ["limits", "max_cost_usd"], label: "Cost (USD)", kind: "number", min: 0, unlimited: true, placeholder: "no limit", help: "Stop when the run's known cost passes this. Empty means no limit." },
+        { path: ["limits", "max_turn_minutes"], label: "Turn minutes", kind: "int", min: 1, unlimited: true, help: "Time one agent turn may take." },
+        { path: ["limits", "max_steps_per_turn"], label: "Steps per turn", kind: "int", min: 1, unlimited: true, help: "Tool calls a local or API model may make in one turn." },
+        { path: ["limits", "max_idle_turns"], label: "Idle turns", kind: "int", min: 1, unlimited: true, help: "Turns without progress before an agent is stopped." },
+        { path: ["limits", "question_timeout_minutes"], label: "Question timeout (minutes)", kind: "int", min: 1, unlimited: true, help: "How long agents wait for your answer." },
       ],
     },
     {
@@ -490,7 +498,7 @@ function agentFields(name: string, role: string, info: TeamInfo): Field[] {
     { path: p("model"), label: "Model", kind: "text", placeholder: "the backend's default", not: ["coderabbit"] },
     { path: p("effort"), label: "Reasoning effort", kind: "enum", blank: true, effort: true, only: effortBackends },
     { path: p("options", "gate"), label: "Request changes at", kind: "enum", choices: c.gate, blank: true, only: ["coderabbit"], help: "Findings at or above this severity request changes (default major)." },
-    { path: p("max_turn_minutes"), label: "Turn minutes", kind: "int", min: 1, placeholder: "the team's limit", help: "Overrides the team's turn limit for this agent." },
+    { path: p("max_turn_minutes"), label: "Turn minutes", kind: "int", min: 1, unlimited: true, placeholder: "the team's limit", help: "Overrides the team's turn limit for this agent." },
     { path: p("endpoint"), label: "Endpoint", kind: "text", placeholder: "the backend's default", only: ["ollama", "grok"] },
     { path: p("api_key_env"), label: "API key variable", kind: "text", placeholder: "XAI_API_KEY", help: "The name of the environment variable that holds the key, never the key itself.", only: ["grok"] },
     { path: p("instructions"), label: "Instructions", kind: "textarea", placeholder: "Extra instructions for this agent" },
@@ -533,8 +541,13 @@ function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): stri
       break;
     case "int":
     case "number": {
-      const v = typeof value === "number" && (value !== 0 || f.kind === "int") ? String(value) : "";
-      input = `<input type="number" id="${esc(id)}"${attrs({ min: f.min, step: f.kind === "int" ? 1 : "any", placeholder: f.placeholder, value: v })}>`;
+      const off = !!f.unlimited && limitIsOff(f, value);
+      const v = !off && typeof value === "number" && (value !== 0 || f.kind === "int") ? String(value) : "";
+      input = `<input type="number" id="${esc(id)}"${attrs({ min: f.min, step: f.kind === "int" ? 1 : "any", placeholder: f.placeholder, value: v, disabled: off })}>`;
+      if (f.unlimited) {
+        const box = `<label class="nolimit" title="Switch this limit off"><input type="checkbox" data-nolimit aria-label="${esc(f.label)}: no limit"${off ? " checked" : ""}>No limit</label>`;
+        input = `<div class="limit-input">${input}${box}</div>`;
+      }
       break;
     }
     case "enum": {
@@ -593,12 +606,20 @@ function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): stri
   </div>`;
 }
 
+/** Whether a limit field's value is switched off: unlimited, or no cost. */
+function limitIsOff(f: Field, value: unknown): boolean {
+  return f.kind === "int" ? value === NO_LIMIT : !(typeof value === "number" && value > 0);
+}
+
 /** The value as the page's script reads it back from an untouched input. */
 function origValue(f: Field, value: unknown): unknown {
   switch (f.kind) {
     case "bool":
       return value === true;
     case "int":
+      if (f.unlimited && value === NO_LIMIT) {
+        return "unlimited";
+      }
       return typeof value === "number" ? value : null;
     case "number":
       return typeof value === "number" && value !== 0 ? value : null;
@@ -689,7 +710,7 @@ export function teamPage(info: TeamInfo): string {
     ${info.exists ? button("Open team.yaml", "open", { kind: "ghost" }) : ""}${button("Reload", "reload", { kind: "ghost" })}</div>
   <h1>Team settings</h1>
   <div class="meta"><span><code>${esc(info.path)}</code></span></div>
-  <p class="muted">Changes apply to runs you start after saving; comments and formatting in the file stay as they are. A running run keeps its settings: use <button type="button" class="linkbtn" data-cmd="extendHelp">Extend Limits</button> to give it more turns, time or review rounds.</p>
+  <p class="muted">Changes apply to runs you start after saving; comments and formatting in the file stay as they are. A running run keeps its settings: use <button type="button" class="linkbtn" data-cmd="extendHelp">Extend Limits</button> to give it more turns, time or review rounds, or no limit.</p>
 </header>`;
   if (!info.exists) {
     return `${head}<section class="card attention"><h2>No team file</h2><p>This folder has no team.yaml yet.</p><div class="toolbar">${button("Create team.yaml…", "init", { kind: "primary" })}</div></section>`;

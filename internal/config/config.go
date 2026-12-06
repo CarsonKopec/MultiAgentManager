@@ -96,7 +96,7 @@ type Agent struct {
 	Script       string         `yaml:"script,omitempty" json:"script,omitempty"` // mock backend scenario
 	// MaxTurnMinutes overrides limits.max_turn_minutes for this agent
 	// (CodeRabbit reviews take longer than a model turn).
-	MaxTurnMinutes int `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes,omitempty"`
+	MaxTurnMinutes Limit `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes,omitempty"`
 }
 
 type Workflow struct {
@@ -122,7 +122,7 @@ type CI struct {
 	// Watch keeps the run open after the draft pull request opens and
 	// follows its checks until they finish.
 	Watch          *bool `yaml:"watch,omitempty" json:"watch"`
-	TimeoutMinutes int   `yaml:"timeout_minutes,omitempty" json:"timeout_minutes"`
+	TimeoutMinutes Limit `yaml:"timeout_minutes,omitempty" json:"timeout_minutes"`
 	PollSeconds    int   `yaml:"poll_seconds,omitempty" json:"poll_seconds"`
 	// Required names the checks that decide the result; empty means every
 	// check except skipped ones.
@@ -130,7 +130,7 @@ type CI struct {
 	// OnFailure: ask (approval before sending the failure to the developer),
 	// auto (send it right away) or off (finish the run).
 	OnFailure      string `yaml:"on_failure,omitempty" json:"on_failure"`
-	MaxFixAttempts int    `yaml:"max_fix_attempts,omitempty" json:"max_fix_attempts"`
+	MaxFixAttempts Limit  `yaml:"max_fix_attempts,omitempty" json:"max_fix_attempts"`
 	// CodeRabbit: off, wait (wait for the CodeRabbit app's review of the
 	// pull request and treat its comments as findings) or request (also ask
 	// for that review with an @coderabbitai comment).
@@ -154,26 +154,32 @@ type Execution struct {
 	Memory                string `yaml:"memory,omitempty" json:"memory,omitempty"`
 }
 
+// Limits bound a run. Each can be switched off with unlimited (see Limit);
+// the cost limit applies only when it is set.
 type Limits struct {
-	MaxTotalTurns      int `yaml:"max_total_turns,omitempty" json:"max_total_turns"`
-	MaxReviewRevisions int `yaml:"max_review_revisions,omitempty" json:"max_review_revisions"`
+	MaxTotalTurns      Limit `yaml:"max_total_turns,omitempty" json:"max_total_turns"`
+	MaxReviewRevisions Limit `yaml:"max_review_revisions,omitempty" json:"max_review_revisions"`
 	// MaxReportRevisions bounds review rounds on a written report; reviewers
 	// tend to ask for more rounds on prose, and a round costs no checks.
-	MaxReportRevisions     int     `yaml:"max_report_revisions,omitempty" json:"max_report_revisions,omitempty"`
-	MaxRunMinutes          int     `yaml:"max_run_minutes,omitempty" json:"max_run_minutes"`
-	QuestionTimeoutMinutes int     `yaml:"question_timeout_minutes,omitempty" json:"question_timeout_minutes"`
-	MaxTurnMinutes         int     `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes"`
-	MaxStepsPerTurn        int     `yaml:"max_steps_per_turn,omitempty" json:"max_steps_per_turn"`
-	MaxIdleTurns           int     `yaml:"max_idle_turns,omitempty" json:"max_idle_turns"`
-	MaxCostUSD             float64 `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
+	MaxReportRevisions     Limit `yaml:"max_report_revisions,omitempty" json:"max_report_revisions,omitempty"`
+	MaxRunMinutes          Limit `yaml:"max_run_minutes,omitempty" json:"max_run_minutes"`
+	QuestionTimeoutMinutes Limit `yaml:"question_timeout_minutes,omitempty" json:"question_timeout_minutes"`
+	MaxTurnMinutes         Limit `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes"`
+	MaxStepsPerTurn        Limit `yaml:"max_steps_per_turn,omitempty" json:"max_steps_per_turn"`
+	MaxIdleTurns           Limit `yaml:"max_idle_turns,omitempty" json:"max_idle_turns"`
+	MaxCostUSD             Cost  `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
 }
 
 // ReportRevisions is the review-round limit for written reports:
-// max_report_revisions, or by default 8 (max_review_revisions if higher).
-// Runs pinned before the setting existed get the default too.
-func (l Limits) ReportRevisions() int {
-	if l.MaxReportRevisions > 0 {
+// max_report_revisions, or by default 8 (max_review_revisions if higher,
+// so none when code reviews have no limit). Runs pinned before the setting
+// existed get the default too.
+func (l Limits) ReportRevisions() Limit {
+	switch {
+	case l.MaxReportRevisions > 0 || l.MaxReportRevisions.Unlimited():
 		return l.MaxReportRevisions
+	case l.MaxReviewRevisions.Unlimited():
+		return NoLimit
 	}
 	return max(8, l.MaxReviewRevisions)
 }
@@ -366,21 +372,24 @@ func (t *Team) ApplyDefaults() {
 		t.setDefault("execution.max_output_kb")
 	}
 	l := &t.Limits
-	defInt := func(p *int, v int, key string) {
+	defLimit := func(p *Limit, v Limit, key string) {
 		if *p == 0 {
 			*p = v
 			t.setDefault(key)
 		}
 	}
-	defInt(&l.MaxTotalTurns, 100, "limits.max_total_turns")
-	defInt(&l.MaxReviewRevisions, 5, "limits.max_review_revisions")
-	defInt(&l.MaxReportRevisions, l.ReportRevisions(), "limits.max_report_revisions")
-	defInt(&l.MaxRunMinutes, 120, "limits.max_run_minutes")
-	defInt(&l.QuestionTimeoutMinutes, 30, "limits.question_timeout_minutes")
-	defInt(&l.MaxTurnMinutes, 30, "limits.max_turn_minutes")
-	defInt(&l.MaxStepsPerTurn, 60, "limits.max_steps_per_turn")
-	defInt(&l.MaxIdleTurns, 3, "limits.max_idle_turns")
-	defInt(&t.Inference.MaxConcurrentPerOllama, 1, "inference.max_concurrent_requests_per_ollama_endpoint")
+	defLimit(&l.MaxTotalTurns, 100, "limits.max_total_turns")
+	defLimit(&l.MaxReviewRevisions, 5, "limits.max_review_revisions")
+	defLimit(&l.MaxReportRevisions, l.ReportRevisions(), "limits.max_report_revisions")
+	defLimit(&l.MaxRunMinutes, 120, "limits.max_run_minutes")
+	defLimit(&l.QuestionTimeoutMinutes, 30, "limits.question_timeout_minutes")
+	defLimit(&l.MaxTurnMinutes, 30, "limits.max_turn_minutes")
+	defLimit(&l.MaxStepsPerTurn, 60, "limits.max_steps_per_turn")
+	defLimit(&l.MaxIdleTurns, 3, "limits.max_idle_turns")
+	if t.Inference.MaxConcurrentPerOllama == 0 {
+		t.Inference.MaxConcurrentPerOllama = 1
+		t.setDefault("inference.max_concurrent_requests_per_ollama_endpoint")
+	}
 	if t.Publish.Remote == "" {
 		t.Publish.Remote = "origin"
 		t.setDefault("publish.remote")
@@ -452,8 +461,7 @@ func (t *Team) ApplyEnv() {
 		t.Sources["execution.mode"] = "env:CREW_EXECUTION_MODE"
 	}
 	if v := os.Getenv("CREW_MAX_TOTAL_TURNS"); v != "" {
-		var n int
-		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+		if n, err := ParseLimit(v); err == nil && (n > 0 || n.Unlimited()) {
 			t.Limits.MaxTotalTurns = n
 			t.Sources["limits.max_total_turns"] = "env:CREW_MAX_TOTAL_TURNS"
 		}
@@ -598,8 +606,8 @@ func (t *Team) Validate() error {
 		if a.APIKeyEnv != "" && a.Backend != BackendGrok {
 			add("%s.api_key_env: only used by the grok backend", where)
 		}
-		if a.MaxTurnMinutes < 0 {
-			add("%s.max_turn_minutes must be positive", where)
+		if a.MaxTurnMinutes < 0 && !a.MaxTurnMinutes.Unlimited() {
+			add("%s.max_turn_minutes must be positive, or unlimited", where)
 		}
 	}
 	for _, r := range []string{RolePlanner, RoleDeveloper, RoleReviewer} {
@@ -626,8 +634,8 @@ func (t *Team) Validate() error {
 	default:
 		add("workflow.ci.coderabbit must be off, wait or request (got %q)", ci.CodeRabbit)
 	}
-	if ci.TimeoutMinutes < 1 || ci.PollSeconds < 1 || ci.MaxFixAttempts < 0 {
-		add("workflow.ci: timeout_minutes and poll_seconds must be positive, max_fix_attempts zero or more")
+	if (ci.TimeoutMinutes < 1 && !ci.TimeoutMinutes.Unlimited()) || ci.PollSeconds < 1 || (ci.MaxFixAttempts < 0 && !ci.MaxFixAttempts.Unlimited()) {
+		add("workflow.ci: timeout_minutes (or unlimited) and poll_seconds must be positive, max_fix_attempts zero or more (or unlimited)")
 	}
 	e := t.Execution
 	if e.Mode != "container" && e.Mode != "local" {
@@ -643,8 +651,20 @@ func (t *Team) Validate() error {
 		add("execution.max_concurrent_turns must be between 1 and 16")
 	}
 	l := t.Limits
-	if l.MaxTotalTurns < 1 || l.MaxReviewRevisions < 1 || l.MaxReportRevisions < 0 || l.MaxRunMinutes < 1 || l.QuestionTimeoutMinutes < 1 || l.MaxCostUSD < 0 {
-		add("limits: values must be positive")
+	for _, lim := range []struct {
+		key string
+		v   Limit
+	}{
+		{"max_total_turns", l.MaxTotalTurns}, {"max_review_revisions", l.MaxReviewRevisions}, {"max_report_revisions", l.MaxReportRevisions},
+		{"max_run_minutes", l.MaxRunMinutes}, {"question_timeout_minutes", l.QuestionTimeoutMinutes}, {"max_turn_minutes", l.MaxTurnMinutes},
+		{"max_steps_per_turn", l.MaxStepsPerTurn}, {"max_idle_turns", l.MaxIdleTurns},
+	} {
+		if lim.v < 1 && !lim.v.Unlimited() {
+			add("limits.%s must be positive, or unlimited for no limit (got %d)", lim.key, lim.v)
+		}
+	}
+	if l.MaxCostUSD < 0 {
+		add("limits.max_cost_usd must be positive; leave it out (or write unlimited) for no cost limit")
 	}
 	if t.Inference.MaxConcurrentPerOllama < 1 {
 		add("inference.max_concurrent_requests_per_ollama_endpoint must be at least 1")
@@ -840,7 +860,7 @@ func (t *Team) Effective() string {
 		if a.APIKeyEnv != "" {
 			line(p+".api_key_env", a.APIKeyEnv+" (reference only)")
 		}
-		if a.MaxTurnMinutes > 0 {
+		if a.MaxTurnMinutes != 0 {
 			line(p+".max_turn_minutes", a.MaxTurnMinutes)
 		}
 		line(p+".permissions", a.Permissions)
@@ -883,6 +903,8 @@ func (t *Team) Effective() string {
 	line("limits.max_run_minutes", t.Limits.MaxRunMinutes)
 	line("limits.question_timeout_minutes", t.Limits.QuestionTimeoutMinutes)
 	line("limits.max_turn_minutes", t.Limits.MaxTurnMinutes)
+	line("limits.max_steps_per_turn", t.Limits.MaxStepsPerTurn)
+	line("limits.max_idle_turns", t.Limits.MaxIdleTurns)
 	if t.Limits.MaxCostUSD > 0 {
 		line("limits.max_cost_usd", fmt.Sprintf("%.2f", t.Limits.MaxCostUSD))
 	}

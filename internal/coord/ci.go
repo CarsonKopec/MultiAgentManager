@@ -180,7 +180,11 @@ func (c *Coordinator) WatchCI(ctx context.Context, id string) {
 	}
 	st := decodeCI(x)
 	cfg := c.Cfg.Workflow.CI
-	deadline := st.StartedAt.Add(time.Duration(cfg.TimeoutMinutes) * time.Minute)
+	// With no CI time limit crew watches until the checks finish.
+	var deadline time.Time
+	if !cfg.TimeoutMinutes.Unlimited() {
+		deadline = st.StartedAt.Add(cfg.TimeoutMinutes.Minutes())
+	}
 	poll := time.Duration(cfg.PollSeconds) * time.Second
 	failures := 0
 	for {
@@ -213,7 +217,7 @@ func (c *Coordinator) WatchCI(ctx context.Context, id string) {
 		if !st.Done() {
 			_, _, _, total := st.Counts()
 			switch {
-			case now.After(deadline):
+			case !deadline.IsZero() && now.After(deadline):
 				st.State = model.CITimedOut
 				st.Summary = fmt.Sprintf("CI on %s was still running after %d minutes; crew stopped watching", prLabel(st), cfg.TimeoutMinutes)
 			case total == 0 && len(st.Checks) == 0 && len(cfg.Required) == 0 && cfg.CodeRabbit == "off" && now.Sub(st.StartedAt) > ciNoChecksAfter:
@@ -295,7 +299,7 @@ func (t *Txn) afterCI(st *model.CIStatus) error {
 	switch {
 	case cfg.OnFailure == "off":
 		return t.finishRun(model.RunCompleted, "completed; "+pr+"; "+why)
-	case fixes >= cfg.MaxFixAttempts:
+	case cfg.MaxFixAttempts.Reached(fixes):
 		reason := fmt.Sprintf("CI fix attempt limit reached (%d)", cfg.MaxFixAttempts)
 		t.Emit(model.EvLimit, "", "", "coordinator", reason, map[string]any{"limit": "workflow.ci.max_fix_attempts", "ci": st})
 		return t.finishRun(model.RunCompleted, "completed; "+pr+"; "+why+"; "+reason)
@@ -374,8 +378,8 @@ func (t *Txn) createCIFix(st *model.CIStatus) error {
 	if !prev.UpdatedAt.IsZero() {
 		idle = time.Since(prev.UpdatedAt)
 	}
-	if mins := int(math.Ceil(idle.Minutes())); mins > 0 {
-		c.Cfg.Limits.MaxRunMinutes += mins
+	if mins := int(math.Ceil(idle.Minutes())); mins > 0 && !c.Cfg.Limits.MaxRunMinutes.Unlimited() {
+		c.Cfg.Limits.MaxRunMinutes = c.Cfg.Limits.MaxRunMinutes.Plus(mins)
 		c.Cfg.Sources["limits.max_run_minutes"] = "extended while waiting on CI"
 		if b, _, err := c.Cfg.Snapshot(); err == nil {
 			_ = t.SetRunConfig(c.RunID, b)

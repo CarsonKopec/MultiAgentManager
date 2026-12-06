@@ -101,15 +101,16 @@ func (c *Coordinator) RunCheck(ctx context.Context, caller Caller, command strin
 		commit = task.CandidateCommit
 		revision = commit
 	case model.KindImplement:
-		head, err := c.WS.Head(ctx)
+		ws := c.TaskWS(task)
+		head, err := ws.Head(ctx)
 		if err != nil {
 			return tools.Errorf("cannot read workspace HEAD: %v", err)
 		}
 		commit = head
 		revision = head
-		if dirty, _ := c.WS.Dirty(ctx); dirty {
-			_, _ = workspace.Git(ctx, c.WS.Worktree, "add", "-N", "--all")
-			patch, _ = workspace.Git(ctx, c.WS.Worktree, "diff", "--binary", "HEAD")
+		if dirty, _ := ws.Dirty(ctx); dirty {
+			_, _ = workspace.Git(ctx, ws.Worktree, "add", "-N", "--all")
+			patch, _ = workspace.Git(ctx, ws.Worktree, "diff", "--binary", "HEAD")
 			if patch != "" {
 				patch += "\n"
 				revision = head + "+wip-" + sha([]byte(patch))[:8]

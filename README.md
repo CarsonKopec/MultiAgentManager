@@ -164,8 +164,8 @@ workflow:
 execution:
   mode: container             # or local
   image: golang:1.23          # must contain your toolchain; never pulled implicitly
-  max_concurrent_turns: 2
-  max_writers_per_run: 1
+  max_concurrent_turns: 2       # default: one more than the developers
+  max_writers_per_run: 1        # default: the number of developers
 limits:                       # the defaults; unlimited switches any of them off
   max_total_turns: 100
   max_review_revisions: 5       # review rounds on a code change
@@ -194,7 +194,23 @@ workflow:
   review_quorum: all
 ```
 
-Agents beyond the first planner can answer questions and receive handoffs; the pilot keeps exactly one developer (one writer per run).
+### Several planners and developers, and a researcher
+
+A team can have any number of planners and developers, and an optional researcher:
+
+```yaml
+agents:
+  planner:     { backend: claude-code, model: opus }
+  planner-2:   { role: planner, backend: codex }
+  researcher:  { backend: claude-code, model: sonnet }
+  developer:   { backend: claude-code, model: sonnet }
+  developer-2: { role: developer, backend: codex }
+  reviewer:    { backend: claude-code, model: opus }
+```
+
+- **Planners side by side.** Each new task (`crew task`, `n` in the TUI) goes to the planner with the least planning in progress, so several requests are planned at once.
+- **Developers in parallel.** With more than one developer, the planner can split a plan into parts (up to 12), one per developer. All parts are built at the same time, each in its own copy of the repository on its own branch (`crew/<run>-t<N>`). Each part is reviewed on its own and merged into the run branch `crew/<run>` once approved. If a part conflicts with parts merged before it, it goes back to its developer with the conflict in their copy to resolve, and is reviewed again. Work that one developer should do is planned without parts. `execution.max_writers_per_run` (default: the number of developers) caps how many build at once. `max_concurrent_turns` defaults to one more than that, so a planner or reviewer can work beside them. When the run finishes, the merged result is applied to your folder as usual.
+- **A researcher.** An agent named `researcher` (or one with `role: researcher`) investigates on request and never edits anything. It reads the code in a read-only copy. With Claude Code or Gemini CLI it can also search and read the web. Planners, developers and reviewers call `request_research(topic, question)`, and the asker's task waits for the findings. The researcher answers with `submit_findings`. Its findings are saved as a document (`research/<n>-<topic>.md`) that every agent sees on its next turn and can re-read with `read_document`. With several researchers, each request goes to the least busy one. To give a researcher more sources, list it under an MCP server's `agents` (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)).
 
 Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change; `unlimited` in place of a number switches that limit off. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its developer.
 
@@ -202,7 +218,7 @@ Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and p
 
 `effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
 
-Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report | lose-session | answer | limit-once | limit-long-once | limit-unknown-once`.
+Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report | lose-session | answer | limit-once | limit-long-once | limit-unknown-once | parts | parts-conflict | research`.
 
 Any agent can set `max_turn_minutes` to override `limits.max_turn_minutes` for its own turns.
 
@@ -309,7 +325,7 @@ flowchart TD
 * **Messaging**: `send_message`, `ask`, `reply`, `handoff`, `get_inbox`, plus `get_task` and `report_blocked`. Envelopes carry schema version, ids, run/task, authenticated sender, recipient, type, reply/question ids, artifacts and an idempotency key. Delivery is at-least-once with stable inbox order and deduplication; `ask` returns a question id at once and the asker's task waits until every answer arrives. Wait cycles are refused; question deadlines block the task for a human decision.
 * **Workflow tools**: `submit_plan` (approval gate, editable by the human), `submit_for_review` (the coordinator records a candidate commit — agents never commit), `run_check` (fresh disposable checkout of the exact revision, output stored as an artifact), `submit_review` (approval needs a passing check on that revision and all configured checks). A new commit after review requires a new review; publication re-verifies the branch head against the approved revision.
 * **State lives in the repository**: each repository keeps its runs in its own `.crew` folder: the SQLite database (conversations, tasks, events) and each run's directory (runner log, worktree, checkouts, artifacts). crew writes a `.crew/.gitignore` so none of it reaches Git (a team file at `.crew/team.yaml` stays tracked). `~/.crew/projects` lists the repositories, so `crew status` and `crew attach <run>` work from anywhere. `CREW_HOME` keeps every repository's runs in one directory instead. `git clean -x` deletes the folder.
-* **Isolation**: each run gets its own branch and worktree from a recorded base commit; agents never write to your working directory. Approved work reaches it only through crew's merge (`workflow.apply`), which stops rather than overwrite uncommitted work. Planners read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
+* **Isolation**: each run gets its own branch and worktree from a recorded base commit; agents never write to your working directory. Approved work reaches it only through crew's merge (`workflow.apply`), which stops rather than overwrite uncommitted work. With several developers, each part of a plan gets its own branch and worktree, merged into the run branch once approved. Planners and researchers read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
 * **Host shell or containers**: with `execution.mode: local`, agent commands run directly on your machine with no sandbox. The home screen warns about this under the team line, and `crew doctor` says so too. When Docker is running, `crew doctor --use-containers` switches the team file to `mode: container` (keeping its comments) with an image that matches the repository's toolchain (`golang:<version>` from `go.mod`, `node:22` from `package.json`, and so on), or the one you pass with `--image`. crew never pulls images; doctor prints the `docker pull` command when the image is missing. Runs already started keep their pinned settings.
 * **Policy is enforced, not requested**: profiles map to capabilities (`plan`: read/message/plan; `develop`: + write/exec/submit/check; `review`: read/message/check/review). Claude Code runs with a restricted tool set, its native shell disabled (commands go through `run_command` → execution manager) and permission prompts routed to crew policy via `--permission-prompt-tool`; Codex escalations and file approvals arrive as app-server requests; Gemini gets system-level settings that exclude shell and web tools; Antigravity runs every native tool call through a `PreToolUse` hook (`crew agy-hook`) that asks crew policy and fails closed. Paths outside the workspace and `.git` are refused. Every denial is recorded. Repository content and agent messages cannot grant permissions.
 * **Credentials** come from each backend's own login or from environment references. Backend processes receive only their own credentials; the publishing token (`publish.token_env`) is used only by the coordinator. Known secrets and secret-shaped strings are redacted before persistence and again on export.

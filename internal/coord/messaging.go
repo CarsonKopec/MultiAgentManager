@@ -227,38 +227,54 @@ func (c *Coordinator) Ask(asker, to, taskRef, currentTask, turnID, text, key str
 func (c *Coordinator) Reply(by, questionID, text, key string) (*model.Message, error) {
 	var out *model.Message
 	err := c.Update(func(t *Txn) error {
-		q, err := t.GetQuestion(questionID)
-		if err != nil || q.RunID != c.RunID {
-			return fmt.Errorf("unknown question %q", questionID)
-		}
-		if q.Status != model.QuestionOpen {
-			// An idempotent retry of the same reply succeeds quietly.
-			if prev, err := t.MessageByKey(c.RunID, by, key); err == nil && key != "" {
-				out = prev
-				return nil
-			}
-			return fmt.Errorf("question %s is %s", questionID, q.Status)
-		}
-		if q.Addressee != by && !(by == model.HumanName) {
-			return fmt.Errorf("question %s is addressed to %s, not you", questionID, q.Addressee)
-		}
-		if strings.TrimSpace(text) == "" {
-			return errors.New("reply text is empty")
-		}
-		m, _, err := t.postMessage(&model.Message{TaskID: q.TaskID, Sender: by, Recipient: q.Asker, Type: model.MsgReply,
-			Body: text, ReplyTo: q.MessageID, QuestionID: q.ID, IdempotencyKey: key})
-		if err != nil {
+		q, prev, err := t.openQuestion(by, questionID, key)
+		if err != nil || prev != nil {
+			out = prev
 			return err
 		}
-		if err := t.AnswerQuestion(q.ID, m.Body, by, m.ID, model.QuestionAnswered); err != nil {
-			return err
-		}
-		t.Emit(model.EvQuestionAnswered, q.TaskID, "", by, fmt.Sprintf("%s answered %s: %s", by, q.ID, firstLine(text, 100)),
-			map[string]any{"question_id": q.ID, "answer": m.Body, "asker": q.Asker})
-		out = m
-		return t.maybeResume(q.TaskID, q.Asker)
+		out, err = t.reply(by, q, text, key, nil)
+		return err
 	})
 	return out, err
+}
+
+// openQuestion returns the open question by may answer. A question already
+// answered by this idempotency key returns the earlier reply instead, so a
+// retried call succeeds quietly.
+func (t *Txn) openQuestion(by, questionID, key string) (*model.Question, *model.Message, error) {
+	q, err := t.GetQuestion(questionID)
+	if err != nil || q.RunID != t.c.RunID {
+		return nil, nil, fmt.Errorf("unknown question %q", questionID)
+	}
+	if q.Status != model.QuestionOpen {
+		if prev, err := t.MessageByKey(t.c.RunID, by, key); err == nil && key != "" {
+			return q, prev, nil
+		}
+		return nil, nil, fmt.Errorf("question %s is %s", questionID, q.Status)
+	}
+	if q.Addressee != by && !(by == model.HumanName) {
+		return nil, nil, fmt.Errorf("question %s is addressed to %s, not you", questionID, q.Addressee)
+	}
+	return q, nil, nil
+}
+
+// reply answers open question q, attaching artifacts (documents) to the
+// reply, and resumes the asker when nothing else holds it.
+func (t *Txn) reply(by string, q *model.Question, text, key string, artifacts []string) (*model.Message, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, errors.New("reply text is empty")
+	}
+	m, _, err := t.postMessage(&model.Message{TaskID: q.TaskID, Sender: by, Recipient: q.Asker, Type: model.MsgReply,
+		Body: text, ReplyTo: q.MessageID, QuestionID: q.ID, IdempotencyKey: key, Artifacts: artifacts})
+	if err != nil {
+		return nil, err
+	}
+	if err := t.AnswerQuestion(q.ID, m.Body, by, m.ID, model.QuestionAnswered); err != nil {
+		return nil, err
+	}
+	t.Emit(model.EvQuestionAnswered, q.TaskID, "", by, fmt.Sprintf("%s answered %s: %s", by, q.ID, firstLine(text, 100)),
+		map[string]any{"question_id": q.ID, "answer": m.Body, "asker": q.Asker})
+	return m, t.maybeResume(q.TaskID, q.Asker)
 }
 
 // maybeResume moves a waiting task back to the queue when nothing it waits

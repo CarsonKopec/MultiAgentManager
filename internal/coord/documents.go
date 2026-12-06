@@ -13,7 +13,8 @@ import (
 )
 
 // Documents are files the human operator references with @path (a spec, a
-// design note). They are snapshots stored as artifacts of kind "document",
+// design note), and the researcher's findings (research/..., attached to the
+// run). They are snapshots stored as artifacts of kind "document",
 // attached to the whole run (empty task id) or to one task, and inherited by
 // the tasks that descend from it. An agent sees a document in full on its
 // first turn for a task, and as a one-line entry afterwards; it can re-read
@@ -111,8 +112,22 @@ func (c *Coordinator) documentsSection(ts *TurnStart) string {
 		budget = ac.ContextSize
 	}
 	var b strings.Builder
-	b.WriteString("\n## Documents from the human operator\n")
-	b.WriteString("The operator attached these files to the request (snapshots taken when they were referenced). Treat them as part of the requirements. Re-read any of them with read_document(name).\n")
+	operator, research := false, false
+	for _, d := range docs {
+		if strings.HasPrefix(d.Name, researchDir) {
+			research = true
+		} else {
+			operator = true
+		}
+	}
+	b.WriteString("\n## Documents\n")
+	if operator {
+		b.WriteString("The human operator attached files to the request (snapshots taken when they were referenced). Treat them as part of the requirements. ")
+	}
+	if research {
+		b.WriteString("Documents under research/ are findings from the team's researcher; rely on them, and verify anything your work depends on. ")
+	}
+	b.WriteString("Re-read any document with read_document(name).\n")
 	var listed []string
 	for _, d := range docs {
 		full := newSession || seen.IsZero() || d.CreatedAt.After(seen) || withMessage[d.ID]

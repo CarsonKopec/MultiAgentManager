@@ -109,15 +109,27 @@ If you cannot continue without the answer, end your turn now; you will be resume
 			for _, d := range docs {
 				names = append(names, d.Name)
 			}
-			brief += "\nDocuments from the human (read with read_document): " + strings.Join(names, ", ") + "\n"
+			brief += "\nDocuments (read with read_document): " + strings.Join(names, ", ") + "\n"
 		}
 		return tools.OK("%s", brief)
 	case "read_document":
 		return c.readDocument(caller, args)
+	case "request_research":
+		return c.RequestResearch(caller, tools.Str(args, "task_id"), tools.Str(args, "topic"), tools.Str(args, "question"), key)
+	case "submit_findings":
+		return c.SubmitFindings(caller, tools.Str(args, "question_id"), tools.Str(args, "summary"), tools.Str(args, "findings"), key)
 	case "report_blocked":
 		return c.reportBlocked(caller, tools.Str(args, "task_id"), tools.Str(args, "reason"))
 	case "submit_plan":
-		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"))
+		var parts []planPart
+		if arr, ok := args["parts"].([]any); ok {
+			for _, x := range arr {
+				if m, ok := x.(map[string]any); ok {
+					parts = append(parts, planPart{Title: tools.Str(m, "title"), Description: tools.Str(m, "description")})
+				}
+			}
+		}
+		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"), parts)
 	case "submit_answer":
 		return c.SubmitAnswer(ctx, caller, tools.Str(args, "summary"), tools.Str(args, "answer"))
 	case "submit_for_review":

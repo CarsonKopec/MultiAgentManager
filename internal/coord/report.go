@@ -31,18 +31,19 @@ func (c *Coordinator) SubmitReport(ctx context.Context, caller Caller, summary, 
 	if strings.TrimSpace(report) == "" {
 		return tools.Errorf("the report is empty; pass the complete report in Markdown")
 	}
-	if dirty, st := c.WS.Dirty(ctx); dirty {
+	ws := c.TaskWS(task)
+	if dirty, st := ws.Dirty(ctx); dirty {
 		return tools.Errorf("the workspace has uncommitted changes:\n%s\nA report must leave the repository unchanged: revert these changes, or submit them with submit_for_review", limit(st, 2000))
 	}
-	head, err := c.WS.Head(ctx)
+	head, err := ws.Head(ctx)
 	if err != nil {
 		return tools.Errorf("cannot read the workspace revision: %v", err)
 	}
-	if diff, _ := c.WS.Diff(ctx, c.Base, head); strings.TrimSpace(diff) != "" {
+	if diff, _ := ws.Diff(ctx, c.diffBase(ctx, task, head), head); strings.TrimSpace(diff) != "" {
 		return tools.Errorf("the branch already changes files since the base commit; submit those changes with submit_for_review and put the analysis in its summary")
 	}
 	msg := fmt.Sprintf("crew: report for %s (revision %d)\n\n%s\n\nRun: %s\nTask: #%d", strings.TrimPrefix(task.Title, "Implement: "), task.Revision+1, summary, c.RunID, task.Seq)
-	commit, err := c.WS.CommitEmpty(ctx, c.Red.String(msg), caller.Agent.Name)
+	commit, err := ws.CommitEmpty(ctx, c.Red.String(msg), caller.Agent.Name)
 	if err != nil {
 		return tools.Errorf("could not record the report revision: %v", err)
 	}

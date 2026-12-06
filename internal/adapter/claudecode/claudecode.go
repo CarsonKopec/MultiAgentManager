@@ -99,17 +99,23 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 	defer os.Remove(cfgPath)
 
 	builtin := "Read,Glob,Grep,TodoWrite"
+	allowed := "mcp__crew"
 	mode := "default"
 	if req.Writable {
 		builtin = "Read,Glob,Grep,Edit,Write,MultiEdit,NotebookEdit,TodoWrite"
 		mode = "acceptEdits"
+	}
+	if req.Role == config.RoleResearcher {
+		// The researcher looks things up on the web; it still cannot edit.
+		builtin += ",WebSearch,WebFetch"
+		allowed += ",WebSearch,WebFetch"
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose",
 		"--mcp-config", cfgPath, "--strict-mcp-config",
 		"--permission-prompt-tool", "mcp__crew__permission_prompt",
 		"--permission-mode", mode,
 		"--tools", builtin,
-		"--allowedTools", "mcp__crew",
+		"--allowedTools", allowed,
 		"--disallowedTools", "Bash,PowerShell",
 		"--setting-sources", "user",
 		"--append-system-prompt", req.SystemPrompt,

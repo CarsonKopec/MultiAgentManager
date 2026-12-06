@@ -121,7 +121,9 @@ func (m *Manager) CommitCandidate(ctx context.Context, message, author string) (
 	if _, err := Git(ctx, m.Worktree, "add", "-A"); err != nil {
 		return "", err
 	}
-	if _, err := Git(ctx, m.Worktree, "diff", "--cached", "--quiet"); err == nil {
+	// A merge being concluded (resolved conflicts) is a commit even when
+	// the result matches HEAD.
+	if _, err := Git(ctx, m.Worktree, "diff", "--cached", "--quiet"); err == nil && !m.Merging(ctx) {
 		return "", ErrNoChanges
 	}
 	name := "crew " + author

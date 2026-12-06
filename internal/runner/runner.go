@@ -411,15 +411,20 @@ func (r *Runner) schedule(ctx context.Context, run *model.Run) int {
 }
 
 // workdirFor picks the workspace and access for a turn: developers write in
-// the run worktree; planners read a snapshot; reviewers read an isolated
-// checkout of the exact candidate.
+// the run worktree (with several developers, in their part's own copy);
+// planners read a snapshot; reviewers read an isolated checkout of the
+// exact candidate.
 func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, bool, error) {
 	a := ts.Agent
 	task := ts.Task
 	if ts.Purpose == "owner" && task != nil {
 		switch task.Kind {
 		case model.KindImplement:
-			return r.C.WS.Worktree, true, nil
+			ws, err := r.C.PrepareTaskWS(ctx, task)
+			if err != nil {
+				return "", false, err
+			}
+			return ws.Worktree, true, nil
 		case model.KindReview:
 			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12]+"-"+a.Name, task.CandidateCommit)
 			return p, false, err
@@ -432,6 +437,14 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 		if task != nil && task.CandidateCommit != "" {
 			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12]+"-"+a.Name, task.CandidateCommit)
 			return p, false, err
+		}
+	case config.RoleResearcher:
+		// Research for a part sees that part's copy as last committed.
+		if task != nil && task.Kind == model.KindImplement {
+			if head, err := r.C.TaskWS(task).Head(ctx); err == nil {
+				p, err := r.C.WS.Checkout(ctx, "research-"+a.Name, head)
+				return p, false, err
+			}
 		}
 	}
 	head, err := r.C.WS.Head(ctx)

@@ -543,6 +543,7 @@ const (
 	EvLimit            = "limit.reached"
 	EvApplied          = "run.applied"      // approved work merged into the operator's repository
 	EvApplyFailed      = "run.apply_failed" // the merge changed nothing; the payload says why
+	EvIntegrated       = "task.integrated"  // an approved part merged into the run branch
 	EvLog              = "log"
 )
 

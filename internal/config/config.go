@@ -46,11 +46,17 @@ const (
 	RolePlanner   = "planner"
 	RoleDeveloper = "developer"
 	RoleReviewer  = "reviewer"
+	// RoleResearcher investigates on request and never edits; optional.
+	RoleResearcher = "researcher"
 
-	PermPlan    = "plan"
-	PermDevelop = "develop"
-	PermReview  = "review"
+	PermPlan     = "plan"
+	PermDevelop  = "develop"
+	PermReview   = "review"
+	PermResearch = "research"
 )
+
+// Roles lists every agent role, in display order.
+var Roles = []string{RolePlanner, RoleResearcher, RoleDeveloper, RoleReviewer}
 
 // workflow.apply: what happens to a run's approved work.
 const (
@@ -371,14 +377,6 @@ func (t *Team) ApplyDefaults() {
 		}
 		t.setDefault("execution.network")
 	}
-	if e.MaxConcurrentTurns == 0 {
-		e.MaxConcurrentTurns = 2
-		t.setDefault("execution.max_concurrent_turns")
-	}
-	if e.MaxWritersPerRun == 0 {
-		e.MaxWritersPerRun = 1
-		t.setDefault("execution.max_writers_per_run")
-	}
 	if e.CommandTimeoutSeconds == 0 {
 		e.CommandTimeoutSeconds = 600
 		t.setDefault("execution.command_timeout_seconds")
@@ -416,7 +414,7 @@ func (t *Team) ApplyDefaults() {
 		}
 		if a.Role == "" {
 			switch name {
-			case RolePlanner, RoleDeveloper, RoleReviewer:
+			case RolePlanner, RoleDeveloper, RoleReviewer, RoleResearcher:
 				a.Role = name
 				t.setDefault("agents." + name + ".role")
 			}
@@ -429,6 +427,8 @@ func (t *Team) ApplyDefaults() {
 				a.Permissions = PermDevelop
 			case RoleReviewer:
 				a.Permissions = PermReview
+			case RoleResearcher:
+				a.Permissions = PermResearch
 			}
 			t.setDefault("agents." + name + ".permissions")
 		}
@@ -451,9 +451,25 @@ func (t *Team) ApplyDefaults() {
 			}
 		}
 	}
+	// Every developer can work at once (each in its own copy), with room
+	// for a planner or reviewer turn beside them.
+	devs := 0
+	for _, a := range t.Agents {
+		if a != nil && a.Role == RoleDeveloper {
+			devs++
+		}
+	}
+	if e.MaxConcurrentTurns == 0 {
+		e.MaxConcurrentTurns = min(16, max(2, devs+1))
+		t.setDefault("execution.max_concurrent_turns")
+	}
+	if e.MaxWritersPerRun == 0 {
+		e.MaxWritersPerRun = max(1, devs)
+		t.setDefault("execution.max_writers_per_run")
+	}
 	if len(t.AgentOrder) != len(t.Agents) {
 		t.AgentOrder = t.AgentOrder[:0]
-		for _, r := range []string{RolePlanner, RoleDeveloper, RoleReviewer} {
+		for _, r := range Roles {
 			for _, n := range sortedKeys(t.Agents) {
 				if a := t.Agents[n]; a != nil && a.Role == r {
 					t.AgentOrder = append(t.AgentOrder, n)
@@ -560,26 +576,29 @@ func (t *Team) Validate() error {
 			add("%s: invalid agent name (reserved or contains whitespace, slashes or colons)", where)
 		}
 		switch a.Role {
-		case RolePlanner, RoleDeveloper, RoleReviewer:
+		case RolePlanner, RoleDeveloper, RoleReviewer, RoleResearcher:
 			roles[a.Role]++
 		case "":
-			add("%s.role: required when the agent name is not planner, developer or reviewer", where)
+			add("%s.role: required when the agent name is not planner, developer, reviewer or researcher", where)
 		default:
-			add("%s.role: unknown role %q (planner, developer, reviewer)", where, a.Role)
+			add("%s.role: unknown role %q (planner, developer, reviewer, researcher)", where, a.Role)
 		}
 		if !contains(Backends, a.Backend) {
 			add("%s.backend: unknown backend %q (supported: %s)", where, a.Backend, strings.Join(Backends, ", "))
 		}
 		switch a.Permissions {
-		case PermPlan, PermDevelop, PermReview:
+		case PermPlan, PermDevelop, PermReview, PermResearch:
 		default:
-			add("%s.permissions: unknown profile %q (plan, develop, review)", where, a.Permissions)
+			add("%s.permissions: unknown profile %q (plan, develop, review, research)", where, a.Permissions)
 		}
 		if a.Role == RoleDeveloper && a.Permissions != PermDevelop {
 			add("%s.permissions: the developer role requires the develop profile", where)
 		}
 		if a.Role != RoleDeveloper && a.Permissions == PermDevelop {
-			add("%s.permissions: only developer agents may use the develop profile (one writer per run)", where)
+			add("%s.permissions: only developer agents may use the develop profile (the only one that edits files)", where)
+		}
+		if (a.Role == RoleResearcher) != (a.Permissions == PermResearch) && a.Permissions != "" && a.Role != "" {
+			add("%s.permissions: the researcher role and the research profile go together", where)
 		}
 		if strings.HasPrefix(strings.TrimSpace(a.Model), "<") {
 			add("%s.model: %q is a placeholder; replace it with an available, qualified model", where, a.Model)
@@ -625,7 +644,7 @@ func (t *Team) Validate() error {
 			}
 		case BackendMock:
 			switch a.Script {
-			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once":
+			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once", "parts", "parts-conflict", "research":
 			default:
 				add("%s.script: unknown mock script %q", where, a.Script)
 			}
@@ -644,9 +663,6 @@ func (t *Team) Validate() error {
 		if roles[r] == 0 {
 			add("agents: a %s agent is required", r)
 		}
-	}
-	if roles[RoleDeveloper] > 1 {
-		add("agents: the pilot supports one developer agent per run (found %d)", roles[RoleDeveloper])
 	}
 	switch t.Workflow.ReviewQuorum {
 	case "all", "majority", "any":
@@ -679,8 +695,8 @@ func (t *Team) Validate() error {
 	if e.Network != "none" && e.Network != "bridge" {
 		add("execution.network must be none or bridge (got %q)", e.Network)
 	}
-	if e.MaxWritersPerRun != 1 {
-		add("execution.max_writers_per_run: the pilot supports exactly 1 writer per run")
+	if e.MaxWritersPerRun < 1 || e.MaxWritersPerRun > 16 {
+		add("execution.max_writers_per_run must be between 1 and 16 (developers building at once)")
 	}
 	if e.MaxConcurrentTurns < 1 || e.MaxConcurrentTurns > 16 {
 		add("execution.max_concurrent_turns must be between 1 and 16")
@@ -830,6 +846,11 @@ func (t *Team) AgentLocation(name string) string {
 }
 
 // AgentsByRole returns agent names with the given role in display order.
+// Parallel reports whether the team has several developers. Each then
+// builds its part of a plan in its own copy, and approved parts are merged
+// into the run branch.
+func (t *Team) Parallel() bool { return len(t.AgentsByRole(RoleDeveloper)) > 1 }
+
 func (t *Team) AgentsByRole(role string) []string {
 	var out []string
 	for _, n := range t.AgentOrder {

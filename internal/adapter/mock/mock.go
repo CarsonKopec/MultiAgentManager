@@ -46,6 +46,7 @@ var (
 	reRevision = regexp.MustCompile(`Changes were requested on revision (\d+)`)
 	reReply    = regexp.MustCompile(`REPLY to q-[a-z0-9]+ from [^:]+: (.*)`)
 	reCIFix    = regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
+	rePart     = regexp.MustCompile(`Part (\d+) of (\d+) of the approved plan: ([^\n]*)`)
 )
 
 // limitedOnce records the runs whose agent already hit its scripted usage
@@ -123,6 +124,20 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		case <-time.After(30 * time.Second):
 		}
 	}
+	if req.Role == config.RoleResearcher {
+		// The researcher answers each research request with findings.
+		for _, mm := range reQuestion.FindAllStringSubmatch(req.Prompt, -1) {
+			t.call("list_files", map[string]any{"max": 20})
+			if out, ok := t.call("submit_findings", map[string]any{"question_id": mm[1],
+				"summary":  "The repository is small; the change can go in a new file at the root.",
+				"findings": "## What I checked\n\n- The files at the repository root.\n\n## Conclusion\n\nNothing constrains the change; a new file at the root is safe.\n"}); !ok {
+				t.say("Findings not accepted: %s", out)
+			}
+		}
+		t.say("Answered the research requests.")
+		res.FinalText = strings.Join(t.out, "\n")
+		return res, ctx.Err()
+	}
 	// Answer questions in the inbox first.
 	for _, mm := range reQuestion.FindAllStringSubmatch(req.Prompt, -1) {
 		t.call("reply", map[string]any{"question_id": mm[1], "text": fmt.Sprintf("%s here: proceed with the simplest approach that satisfies the acceptance criteria.", req.AgentName)})
@@ -149,8 +164,39 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 			}
 			break
 		}
+		if script == "research" && !strings.Contains(req.Prompt, "REPLY to ") {
+			// Research first; the plan comes when the findings arrive.
+			if out, ok := t.call("request_research", map[string]any{"topic": "Where the change belongs",
+				"question": "Which files at the repository root bear on the change, and where should a new file go?"}); ok {
+				t.say("Waiting for the researcher's findings.")
+			} else {
+				t.say("Research not requested: %s", out)
+			}
+			break
+		}
 		t.say("Reviewing the repository layout before planning.")
 		t.call("list_files", map[string]any{"max": 50})
+		if script == "parts" || script == "parts-conflict" {
+			// Two parts for two developers; parts-conflict has both edit
+			// SHARED.md, so the part merged second conflicts.
+			second := map[string]any{"title": "Write PART_2.md", "description": "Create PART_2.md describing the second half of the goal."}
+			first := map[string]any{"title": "Write PART_1.md", "description": "Create PART_1.md describing the first half of the goal."}
+			if script == "parts-conflict" {
+				first = map[string]any{"title": "Write the shared file (one side)", "description": "Create SHARED.md with this part's text."}
+				second = map[string]any{"title": "Write the shared file (other side)", "description": "Create SHARED.md with this part's text."}
+			}
+			if out, ok := t.call("submit_plan", map[string]any{
+				"summary":             "Split the change into two parts built at the same time.",
+				"plan":                fmt.Sprintf("Build %s in two parts.", goal),
+				"acceptance_criteria": []string{"each part's file exists", "a check passes on each candidate"},
+				"parts":               []map[string]any{first, second},
+			}); ok {
+				t.say("Plan with two parts submitted.")
+			} else {
+				t.say("Plan not accepted: %s", out)
+			}
+			break
+		}
 		_, ok := t.call("submit_plan", map[string]any{
 			"summary": "Record the requested change in CREW_MOCK.md and verify it.",
 			"plan":    fmt.Sprintf("1. Create or update CREW_MOCK.md describing: %s\n2. Verify the file is tracked with a check.\n3. Submit for review.", goal),
@@ -190,6 +236,25 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		rev := 0
 		if r := reRevision.FindStringSubmatch(req.Prompt); r != nil {
 			fmt.Sscanf(r[1], "%d", &rev)
+		}
+		if p := rePart.FindStringSubmatch(req.Prompt); p != nil {
+			// A part of a split plan, built in this developer's own copy.
+			file, content := "PART_"+p[1]+".md", fmt.Sprintf("# Part %s\n\n%s\n\nRevision: %d\n", p[1], p[3], rev+1)
+			if strings.Contains(p[3], "shared file") {
+				file = "SHARED.md"
+				content = fmt.Sprintf("# Shared\n\nWritten by part %s.\n", p[1])
+				if strings.Contains(req.Prompt, "conflict markers") {
+					content = "# Shared\n\nBoth parts, resolved.\n"
+				}
+			}
+			t.call("write_file", map[string]any{"path": file, "content": content})
+			t.call("run_check", map[string]any{"command": "git status --short"})
+			if out, ok := t.call("submit_for_review", map[string]any{"summary": "Built my part."}); ok {
+				t.say("Submitted part %s for review.", p[1])
+			} else {
+				t.say("Not submitted: %s", out)
+			}
+			break
 		}
 		heading := "# Crew change"
 		if answer != "" {

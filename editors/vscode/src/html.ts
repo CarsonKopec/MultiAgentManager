@@ -379,7 +379,7 @@ function meter(label: string, value: number, max: number, shown: string): string
   return `<div class="meter"><span class="meter-label">${esc(label)}</span><span class="meter-value">${esc(shown)} <span class="muted">/ ${esc(maxShown)}</span></span><span class="bar"><span class="fill tone-${tone}" style="width:${pct}%"></span></span></div>`;
 }
 
-const ROLE_SYM: Record<string, string> = { planner: "◇", developer: "⌘", reviewer: "◎" };
+const ROLE_SYM: Record<string, string> = { planner: "◇", developer: "⌘", reviewer: "◎", researcher: "⌕" };
 
 /** The symbol on an agent's avatar. */
 export function agentSym(a: Pick<Agent, "name" | "role">): string {

@@ -34,10 +34,11 @@ func (c *Coordinator) SubmitForReview(ctx context.Context, caller Caller, summar
 		return tools.Errorf("this turn has no write access to the run workspace")
 	}
 	msg := fmt.Sprintf("crew: %s (revision %d)\n\n%s\n\nRun: %s\nTask: #%d", strings.TrimPrefix(task.Title, "Implement: "), task.Revision+1, summary, c.RunID, task.Seq)
-	commit, err := c.WS.CommitCandidate(ctx, c.Red.String(msg), caller.Agent.Name)
+	ws := c.TaskWS(task)
+	commit, err := ws.CommitCandidate(ctx, c.Red.String(msg), caller.Agent.Name)
 	if errors.Is(err, workspace.ErrNoChanges) {
-		head, _ := c.WS.Head(ctx)
-		if head == c.Base || head == task.CandidateCommit {
+		head, _ := ws.Head(ctx)
+		if head == c.Base || head == task.CandidateCommit || head == c.diffBase(ctx, task, head) {
 			return tools.Errorf("there are no changes since the last candidate; make the changes first. If the approved plan needs no repository changes (an answer, analysis or advice), deliver it with submit_report instead")
 		}
 		if c.reviewedBefore(head) {
@@ -47,7 +48,7 @@ func (c *Coordinator) SubmitForReview(ctx context.Context, caller Caller, summar
 	} else if err != nil {
 		return tools.Errorf("could not record the candidate commit: %v", err)
 	}
-	diff, _ := c.WS.Diff(ctx, c.Base, commit)
+	diff, _ := ws.Diff(ctx, c.diffBase(ctx, task, commit), commit)
 	var reviewTasks []*model.Task
 	err = c.Update(func(t *Txn) error {
 		task, err := t.GetTask(task.ID)
@@ -279,8 +280,9 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 	}
 	// Workspace state is inspected outside the lock; a change after the
 	// candidate invalidates the review.
-	head, _ := c.WS.Head(ctx)
-	dirty, _ := c.WS.Dirty(ctx)
+	pws := c.TaskWS(parent)
+	head, _ := pws.Head(ctx)
+	dirty, _ := pws.Dirty(ctx)
 	// A report changes no files, so there is nothing for checks to verify.
 	if verdict == "approve" && c.reportFor(&c.St.Q, rev) == nil {
 		g := c.CheckGate(&c.St.Q, rev)
@@ -395,6 +397,16 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 			reason := fmt.Sprintf("approved at %s", short(rev))
 			if len(panel) > 1 {
 				reason = fmt.Sprintf("approved at %s by the review panel (%d of %d)", short(rev), approvals, len(panel))
+			}
+			if c.parallel() {
+				// A part is complete once it is merged into the run branch.
+				if err := t.Transition(parent, model.TaskReviewing, reason+"; merging into "+c.Branch, caller.Agent.Name); err != nil {
+					return err
+				}
+				id := parent.ID
+				t.After(func() { c.integrate(id) })
+				out = tools.OK("Approval of %s recorded. The part is merged into the run branch next. End your turn.", short(rev))
+				return nil
 			}
 			if err := t.Transition(parent, model.TaskCompleted, reason, caller.Agent.Name); err != nil {
 				return err

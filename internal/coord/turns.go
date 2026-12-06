@@ -548,8 +548,9 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 			}
 		}
 		writer := task.Kind == model.KindImplement
-		if writer {
+		if writer && !c.parallel() {
 			// Implementation tasks share one worktree: run them in order.
+			// With several developers each part has its own copy.
 			if task.ID != firstOpenImpl || (implActive && task.State != model.TaskQueued) {
 				continue
 			}

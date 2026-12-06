@@ -21,6 +21,8 @@ const (
 	CapSubmit  Capability = "submit"
 	CapCheck   Capability = "check"
 	CapReview  Capability = "review"
+	// CapResearch answers research requests (submit_findings).
+	CapResearch Capability = "research"
 )
 
 // Profiles map permission profiles to concrete capabilities.
@@ -28,6 +30,8 @@ var Profiles = map[string][]Capability{
 	"plan":    {CapMessage, CapRead, CapPlan},
 	"develop": {CapMessage, CapRead, CapWrite, CapExec, CapSubmit, CapCheck},
 	"review":  {CapMessage, CapRead, CapCheck, CapReview},
+	// research reads and reports; it never writes or runs commands.
+	"research": {CapMessage, CapRead, CapResearch},
 }
 
 // Allowed reports whether a profile grants a capability.
@@ -83,16 +87,20 @@ var Catalog = []Def{
 		Schema: s(`{"type":"object","properties":{"cursor":{"type":"integer","minimum":0}},"additionalProperties":false}`)},
 	{Name: "get_task", Cap: CapMessage, Description: "Return the current task, approved plan, acceptance criteria, review findings, and workspace revision.",
 		Schema: s(`{"type":"object","properties":{"task_id":{"type":"string"}},"additionalProperties":false}`)},
-	{Name: "read_document", Cap: CapMessage, Description: "Read a document the human operator attached to the run, a task or a message (a spec or note referenced with @path). Without a name, lists the attached documents.",
+	{Name: "read_document", Cap: CapMessage, Description: "Read a document attached to the run, a task or a message: a spec or note the human operator referenced with @path, or the researcher's findings (research/...). Without a name, lists the documents.",
 		Schema: s(`{"type":"object","properties":{"name":{"type":"string","description":"Document name as listed, e.g. docs/spec.md"},"offset":{"type":"integer","minimum":1,"description":"1-based first line"},"limit":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false}`)},
+	{Name: "request_research", Cap: CapMessage, Description: "Ask the team's researcher to investigate something you need to know: how the code or a dependency works, what documentation or the web says, what an error means. Returns a question_id at once. If you need the findings to continue, end your turn: you will be resumed with them. The findings are saved as a document the whole team can read.",
+		Schema: s(`{"type":"object","properties":{"topic":{"type":"string","maxLength":200,"description":"A short title for the research"},"question":{"type":"string","maxLength":16384,"description":"What to find out, why it matters, and what you already know"},"task_id":{"type":"string","description":"Task the research is for (defaults to your current task)"}},"required":["topic","question"],"additionalProperties":false}`)},
 	{Name: "report_blocked", Cap: CapMessage, Description: "Declare that your task cannot proceed (missing capability, dependency, or decision). The human is notified.",
 		Schema: s(`{"type":"object","properties":{"task_id":{"type":"string"},"reason":{"type":"string","maxLength":8192}},"required":["reason"],"additionalProperties":false}`)},
 
 	// --- workflow ---
-	{Name: "submit_plan", Cap: CapPlan, Mutating: true, Description: "Submit the implementation plan and acceptance criteria for approval. Call once when planning is complete.",
-		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":2000},"plan":{"type":"string","description":"Markdown plan: approach, files to change, risks","maxLength":65536},"acceptance_criteria":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["summary","plan","acceptance_criteria"],"additionalProperties":false}`)},
+	{Name: "submit_plan", Cap: CapPlan, Mutating: true, Description: "Submit the implementation plan and acceptance criteria for approval. Call once when planning is complete. With several developers, split the work into parts: each part is built by one developer at the same time, reviewed and merged on its own.",
+		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":2000},"plan":{"type":"string","description":"Markdown plan: approach, files to change, risks","maxLength":65536},"acceptance_criteria":{"type":"array","items":{"type":"string"},"minItems":1},"parts":{"type":"array","maxItems":12,"description":"Only when the team has several developers: independent parts of the plan, one developer each, built in parallel. Give parts that touch different files, so they merge cleanly. Omit for work one developer should do.","items":{"type":"object","properties":{"title":{"type":"string","maxLength":200},"description":{"type":"string","maxLength":8000,"description":"What this part builds, its files, and how it fits the others"}},"required":["title","description"],"additionalProperties":false}}},"required":["summary","plan","acceptance_criteria"],"additionalProperties":false}`)},
 	{Name: "submit_answer", Cap: CapPlan, Mutating: true, Description: "Answer the request yourself instead of planning, when it is a question (information, an explanation, analysis, a review or advice) that needs no repository changes. A reviewer checks the answer once; their findings are added to it as notes. Call once, instead of submit_plan.",
 		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":2000,"description":"One-paragraph summary of the answer"},"answer":{"type":"string","maxLength":131072,"description":"The complete answer in Markdown"}},"required":["summary","answer"],"additionalProperties":false}`)},
+	{Name: "submit_findings", Cap: CapResearch, Mutating: true, Description: "Answer a research request (an open question addressed to you) with your findings. They are saved as a document the whole team can read (research/<n>-<topic>.md), and the asker is resumed with them.",
+		Schema: s(`{"type":"object","properties":{"question_id":{"type":"string"},"summary":{"type":"string","maxLength":2000,"description":"The answer in a few sentences"},"findings":{"type":"string","maxLength":131072,"description":"The full findings in Markdown: what you found and where (file paths, URLs), what you could not confirm, and how sure you are"}},"required":["question_id","summary","findings"],"additionalProperties":false}`)},
 	{Name: "submit_for_review", Cap: CapSubmit, Mutating: true, Description: "Record the current workspace changes as a candidate commit and request review. Call when the implementation meets the acceptance criteria and your checks pass.",
 		Schema: s(`{"type":"object","properties":{"summary":{"type":"string","maxLength":8192,"description":"What changed and how it satisfies each criterion"}},"required":["summary"],"additionalProperties":false}`)},
 	{Name: "submit_report", Cap: CapSubmit, Mutating: true, Description: "Deliver a written report (an answer, analysis, review or advice) as the result of the task when the approved plan needs no repository changes. The workspace must have no changes. The report is reviewed like a candidate revision.",

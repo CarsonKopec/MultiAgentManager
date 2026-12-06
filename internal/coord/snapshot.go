@@ -93,20 +93,24 @@ func (c *Coordinator) Diff(ctx context.Context, taskRef string) (*DiffView, erro
 		}
 		task = t
 	}
+	ws := c.TaskWS(task)
 	if task != nil && task.CandidateCommit != "" {
-		d, err := c.WS.Diff(ctx, c.Base, task.CandidateCommit)
+		d, err := ws.Diff(ctx, c.diffBase(ctx, task, task.CandidateCommit), task.CandidateCommit)
 		if err != nil {
 			return nil, err
 		}
 		return &DiffView{Label: "candidate commit (revision " + itoa(task.Revision) + ")", Revision: task.CandidateCommit, Diff: c.Red.String(d)}, nil
 	}
-	head, _ := c.WS.Head(ctx)
-	d, err := c.WS.WorkspaceDiff(ctx)
+	if _, err := ws.Head(ctx); err != nil {
+		ws = c.WS // a part not started yet has no copy
+	}
+	head, _ := ws.Head(ctx)
+	d, err := ws.WorkspaceDiff(ctx)
 	if err != nil {
 		return nil, err
 	}
 	label := "workspace snapshot"
-	if dirty, _ := c.WS.Dirty(ctx); dirty {
+	if dirty, _ := ws.Dirty(ctx); dirty {
 		label += " (includes uncommitted changes)"
 	}
 	return &DiffView{Label: label, Revision: head, Diff: c.Red.String(d)}, nil

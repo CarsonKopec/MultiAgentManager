@@ -51,8 +51,8 @@ var (
 )
 
 // roleStyle colors an agent's name by its role (or its name when the role
-// says nothing): planners purple, developers blue, reviewers orange; other
-// agents get a stable color of their own.
+// says nothing): planners purple, developers blue, reviewers orange,
+// researchers teal; other agents get a stable color of their own.
 func roleStyle(name, role string) lipgloss.Style {
 	st := lipgloss.NewStyle().Bold(true)
 	key := strings.ToLower(role + " " + name)
@@ -63,6 +63,8 @@ func roleStyle(name, role string) lipgloss.Style {
 		return st.Foreground(colAccent)
 	case strings.Contains(key, "review"), strings.Contains(key, "qa"):
 		return st.Foreground(colOrange)
+	case strings.Contains(key, "research"):
+		return st.Foreground(colTeal)
 	case strings.Contains(key, "dev"), strings.Contains(key, "implement"), strings.Contains(key, "build"), strings.Contains(key, "cod"), strings.Contains(key, "engineer"):
 		return st.Foreground(colInfo)
 	case name == "crew" || name == "system" || name == "coordinator" || name == "":

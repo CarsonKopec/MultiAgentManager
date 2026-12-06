@@ -222,7 +222,7 @@ func (t *Team) validateMCP(add func(format string, args ...any)) {
 			}
 		}
 		for _, a := range s.Agents {
-			if t.Agents[a] == nil && a != RolePlanner && a != RoleDeveloper && a != RoleReviewer {
+			if t.Agents[a] == nil && !contains(Roles, a) {
 				add("%s.agents: %q is neither an agent name nor a role", where, a)
 			}
 		}

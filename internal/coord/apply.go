@@ -66,13 +66,27 @@ type applyRecord struct {
 // approvedCommit is the run's approved work: the reviewed commit of the
 // last implementation task that completed.
 func approvedCommit(tasks []*model.Task) string {
-	commit := ""
+	if t := lastCompleted(tasks); t != nil {
+		return t.ReviewedCommit
+	}
+	return ""
+}
+
+// lastCompleted is the implementation task that completed last. Each one
+// builds on those before it: in order in one worktree, or (parallel parts)
+// merged into the run branch one after another, where ReviewedCommit is
+// the run branch with the part merged in.
+func lastCompleted(tasks []*model.Task) *model.Task {
+	var last *model.Task
 	for _, t := range tasks {
-		if t.Kind == model.KindImplement && t.State == model.TaskCompleted && t.ReviewedCommit != "" {
-			commit = t.ReviewedCommit
+		if t.Kind != model.KindImplement || t.State != model.TaskCompleted || t.ReviewedCommit == "" {
+			continue
+		}
+		if last == nil || !t.UpdatedAt.Before(last.UpdatedAt) {
+			last = t
 		}
 	}
-	return commit
+	return last
 }
 
 // changesFiles reports whether commit's files differ from base's. A report

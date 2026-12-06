@@ -456,7 +456,7 @@ function agentItem(s: Snapshot, a: Agent, run: string): vscode.TreeItem {
   it.id = `agent/${run}/${a.id}`;
   const task = s.tasks?.find((t) => t.id === a.current_task);
   it.description = [a.role, a.backend + (a.model ? `/${a.model}` : ""), agentStateLabel(a.state), task ? `#${task.seq}` : ""].filter(Boolean).join(" · ");
-  const roleIcon = { planner: "lightbulb", developer: "code", reviewer: "eye" }[a.role] ?? "person";
+  const roleIcon = { planner: "lightbulb", developer: "code", reviewer: "eye", researcher: "search" }[a.role] ?? "person";
   it.iconPath =
     a.state === "running"
       ? new vscode.ThemeIcon("sync~spin", toneColor("active"))

@@ -40,7 +40,9 @@ func (t *Txn) createPlanTask(description, actor string) (*model.Task, error) {
 	if len(planners) == 0 {
 		return nil, errors.New("no planner configured")
 	}
-	pl, err := t.GetAgentByName(t.c.RunID, planners[0])
+	// With several planners, each request goes to the one with the least
+	// planning in progress, so requests are planned side by side.
+	pl, err := t.leastBusy(planners, model.KindPlan)
 	if err != nil {
 		return nil, err
 	}

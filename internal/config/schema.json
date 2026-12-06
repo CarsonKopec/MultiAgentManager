@@ -49,8 +49,8 @@
         "mode": { "enum": ["container", "local"], "default": "container" },
         "image": { "type": "string", "default": "debian:bookworm-slim" },
         "network": { "enum": ["none", "bridge"] },
-        "max_concurrent_turns": { "type": "integer", "minimum": 1, "maximum": 16, "default": 2 },
-        "max_writers_per_run": { "const": 1, "default": 1 },
+        "max_concurrent_turns": { "type": "integer", "minimum": 1, "maximum": 16, "description": "Agent turns at once. Default: one more than the developers (at least 2)." },
+        "max_writers_per_run": { "type": "integer", "minimum": 1, "maximum": 16, "description": "How many developers build at once, each in its own copy. Default: the number of developers." },
         "command_timeout_seconds": { "type": "integer", "minimum": 1, "default": 600 },
         "max_output_kb": { "type": "integer", "minimum": 1, "default": 256 },
         "cpus": { "type": "string" },
@@ -134,17 +134,17 @@
       "additionalProperties": false,
       "required": ["backend"],
       "properties": {
-        "role": { "enum": ["planner", "developer", "reviewer"] },
+        "role": { "enum": ["planner", "developer", "reviewer", "researcher"], "description": "Defaults to the agent's name when that is a role. A researcher investigates on request and never edits." },
         "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "coderabbit", "mock"] },
         "model": { "type": "string" },
         "effort": { "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort (claude-code, codex, antigravity; ultra is codex only)." },
         "endpoint": { "type": "string", "format": "uri" },
         "api_key_env": { "type": "string", "description": "Secret reference. Never a key value." },
-        "permissions": { "enum": ["plan", "develop", "review"] },
+        "permissions": { "enum": ["plan", "develop", "review", "research"], "description": "Defaults from the role: planner plan, developer develop, reviewer review, researcher research." },
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once"] },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once", "parts", "parts-conflict", "research"] },
         "max_turn_minutes": { "$ref": "#/$defs/limit", "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45); unlimited for no limit." }
       }
     }

@@ -137,6 +137,16 @@ func RemoveRun(ctx context.Context, st *store.Store, home string, run *model.Run
 	if err := ws.Destroy(ctx); err != nil {
 		return nil, fmt.Errorf("remove the checkouts of %s: %w", run.ID, err)
 	}
+	// Parts built in parallel have branches of their own.
+	if run.Branch != "" {
+		if parts := ws.DeletePartBranches(ctx, opt.DeleteBranch); len(parts) > 0 {
+			note := "part branches with unmerged work kept: " + strings.Join(parts, ", ")
+			if out.KeptBranch != "" {
+				note = out.KeptBranch + "; " + note
+			}
+			out.KeptBranch = note
+		}
+	}
 	if run.Branch != "" && keep == "" {
 		if err := ws.DeleteBranch(ctx); err != nil {
 			out.KeptBranch = err.Error()

@@ -16,8 +16,25 @@ import (
 // ---- planning -----------------------------------------------------------
 
 // SubmitPlan records a proposed plan and requests approval when required.
-func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria []string) tools.Result {
+// With several developers, parts split the work: each becomes an
+// implementation task built in parallel.
+func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria []string, parts []planPart) tools.Result {
 	var res tools.Result
+	if len(parts) == 1 {
+		parts = nil // one part is the whole plan
+	}
+	if len(parts) > 0 && !c.parallel() {
+		return tools.Errorf("this team has one developer, so the plan cannot be split into parts; submit it without parts")
+	}
+	for i, p := range parts {
+		if strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.Description) == "" {
+			return tools.Errorf("part %d needs a title and a description", i+1)
+		}
+	}
+	if len(parts) > 12 {
+		return tools.Errorf("at most 12 parts (got %d); combine related work", len(parts))
+	}
+	body = withParts(body, parts)
 	err := c.Update(func(t *Txn) error {
 		task, err := t.GetTask(caller.TaskID)
 		if err != nil || task.Kind != model.KindPlan {
@@ -64,7 +81,7 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 		if err := t.approvePlan(task, p, "policy"); err != nil {
 			return err
 		}
-		res = tools.OK("Plan v%d recorded and approved by policy. Implementation is assigned to the developer. End your turn now.", v)
+		res = tools.OK("Plan v%d recorded and approved by policy. Implementation is assigned to the developers. End your turn now.", v)
 		return nil
 	})
 	if err != nil {
@@ -74,7 +91,8 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 }
 
 // approvePlan marks the plan approved, completes planning and creates the
-// implementation task owned by the developer.
+// implementation task owned by the developer: one task per part, spread
+// over the developers, when the plan is split.
 func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) error {
 	if err := t.SetPlanStatus(t.c.RunID, p.Version, "approved"); err != nil {
 		return err
@@ -84,33 +102,68 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 		return err
 	}
 	t.Emit(model.EvPlanApproved, planTask.ID, "", actor, fmt.Sprintf("plan v%d approved by %s", p.Version, actor), map[string]any{"version": p.Version})
-	devName := t.c.Cfg.AgentsByRole("developer")
-	if len(devName) == 0 {
+	devNames := t.c.Cfg.AgentsByRole("developer")
+	if len(devNames) == 0 {
 		return errors.New("no developer configured")
 	}
-	dev, err := t.GetAgentByName(t.c.RunID, devName[0])
-	if err != nil {
-		return err
-	}
-	seq, err := t.NextTaskSeq(t.c.RunID)
-	if err != nil {
-		return err
-	}
 	title := strings.TrimPrefix(planTask.Title, "Plan: ")
-	impl := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, ParentID: planTask.ID, Seq: seq, Kind: model.KindImplement,
-		Title: "Implement: " + title, Description: planTask.Description, State: model.TaskQueued, OwnerAgentID: dev.ID, PlanVersion: p.Version}
-	if err := t.InsertTask(impl); err != nil {
-		return err
+	parts := []planPart{{Title: title}}
+	if t.c.parallel() {
+		if pp := parsePlanParts(p.Body); len(pp) > 1 {
+			parts = pp
+		}
 	}
-	if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, impl.ID, dev.ID, "plan approved", actor); err != nil {
-		return err
+	type made struct {
+		task *model.Task
+		dev  *model.Agent
 	}
-	t.Emit(model.EvTaskCreated, impl.ID, dev.ID, actor, fmt.Sprintf("#%d implement created for %s", seq, dev.Name), impl)
+	var all []made
+	for i, part := range parts {
+		dev, err := t.leastBusy(devNames, model.KindImplement)
+		if err != nil {
+			return err
+		}
+		seq, err := t.NextTaskSeq(t.c.RunID)
+		if err != nil {
+			return err
+		}
+		impl := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, ParentID: planTask.ID, Seq: seq, Kind: model.KindImplement,
+			Title: "Implement: " + title, Description: planTask.Description, State: model.TaskQueued, OwnerAgentID: dev.ID, PlanVersion: p.Version}
+		if len(parts) > 1 {
+			impl.Title = fmt.Sprintf("Implement: %s (part %d of %d)", part.Title, i+1, len(parts))
+			impl.Description = fmt.Sprintf("Part %d of %d of the approved plan: %s\n\n%s\n\nBuild only this part; the other parts are built at the same time by other developers in their own copies (see \"Parts\" in the plan). The original request:\n\n%s",
+				i+1, len(parts), part.Title, part.Description, planTask.Description)
+		}
+		if err := t.InsertTask(impl); err != nil {
+			return err
+		}
+		if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, impl.ID, dev.ID, "plan approved", actor); err != nil {
+			return err
+		}
+		t.Emit(model.EvTaskCreated, impl.ID, dev.ID, actor, fmt.Sprintf("#%d implement created for %s", seq, dev.Name), impl)
+		all = append(all, made{impl, dev})
+	}
 	planner := t.agentName(planTask.OwnerAgentID)
-	_, _, err = t.postMessage(&model.Message{TaskID: impl.ID, Sender: planner, Recipient: dev.Name, Type: model.MsgHandoff,
-		Body:           fmt.Sprintf("Plan v%d approved by %s. You own the implementation.\n\n%s", p.Version, actor, p.Summary),
-		IdempotencyKey: fmt.Sprintf("plan-approved-%d", p.Version)})
-	return err
+	for i, m := range all {
+		body := fmt.Sprintf("Plan v%d approved by %s. You own the implementation.\n\n%s", p.Version, actor, p.Summary)
+		key := fmt.Sprintf("plan-approved-%d", p.Version)
+		if len(all) > 1 {
+			var others []string
+			for j, o := range all {
+				if j != i {
+					others = append(others, fmt.Sprintf("part %d (%s) by %s, task #%d", j+1, parts[j].Title, o.dev.Name, o.task.Seq))
+				}
+			}
+			body = fmt.Sprintf("Plan v%d approved by %s. You own part %d of %d: %s.\n\n%s\n\nThe other parts are built at the same time: %s. Each part is reviewed and merged into the run branch on its own; if yours depends on another part's interface, agree on it with that developer by message rather than building their part.",
+				p.Version, actor, i+1, len(all), parts[i].Title, p.Summary, strings.Join(others, "; "))
+			key = fmt.Sprintf("plan-approved-%d-part-%d", p.Version, i+1)
+		}
+		if _, _, err := t.postMessage(&model.Message{TaskID: m.task.ID, Sender: planner, Recipient: m.dev.Name, Type: model.MsgHandoff,
+			Body: body, IdempotencyKey: key}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // afterTaskTerminal decides whether the run is finished, needs publication,
@@ -120,7 +173,6 @@ func (t *Txn) afterTaskTerminal() error {
 	if err != nil {
 		return err
 	}
-	var final *model.Task
 	completedImpl := 0
 	for _, task := range tasks {
 		if !task.State.Terminal() {
@@ -128,7 +180,14 @@ func (t *Txn) afterTaskTerminal() error {
 		}
 		if task.Kind == model.KindImplement && task.State == model.TaskCompleted {
 			completedImpl++
-			final = task
+		}
+	}
+	final := lastCompleted(tasks)
+	if final == nil {
+		for _, task := range tasks {
+			if task.Kind == model.KindImplement && task.State == model.TaskCompleted {
+				final = task
+			}
 		}
 	}
 	run, err := t.GetRun(t.c.RunID)

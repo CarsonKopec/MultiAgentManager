@@ -155,7 +155,7 @@ func (s *apiServer) setTeam(params json.RawMessage) (any, error) {
 func teamChoices() map[string]any {
 	return map[string]any{
 		"backends":      config.Backends,
-		"roles":         []string{config.RolePlanner, config.RoleDeveloper, config.RoleReviewer},
+		"roles":         config.Roles,
 		"data_policy":   []string{config.PolicyMixed, config.PolicyLocalOnly},
 		"review_quorum": []string{"all", "majority", "any"},
 		"on_failure":    []string{"ask", "auto", "off"},

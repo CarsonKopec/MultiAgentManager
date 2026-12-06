@@ -363,11 +363,19 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 			}
 			reason := fmt.Sprintf("question %s to %s timed out after %d minutes; human decision needed", q.ID, q.Addressee, c.Cfg.Limits.QuestionTimeoutMinutes)
 			t.Emit(model.EvQuestionExpired, q.TaskID, "", "coordinator", reason, q)
+			ownTask := false
 			if task, err := t.GetTask(q.TaskID); err == nil && task.State == model.TaskWaiting && t.agentName(task.OwnerAgentID) == q.Asker {
 				_ = t.Transition(task, model.TaskBlocked, reason, "coordinator")
+				ownTask = true
 			}
 			if a, err := t.GetAgentByName(c.RunID, q.Asker); err == nil && a.State == model.AgentWaitingReply {
-				_ = t.SetAgentState(a, model.AgentBlocked, reason, "")
+				if ownTask {
+					_ = t.SetAgentState(a, model.AgentBlocked, reason, "")
+				} else if waiting, _ := t.openQuestionsBy(q.Asker, ""); waiting == 0 {
+					// Asked while helping on someone else's task: nothing of
+					// the asker's own is stuck, so it stays available.
+					_ = t.SetAgentState(a, model.AgentIdle, reason, "")
+				}
 			}
 		}
 		aps, _ := t.ListApprovals(c.RunID, true)

@@ -90,6 +90,20 @@ func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
 			if a.State == model.AgentRunning || a.State == model.AgentWaitingApproval {
 				_ = t.SetAgentState(a, model.AgentIdle, "reconciled after restart", "")
 			}
+			// Messages the operator sent a blocked agent before messages
+			// woke agents would otherwise never be delivered.
+			if a.State == model.AgentBlocked {
+				msgs, _ := t.PendingDeliveries(c.RunID, a.Name)
+				for _, m := range msgs {
+					if m.Sender == model.HumanName {
+						if err := t.wake(a.Name, "a message from the human was waiting"); err != nil {
+							return err
+						}
+						notes = append(notes, fmt.Sprintf("%s was blocked with a message from the human waiting; it gets a turn to read it", a.Name))
+						break
+					}
+				}
+			}
 		}
 		if n, _ := t.MarkRunningChecks(c.RunID, model.CheckError, "interrupted by runner restart"); n > 0 {
 			notes = append(notes, fmt.Sprintf("%d running check(s) marked as interrupted; their results are unknown", n))

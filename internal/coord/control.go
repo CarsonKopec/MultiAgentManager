@@ -315,10 +315,48 @@ func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, costUSD float6
 	})
 }
 
-// HumanMessage sends a message from the operator to an agent.
+// HumanMessage sends a message from the operator to an agent. A blocked
+// agent is woken so the message reaches it (see wake).
 func (c *Coordinator) HumanMessage(to, taskRef, text, key string, docs ...docref.Doc) (*model.Message, error) {
 	m, err := c.humanMessage(to, taskRef, text, key, docs)
-	return m, err
+	if err != nil {
+		return m, err
+	}
+	return m, c.Update(func(t *Txn) error { return t.wake(to, "message from the human") })
+}
+
+// wake lets the operator's message reach a blocked agent: the agent gets
+// turns again, and its own tasks that are blocked go back to the queue, as
+// with crew retry, so the message can unblock the work ("continue", or the
+// decision the agent asked for). A task stopped at its revision limit stays
+// blocked: limits change only through crew extend.
+func (t *Txn) wake(name, reason string) error {
+	a, err := t.GetAgentByName(t.c.RunID, name)
+	if err != nil {
+		return nil
+	}
+	if a.State == model.AgentBlocked {
+		if err := t.SetAgentState(a, model.AgentIdle, reason, ""); err != nil {
+			return err
+		}
+	}
+	tasks, err := t.ListTasks(t.c.RunID)
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if task.OwnerAgentID != a.ID || task.State != model.TaskBlocked {
+			continue
+		}
+		if most, _ := t.c.revisionLimit(t, task); task.Kind == model.KindImplement && most.Reached(task.Revision) {
+			continue
+		}
+		task.IdleTurns, task.Attempts = 0, 0
+		if err := t.Transition(task, model.TaskQueued, reason, model.HumanName); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *Coordinator) humanMessage(to, taskRef, text, key string, docs []docref.Doc) (*model.Message, error) {

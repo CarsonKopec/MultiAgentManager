@@ -69,15 +69,13 @@ func (q *Q) RecordAutomationOccurrence(repo, team, job string, observed int, run
 	return nil
 }
 
-// ClaimAutomationLaunch takes the right to start the runner for a job's
-// unlaunched run, for the dispatcher named owner. It succeeds for one caller
-// at a time: when nobody holds the claim, or the holder last confirmed it
-// before staleBefore and alive(holder) is false. alive says whether the
-// holder is a launcher still running in this process, so a slow one is not
-// overtaken and then resumed, while a claim left by a crashed process (whose
-// owner token no live launcher bears) goes stale and is recovered. Nothing
-// depends on process ids, which the OS recycles.
-func (q *Q) ClaimAutomationLaunch(repo, team, job, runID, owner string, now, staleBefore time.Time, alive func(owner string) bool) (bool, error) {
+// ClaimAutomationLaunch records owner as the dispatcher starting the runner
+// for a job's unlaunched run. It succeeds when nobody holds the claim or the
+// holder last confirmed it before staleBefore. Whether a holder is still
+// alive is not decided here: callers serialize startup with an OS lock that
+// the holder's death releases (see the scheduler), and pass a staleBefore
+// that lets them take over an abandoned claim.
+func (q *Q) ClaimAutomationLaunch(repo, team, job, runID, owner string, now, staleBefore time.Time) (bool, error) {
 	var run, curOwner string
 	var launched int
 	var curClaim int64
@@ -93,7 +91,7 @@ func (q *Q) ClaimAutomationLaunch(repo, team, job, runID, owner string, now, sta
 		return false, nil
 	}
 	if curOwner != "" {
-		if curClaim >= staleBefore.UnixNano() || (alive != nil && alive(curOwner)) {
+		if curClaim >= staleBefore.UnixNano() {
 			return false, nil
 		}
 	}

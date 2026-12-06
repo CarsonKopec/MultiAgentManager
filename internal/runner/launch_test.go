@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -87,22 +86,19 @@ func TestSpawnStopsBeforeCreatingTheProcess(t *testing.T) {
 	}
 }
 
-// A runner shutting down removes only its own endpoint, so a newer runner's
-// published endpoint survives an older one's cleanup.
-func TestShutdownKeepsANewerRunnersEndpoint(t *testing.T) {
+// A runner shutting down leaves its descriptor alone, so it cannot unpublish
+// a newer runner's; a stale descriptor is ignored because Alive checks the
+// process and dials the endpoint.
+func TestShutdownLeavesTheDescriptorAndItGoesStale(t *testing.T) {
 	h := start(t, mockTeam(t, "", nil), "Add a CREW_MOCK.md file")
 	file := filepath.Join(h.r.RunDir, "runner.json")
-	h.waitFor("the endpoint", 20*time.Second, func() bool { _, err := os.Stat(file); return err == nil })
-	b, _ := os.ReadFile(file)
-	other := strings.Replace(string(b), h.r.Instance, "rn-newer", 1)
-	if other == string(b) {
-		t.Fatalf("instance %s not in %s", h.r.Instance, b)
-	}
-	if err := os.WriteFile(file, []byte(other), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	h.waitFor("the endpoint", 20*time.Second, func() bool { _, ok := Alive(h.home, h.run.ID); return ok })
+	before, _ := os.ReadFile(file)
 	h.stop()
-	if got, err := os.ReadFile(file); err != nil || !strings.Contains(string(got), "rn-newer") {
-		t.Errorf("the newer endpoint was removed: %v %s", err, got)
+	if after, err := os.ReadFile(file); err != nil || string(after) != string(before) {
+		t.Errorf("shutdown touched the descriptor: %v", err)
+	}
+	if _, ok := Alive(h.home, h.run.ID); ok {
+		t.Error("a stopped runner still counts as alive")
 	}
 }

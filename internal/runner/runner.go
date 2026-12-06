@@ -356,10 +356,9 @@ func (r *Runner) shutdown() {
 	for r.activeCount() > 0 && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	// Only our own endpoint: a newer runner's file stays.
-	if ep, err := rpc.ReadEndpoint(r.RunDir); err == nil && ep.Instance == r.Instance {
-		_ = os.Remove(filepath.Join(r.RunDir, "runner.json"))
-	}
+	// runner.json is left behind on purpose: removing it would race with a
+	// newer runner publishing its own, and Alive ignores a stale descriptor
+	// (it checks the process and dials the endpoint with the run's token).
 }
 
 // schedule starts turns within concurrency and writer limits.

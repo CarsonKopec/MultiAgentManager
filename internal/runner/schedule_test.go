@@ -104,7 +104,7 @@ func newSched(t *testing.T, yaml string) *schedHarness {
 }
 
 func (h *schedHarness) scheduler(st *store.Store) *Scheduler {
-	return &Scheduler{St: st, Home: h.home, Repo: h.repo, TeamPath: h.teamFn, Team: h.team, Now: h.clk.now, RecoverAfter: time.Nanosecond,
+	return &Scheduler{St: st, Home: h.home, Repo: h.repo, TeamPath: h.teamFn, Team: h.team, Now: h.clk.now, 
 		Launch: func(runID string) error {
 			h.mu.Lock()
 			defer h.mu.Unlock()
@@ -322,14 +322,11 @@ func TestCompetingRecoveriesLaunchOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A dispatcher took the launch claim and died.
-	if ok, err := h.st.ClaimAutomationLaunch(repo, team, "engineering", created.Run.ID, "dsp-dead", h.clk.now(), h.clk.now().Add(-time.Minute), nil); err != nil || !ok {
+	if ok, err := h.st.ClaimAutomationLaunch(repo, team, "engineering", created.Run.ID, "dsp-dead", h.clk.now(), h.clk.now().Add(-time.Minute)); err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
-	// While its claim is fresh it may still be starting the runner.
-	if o := h.dispatch(s)["engineering"]; o.Action != "waiting" || o.RunID != created.Run.ID {
-		t.Fatalf("%+v", o)
-	}
-	h.clk.add(2 * time.Minute)
+	// Nobody holds the startup lock: the holder is gone, so competing
+	// dispatchers recover the run at once, and only one starts it.
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
 		st, err := OpenStore(h.home)
@@ -472,17 +469,17 @@ func TestLaunchClaimsBelongToTheirOwner(t *testing.T) {
 	}
 	id := created.Run.ID
 	now := h.clk.now()
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "a", now, now.Add(-time.Minute), nil); !ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "a", now, now.Add(-time.Minute)); !ok {
 		t.Fatal("first claim")
 	}
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(time.Second), now.Add(-time.Minute), nil); ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(time.Second), now.Add(-time.Minute)); ok {
 		t.Error("a live claim was taken")
 	}
 	_ = h.st.ReleaseAutomationLaunch(repo, team, "engineering", id, "b") // not b's to release
 	if ok, _ := h.st.RefreshAutomationLaunch(repo, team, "engineering", id, "a", now); !ok {
 		t.Error("the owner lost its claim to another's release")
 	}
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(5*time.Minute), now.Add(4*time.Minute), nil); !ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(5*time.Minute), now.Add(4*time.Minute)); !ok {
 		t.Error("a stale claim was not taken")
 	}
 	if ok, _ := h.st.RefreshAutomationLaunch(repo, team, "engineering", id, "a", now); ok {

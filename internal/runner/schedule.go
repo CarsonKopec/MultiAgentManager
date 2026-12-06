@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"crew/internal/config"
@@ -34,9 +34,6 @@ type Scheduler struct {
 	Now func() time.Time
 	// Launch starts the detached runner for a run. Default: EnsureRunner.
 	Launch func(runID string) error
-	// RecoverAfter is how long a recorded run may wait for its runner before
-	// a later dispatch starts it. Default 30s.
-	RecoverAfter time.Duration
 	Logf         func(format string, args ...any)
 
 	// beforeRecord is a test hook: it runs inside the recording transaction,
@@ -254,30 +251,36 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 	return Outcome{Action: "started", RunID: runID}
 }
 
-// minClaimAge keeps a launch claim from going stale while its holder is
-// still starting the runner (starting waits up to 20 seconds).
-const minClaimAge = 30 * time.Second
+// abandoned is a staleBefore that makes any existing launch claim takeable:
+// the caller holds the run's startup lock, so a holder that is still starting
+// would be holding it.
+var abandoned = time.Unix(1<<33, 0) // year 2242, inside UnixNano range
 
-// claimAndStart takes the launch claim of a recorded run, if nobody holds it,
-// and starts its runner. started is false when another dispatcher holds the
-// claim. The claim is stamped now, after any slow preparation, and checked
-// again right before the process starts, so a dispatcher that lost the claim
-// never starts it; its release and completion apply only to its own claim.
-// A stopped dispatcher or a failed start gives its claim up so the next
-// dispatch retries the same run at once.
+// claimAndStart starts the runner of a recorded run, if nobody else is.
+// started is false when another dispatcher (this process or another) is.
+//
+// Startup is serialized per run by an OS lock in the run directory, held from
+// the claim until the runner process exists. The OS releases it if the holder
+// dies, so a crashed dispatcher is recovered at once, while a slow or
+// suspended live one keeps the run, in this process or another. The database
+// claim then records who started it; its release and completion apply only
+// to its own owner token. A stopped dispatcher or a failed start gives its
+// claim up so the next dispatch retries the same run at once.
 func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	grace := max(s.RecoverAfter, minClaimAge)
+	dir := RunDir(s.Home, runID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	unlock, locked, err := tryLock(filepath.Join(dir, "launch.lock"))
+	if err != nil || !locked {
+		return false, err
+	}
+	defer unlock()
 	owner := ids.New("dsp")
-	// While this call runs, its claim is live: another dispatcher in this
-	// process does not take it over however stale it looks. A claim left by a
-	// crashed process has no live owner and is recovered once stale.
-	activeLaunches.Store(owner, true)
-	defer activeLaunches.Delete(owner)
-	now := s.now()
-	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, now, now.Add(-grace), launchIsLive)
+	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, s.now(), abandoned)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -321,15 +324,7 @@ func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID st
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	// The claim is left to go stale: a later dispatch finds the runner alive
-	// (starting it is then a no-op) and records the launch.
+	// The claim is left behind: a later dispatch takes it over, finds the
+	// runner alive (starting it is then a no-op) and records the launch.
 	return true, fmt.Errorf("started the runner for %s but could not record it: %w", runID, markErr)
-}
-
-// activeLaunches holds the owner tokens of launches running in this process.
-var activeLaunches sync.Map
-
-func launchIsLive(owner string) bool {
-	_, ok := activeLaunches.Load(owner)
-	return ok
 }

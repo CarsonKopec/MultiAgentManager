@@ -9,6 +9,7 @@ import (
 
 	"crew/internal/config"
 	"crew/internal/docref"
+	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/store"
 )
@@ -176,21 +177,11 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 			// Only one dispatcher may start it: the claim is taken in the
 			// store, and one held by a dispatcher that died goes stale.
 			if !row.Launched {
-				grace := s.RecoverAfter
-				if grace <= 0 {
-					grace = time.Minute
-				}
-				if err := ctx.Err(); err != nil {
-					return Outcome{Action: "failed", RunID: row.RunID, Err: err}
-				}
-				claimed, err := s.St.ClaimAutomationLaunch(repo, team, name, row.RunID, now, now.Add(-grace))
+				started, err := s.claimAndStart(ctx, repo, team, name, row.RunID)
 				if err != nil {
 					return Outcome{Action: "failed", RunID: row.RunID, Err: err}
 				}
-				if claimed {
-					if err := s.startRunner(repo, team, name, row.RunID); err != nil {
-						return Outcome{Action: "failed", RunID: row.RunID, Err: err}
-					}
+				if started {
 					return Outcome{Action: "recovered", RunID: row.RunID, Detail: "started the runner that never launched"}
 				}
 			}
@@ -227,7 +218,7 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 		Planner: def.Planner, Source: "automation:" + name,
 		InTx: func(tx *store.Tx, run *model.Run) error {
 			runID = run.ID
-			return tx.RecordAutomationOccurrence(repo, team, name, observed, run.ID, next, now)
+			return tx.RecordAutomationOccurrence(repo, team, name, observed, run.ID, next)
 		},
 	})
 	if err != nil {
@@ -238,21 +229,58 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 	}
 	runID = created.Run.ID
 	s.logf("job %s: run %s created", name, runID)
-	// The occurrence is recorded with this dispatcher holding the launch
-	// claim; if starting fails, a later dispatch starts this same run.
-	if err := s.startRunner(repo, team, name, runID); err != nil {
+	// The occurrence is recorded. If the dispatcher was stopped meanwhile, or
+	// starting fails, a later dispatch starts this same run.
+	started, err := s.claimAndStart(ctx, repo, team, name, runID)
+	switch {
+	case err != nil:
 		return Outcome{Action: "failed", RunID: runID, Err: err}
+	case !started:
+		return Outcome{Action: "waiting", RunID: runID, Detail: "another dispatcher is starting it"}
 	}
 	return Outcome{Action: "started", RunID: runID}
 }
 
-// startRunner starts the runner for a run whose launch claim the caller
-// holds, and records the launch. A failed start gives the claim up so the next
-// dispatch retries immediately.
-func (s *Scheduler) startRunner(repo, team, job, runID string) error {
-	if err := s.launch(runID); err != nil {
-		_ = s.St.ReleaseAutomationLaunch(repo, team, job, runID)
-		return fmt.Errorf("start the runner for %s: %w", runID, err)
+// minClaimAge keeps a launch claim from going stale while its holder is
+// still starting the runner (starting waits up to 20 seconds).
+const minClaimAge = 30 * time.Second
+
+// claimAndStart takes the launch claim of a recorded run, if nobody holds it,
+// and starts its runner. started is false when another dispatcher holds the
+// claim. The claim is stamped now, after any slow preparation, and checked
+// again right before the process starts, so a dispatcher that lost the claim
+// never starts it; its release and completion apply only to its own claim.
+// A stopped dispatcher or a failed start gives its claim up so the next
+// dispatch retries the same run at once.
+func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
-	return s.St.MarkAutomationLaunched(repo, team, job, runID)
+	grace := max(s.RecoverAfter, minClaimAge)
+	owner := ids.New("dsp")
+	now := s.now()
+	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, now, now.Add(-grace))
+	if err != nil || !ok {
+		return false, err
+	}
+	release := func() { _ = s.St.ReleaseAutomationLaunch(repo, team, job, runID, owner) }
+	if err := ctx.Err(); err != nil {
+		release()
+		return false, err
+	}
+	held, err := s.St.RefreshAutomationLaunch(repo, team, job, runID, owner, s.now())
+	if err != nil {
+		return false, err
+	}
+	if !held {
+		return false, nil
+	}
+	if err := s.launch(runID); err != nil {
+		release()
+		return false, fmt.Errorf("start the runner for %s: %w", runID, err)
+	}
+	if err := s.St.MarkAutomationLaunched(repo, team, job, runID, owner); err != nil {
+		return true, fmt.Errorf("started the runner for %s but lost its launch claim: %w", runID, err)
+	}
+	return true, nil
 }

@@ -69,7 +69,21 @@ func gitInit(t *testing.T, subject string) string {
 // engineering change with a passing check and release notes. Each is found
 // from its job's run id.
 func TestCompanyMockPresetWorkflow(t *testing.T) {
-	repo := gitInit(t, "Add the widget parser")
+	// A generic subject: only the changed path says what changed.
+	repo := gitInit(t, "fix")
+	if err := os.MkdirAll(filepath.Join(repo, "internal", "widget"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "internal", "widget", "parser.go"), []byte("package widget\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "."}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fix"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
 	home := t.TempDir()
 	t.Setenv("CREW_HOME", home)
 	team := filepath.Join(repo, "team.yaml")
@@ -147,7 +161,7 @@ func TestCompanyMockPresetWorkflow(t *testing.T) {
 			text = string(b)
 		}
 	}
-	for _, want := range []string{"## Audience", "## Message", "## Draft copy", "Add the widget parser"} {
+	for _, want := range []string{"## Audience", "## Message", "## Draft copy", "internal/widget/parser.go"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the brief lacks %q:\n%s", want, text)
 		}

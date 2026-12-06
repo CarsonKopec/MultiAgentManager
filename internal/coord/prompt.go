@@ -158,10 +158,11 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 }
 
 // historySection is a bounded, read-only snapshot of the repository's recent
-// commits up to the run's base commit. Scheduled runs summarize recent work,
+// commits up to the run's base commit: each commit's line (hash, date, author,
+// subject) followed by the paths it changed. Scheduled runs summarize recent work,
 // and the plan profile has no Git history tool of its own.
 func (c *Coordinator) historySection(ctx context.Context) string {
-	out, err := workspace.Git(ctx, c.WS.Worktree, "log", "-n", "25", "--date=short", "--shortstat", "--pretty=format:%n%h %ad %an: %s", c.Base)
+	out, err := workspace.Git(ctx, c.WS.Worktree, "log", "-n", "25", "--date=short", "--name-only", "--pretty=format:%n%h %ad %an: %s", c.Base)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return ""
 	}

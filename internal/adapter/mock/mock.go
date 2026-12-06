@@ -45,7 +45,7 @@ var (
 	reGoal     = regexp.MustCompile(`(?s)## Goal\n(.*?)\n\n`)
 	reRevision = regexp.MustCompile(`Changes were requested on revision (\d+)`)
 	reReply    = regexp.MustCompile(`REPLY to q-[a-z0-9]+ from [^:]+: (.*)`)
-	reHistory  = regexp.MustCompile(`## Recent repository history[^\n]*\n(\w+ \d{4}-\d{2}-\d{2} [^\n]+)`)
+	reCommitLine = regexp.MustCompile(`^\w+ \d{4}-\d{2}-\d{2} `)
 	reCIFix    =regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
 )
 
@@ -161,8 +161,25 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 			t.say("Reading recent repository changes for the brief.")
 			t.call("list_files", map[string]any{"max": 50})
 			change := "no history was supplied"
-			if m := reHistory.FindStringSubmatch(req.Prompt); m != nil {
-				change = m[1]
+			if i := strings.Index(req.Prompt, "## Recent repository history"); i >= 0 {
+				lines := strings.Split(req.Prompt[i:], "\n")
+				if len(lines) > 1 && reCommitLine.MatchString(lines[1]) {
+					change = lines[1]
+					// The paths the newest commit changed follow its line.
+					var files []string
+					for _, l := range lines[2:] {
+						l = strings.TrimSpace(l)
+						if strings.HasPrefix(l, "## ") || reCommitLine.MatchString(l) {
+							break
+						}
+						if l != "" {
+							files = append(files, l)
+						}
+					}
+					if len(files) > 0 {
+						change += " (changed: " + strings.Join(files, ", ") + ")"
+					}
+				}
 			}
 			brief := fmt.Sprintf("# Launch brief\n\nRequest: %s\n\nMost recent change: %s\n\n## Audience\nMaintainers and users who follow this repository.\n\n## Message\nThe latest changes make the project easier to use and maintain.\n\n## Draft copy\n\"New in this release: recent improvements, summarised for you.\"\n", goal, change)
 			if out, ok := t.call("submit_answer", map[string]any{"summary": "Launch brief with audience, message and draft copy.", "answer": brief}); ok {

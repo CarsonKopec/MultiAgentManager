@@ -372,7 +372,10 @@ func (t *Txn) escalate(q *model.Question, reason, actor string) (*model.Question
 	reason = clipUTF8(t.c.Red.String(reason), maxEscalationBytes)
 	// The full question stays on its record; the notice quotes a bounded part
 	// so it always fits a message.
-	body := fmt.Sprintf("Question %s from %s needs a human decision (returned by %s): %s\n\nQuestion: %s", q.ID, q.Asker, actor, reason, clipUTF8(q.Text, maxEscalationBytes))
+	body := fmt.Sprintf("Question %s from %s needs a human decision (returned by %s): %s\n\nQuestion: %s", clipUTF8(q.ID, 64), clipUTF8(q.Asker, 128), clipUTF8(actor, 128), reason, clipUTF8(q.Text, maxEscalationBytes))
+	// Redact first (it can change the length), then bound the whole notice
+	// well inside the message limit, whatever the names and texts hold.
+	body = clipUTF8(t.c.Red.String(body), maxMessageBytes-2048)
 	if _, _, err := t.postMessage(&model.Message{TaskID: q.TaskID, Sender: actor, Recipient: model.HumanName, Type: model.MsgMessage,
 		Body: body, QuestionID: q.ID, IdempotencyKey: "escalate-" + q.ID}); err != nil {
 		return nil, err

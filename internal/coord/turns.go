@@ -381,10 +381,28 @@ type TickResult struct {
 	Reason       string
 }
 
+type pendingEscalation struct{ id, why string }
+
 // Tick expires questions and approvals and enforces run limits.
 func (c *Coordinator) Tick(activeTurns int) TickResult {
 	var res TickResult
+	var toEscalate []pendingEscalation
+	defer func() {
+		// Each escalation is its own transaction: if any write fails, it is
+		// rolled back whole and retried on the next tick.
+		for _, e := range toEscalate {
+			_ = c.Update(func(t *Txn) error {
+				q, err := t.GetQuestion(e.id)
+				if err != nil || q.Status != model.QuestionOpen || q.Escalated || q.Addressee == model.HumanName {
+					return nil
+				}
+				_, err = t.escalate(q, e.why, "coordinator")
+				return err
+			})
+		}
+	}()
 	_ = c.Update(func(t *Txn) error {
+		toEscalate = toEscalate[:0] // a retried transaction starts over
 		now := time.Now()
 		run, err := t.GetRun(c.RunID)
 		if err != nil || run.Status.Terminal() {
@@ -401,11 +419,12 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 				} else if q.Deadline != nil && !now.Before(*q.Deadline) {
 					why = fmt.Sprintf("delegate %s did not answer within %d minutes", q.Addressee, c.Cfg.Limits.QuestionTimeoutMinutes)
 				}
+				// The escalation commits (or fails) on its own below; until it
+				// does, the question stays with the delegate and never expires.
 				if why != "" {
-					if _, err := t.escalate(q, why, "coordinator"); err == nil {
-						continue
-					}
+					toEscalate = append(toEscalate, pendingEscalation{q.ID, why})
 				}
+				continue
 			}
 			if q.Deadline == nil || now.Before(*q.Deadline) {
 				continue

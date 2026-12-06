@@ -81,13 +81,16 @@ func TestAutomationOccurrenceIsRecordedOnce(t *testing.T) {
 		t.Fatalf("%+v %v", j, err)
 	}
 	// The recording dispatcher holds the launch claim; others wait until it is stale.
-	claim := func(owner string, at time.Time) bool {
-		ok, err := st.ClaimAutomationLaunch("r", "t", "j", "run3", owner, at, at.Add(-time.Minute))
+	// pid 0 is a process that is gone; 777 is alive.
+	alive := func(pid int) bool { return pid == 777 }
+	claimAs := func(owner string, pid int, at time.Time) bool {
+		ok, err := st.ClaimAutomationLaunch("r", "t", "j", "run3", owner, pid, at, at.Add(-time.Minute), alive)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return ok
 	}
+	claim := func(owner string, at time.Time) bool { return claimAs(owner, 0, at) }
 	if !claim("a", now) {
 		t.Error("an unclaimed run could not be claimed")
 	}
@@ -111,6 +114,22 @@ func TestAutomationOccurrenceIsRecordedOnce(t *testing.T) {
 	}
 	if !claim("c", now.Add(2*time.Minute+2*time.Second)) {
 		t.Error("a released claim was not available")
+	}
+	// A stale claim whose process is still alive (a suspended launcher) is not taken.
+	if err := st.ReleaseAutomationLaunch("r", "t", "j", "run3", "c"); err != nil {
+		t.Fatal(err)
+	}
+	if !claimAs("live", 777, now.Add(3*time.Minute)) {
+		t.Fatal("could not claim")
+	}
+	if claim("thief", now.Add(10*time.Minute)) {
+		t.Error("a claim held by a live process was taken over")
+	}
+	if err := st.ReleaseAutomationLaunch("r", "t", "j", "run3", "live"); err != nil {
+		t.Fatal(err)
+	}
+	if !claim("c", now.Add(11*time.Minute)) {
+		t.Fatal("could not claim after release")
 	}
 	if err := st.MarkAutomationLaunched("r", "t", "j", "run3", "b"); err == nil {
 		t.Error("a non-owner completed the launch")

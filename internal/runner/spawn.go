@@ -37,6 +37,11 @@ func Spawn(home, runID string) error {
 		return err
 	}
 	defer logf.Close()
+	// Only a stale endpoint is removed: recheck right before, so an
+	// overlapping start that already published its endpoint keeps it.
+	if _, ok := Alive(home, runID); ok {
+		return nil
+	}
 	_ = os.Remove(filepath.Join(dir, "runner.json"))
 	if abs, err := filepath.Abs(home); err == nil {
 		home = abs

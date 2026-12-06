@@ -58,7 +58,7 @@ func (q *Q) RecordAutomationOccurrence(repo, team, job string, observed int, run
 		}
 		return nil
 	}
-	res, err := q.exec(`UPDATE automation_jobs SET next_due=?, last_run_id=?, launched=0, launch_owner='', launch_claim=0, occurrences=occurrences+1, updated_at=? WHERE repo=? AND team=? AND job=? AND occurrences=?`,
+	res, err := q.exec(`UPDATE automation_jobs SET next_due=?, last_run_id=?, launched=0, launch_owner='', launch_claim=0, launch_pid=0, occurrences=occurrences+1, updated_at=? WHERE repo=? AND team=? AND job=? AND occurrences=?`,
 		ts(nextDue), runID, now, repo, team, job, observed)
 	if err != nil {
 		return err
@@ -70,12 +70,34 @@ func (q *Q) RecordAutomationOccurrence(repo, team, job string, observed int, run
 }
 
 // ClaimAutomationLaunch takes the right to start the runner for a job's
-// unlaunched run, for the dispatcher named owner. It succeeds for one caller
-// at a time: when nobody holds the claim, or the holder last confirmed it
-// before staleBefore (a dispatcher that died before launching).
-func (q *Q) ClaimAutomationLaunch(repo, team, job, runID, owner string, now, staleBefore time.Time) (bool, error) {
-	res, err := q.exec(`UPDATE automation_jobs SET launch_owner=?, launch_claim=?, updated_at=? WHERE repo=? AND team=? AND job=? AND last_run_id=? AND launched=0 AND (launch_owner='' OR launch_claim<?)`,
-		owner, now.UnixNano(), ts(time.Now()), repo, team, job, runID, staleBefore.UnixNano())
+// unlaunched run, for the dispatcher named owner (running as process pid). It
+// succeeds for one caller at a time: when nobody holds the claim, or the
+// holder last confirmed it before staleBefore and its process (alive reports
+// on it) is gone. A holder whose process still lives keeps the claim however
+// slow it is, so a suspended launcher cannot be overtaken and then resume.
+func (q *Q) ClaimAutomationLaunch(repo, team, job, runID, owner string, pid int, now, staleBefore time.Time, alive func(pid int) bool) (bool, error) {
+	var run, curOwner string
+	var launched, curPid int
+	var curClaim int64
+	err := q.ex.QueryRowContext(q.ctx, `SELECT last_run_id,launched,launch_owner,launch_claim,launch_pid FROM automation_jobs WHERE repo=? AND team=? AND job=?`,
+		repo, team, job).Scan(&run, &launched, &curOwner, &curClaim, &curPid)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if run != runID || launched == 1 {
+		return false, nil
+	}
+	if curOwner != "" {
+		if curClaim >= staleBefore.UnixNano() || (curPid > 0 && alive != nil && alive(curPid)) {
+			return false, nil
+		}
+	}
+	// Compare and swap on what was just read, so two claimants cannot both win.
+	res, err := q.exec(`UPDATE automation_jobs SET launch_owner=?, launch_claim=?, launch_pid=?, updated_at=? WHERE repo=? AND team=? AND job=? AND last_run_id=? AND launched=0 AND launch_owner=? AND launch_claim=?`,
+		owner, now.UnixNano(), pid, ts(time.Now()), repo, team, job, runID, curOwner, curClaim)
 	if err != nil {
 		return false, err
 	}
@@ -100,7 +122,7 @@ func (q *Q) RefreshAutomationLaunch(repo, team, job, runID, owner string, now ti
 // or the dispatcher was stopped), so the next dispatch retries the same run
 // at once. A claim held by someone else is left alone.
 func (q *Q) ReleaseAutomationLaunch(repo, team, job, runID, owner string) error {
-	_, err := q.exec(`UPDATE automation_jobs SET launch_owner='', launch_claim=0 WHERE repo=? AND team=? AND job=? AND last_run_id=? AND launched=0 AND launch_owner=?`,
+	_, err := q.exec(`UPDATE automation_jobs SET launch_owner='', launch_claim=0, launch_pid=0 WHERE repo=? AND team=? AND job=? AND last_run_id=? AND launched=0 AND launch_owner=?`,
 		repo, team, job, runID, owner)
 	return err
 }

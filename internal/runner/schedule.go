@@ -4,11 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"time"
 
 	"crew/internal/config"
 	"crew/internal/docref"
+	"crew/internal/execm"
 	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/store"
@@ -86,12 +88,15 @@ func (s *Scheduler) key() (repo, team string) {
 	return filepath.Clean(repo), filepath.Clean(team)
 }
 
-func (s *Scheduler) launch(runID string) error {
+func (s *Scheduler) launch(ctx context.Context, runID string) error {
 	if s.Launch != nil {
 		return s.Launch(runID)
 	}
 	run, err := s.St.GetRun(runID)
 	if err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil { // nothing is spawned once stopped
 		return err
 	}
 	return EnsureRunner(s.Home, run)
@@ -218,6 +223,11 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 		Planner: def.Planner, Source: "automation:" + name,
 		InTx: func(tx *store.Tx, run *model.Run) error {
 			runID = run.ID
+			// Stopped while preparing: record nothing, so the schedule does
+			// not advance and the run is rolled back.
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return tx.RecordAutomationOccurrence(repo, team, name, observed, run.ID, next)
 		},
 	})
@@ -259,7 +269,9 @@ func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID st
 	grace := max(s.RecoverAfter, minClaimAge)
 	owner := ids.New("dsp")
 	now := s.now()
-	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, now, now.Add(-grace))
+	// A holder whose process is alive keeps its claim however slow it is, so
+	// a suspended launcher is never overtaken and then resumed.
+	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, os.Getpid(), now, now.Add(-grace), execm.Alive)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -275,7 +287,12 @@ func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID st
 	if !held {
 		return false, nil
 	}
-	if err := s.launch(runID); err != nil {
+	// Stopped during the claim: nothing starts, and the run stays recoverable.
+	if err := ctx.Err(); err != nil {
+		release()
+		return false, err
+	}
+	if err := s.launch(ctx, runID); err != nil {
 		release()
 		return false, fmt.Errorf("start the runner for %s: %w", runID, err)
 	}

@@ -322,7 +322,7 @@ func TestCompetingRecoveriesLaunchOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A dispatcher took the launch claim and died.
-	if ok, err := h.st.ClaimAutomationLaunch(repo, team, "engineering", created.Run.ID, "dsp-dead", h.clk.now(), h.clk.now().Add(-time.Minute)); err != nil || !ok {
+	if ok, err := h.st.ClaimAutomationLaunch(repo, team, "engineering", created.Run.ID, "dsp-dead", 0, h.clk.now(), h.clk.now().Add(-time.Minute), nil); err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
 	// While its claim is fresh it may still be starting the runner.
@@ -392,6 +392,70 @@ func TestFormerHolderDoesNotLaunchAfterRecovery(t *testing.T) {
 	}
 }
 
+// Stopping the dispatcher while it refreshes its launch claim launches nothing
+// and leaves the run recoverable.
+func TestCancelDuringLaunchRefresh(t *testing.T) {
+	h := newSched(t, companyYAML)
+	delete(h.team.Automations, "marketing")
+	s := h.scheduler(h.st)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	reads := 0
+	s.Now = func() time.Time {
+		reads++
+		if reads == 3 { // the clock read that stamps the refresh
+			cancel()
+		}
+		return h.clk.now()
+	}
+	_, _ = s.Dispatch(ctx)
+	if ctx.Err() == nil || len(h.launched) != 0 {
+		t.Fatalf("context error %v, launches %d", ctx.Err(), len(h.launched))
+	}
+	if o := h.dispatch(h.scheduler(h.st))["engineering"]; o.Action != "recovered" || len(h.launched) != 1 {
+		t.Fatalf("%+v, %d launches", o, len(h.launched))
+	}
+}
+
+// Stopping inside the occurrence-recording transaction records nothing: the
+// schedule does not advance and no run is left behind.
+func TestCancelBeforeRecordingAdvancesNothing(t *testing.T) {
+	h := newSched(t, companyYAML)
+	delete(h.team.Automations, "marketing")
+	ctx, cancel := context.WithCancel(context.Background())
+	s := h.scheduler(h.st)
+	s.Now = func() time.Time { return h.clk.now() }
+	s.Logf = nil
+	cancel()
+	_, _ = s.Dispatch(ctx)
+	jobs, _ := s.Status()
+	if len(h.runs()) != 0 || len(h.launched) != 0 || jobs[0].Occurrences != 0 {
+		t.Fatalf("%d runs, %d launches, %d occurrences", len(h.runs()), len(h.launched), jobs[0].Occurrences)
+	}
+}
+
+// A launcher that is slow inside startup (its process lives, its claim is
+// long stale) is not overtaken: a recovering dispatcher leaves the run to it,
+// so the runner starts once.
+func TestStartupCanOutliveItsClaim(t *testing.T) {
+	h := newSched(t, companyYAML)
+	delete(h.team.Automations, "marketing")
+	s := h.scheduler(h.st)
+	other := h.scheduler(h.st)
+	doLaunch := s.Launch
+	s.Launch = func(id string) error {
+		h.clk.add(2 * time.Minute)
+		if o := h.dispatch(other)["engineering"]; o.Action != "waiting" {
+			t.Errorf("a recovering dispatcher got %+v", o)
+		}
+		return doLaunch(id)
+	}
+	_, _ = s.Dispatch(context.Background())
+	if len(h.launched) != 1 {
+		t.Fatalf("the occurrence was launched %d times", len(h.launched))
+	}
+}
+
 // A claim held by a live dispatcher is not taken over, and a claim is only
 // released by its owner.
 func TestLaunchClaimsBelongToTheirOwner(t *testing.T) {
@@ -408,17 +472,17 @@ func TestLaunchClaimsBelongToTheirOwner(t *testing.T) {
 	}
 	id := created.Run.ID
 	now := h.clk.now()
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "a", now, now.Add(-time.Minute)); !ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "a", 0, now, now.Add(-time.Minute), nil); !ok {
 		t.Fatal("first claim")
 	}
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(time.Second), now.Add(-time.Minute)); ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", 0, now.Add(time.Second), now.Add(-time.Minute), nil); ok {
 		t.Error("a live claim was taken")
 	}
 	_ = h.st.ReleaseAutomationLaunch(repo, team, "engineering", id, "b") // not b's to release
 	if ok, _ := h.st.RefreshAutomationLaunch(repo, team, "engineering", id, "a", now); !ok {
 		t.Error("the owner lost its claim to another's release")
 	}
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(5*time.Minute), now.Add(4*time.Minute)); !ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", 0, now.Add(5*time.Minute), now.Add(4*time.Minute), nil); !ok {
 		t.Error("a stale claim was not taken")
 	}
 	if ok, _ := h.st.RefreshAutomationLaunch(repo, team, "engineering", id, "a", now); ok {

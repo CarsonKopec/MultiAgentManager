@@ -322,7 +322,7 @@ func TestCompetingRecoveriesLaunchOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A dispatcher took the launch claim and died.
-	if ok, err := h.st.ClaimAutomationLaunch(repo, team, "engineering", created.Run.ID, "dsp-dead", 0, h.clk.now(), h.clk.now().Add(-time.Minute), nil); err != nil || !ok {
+	if ok, err := h.st.ClaimAutomationLaunch(repo, team, "engineering", created.Run.ID, "dsp-dead", h.clk.now(), h.clk.now().Add(-time.Minute), nil); err != nil || !ok {
 		t.Fatalf("%v %v", ok, err)
 	}
 	// While its claim is fresh it may still be starting the runner.
@@ -472,17 +472,17 @@ func TestLaunchClaimsBelongToTheirOwner(t *testing.T) {
 	}
 	id := created.Run.ID
 	now := h.clk.now()
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "a", 0, now, now.Add(-time.Minute), nil); !ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "a", now, now.Add(-time.Minute), nil); !ok {
 		t.Fatal("first claim")
 	}
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", 0, now.Add(time.Second), now.Add(-time.Minute), nil); ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(time.Second), now.Add(-time.Minute), nil); ok {
 		t.Error("a live claim was taken")
 	}
 	_ = h.st.ReleaseAutomationLaunch(repo, team, "engineering", id, "b") // not b's to release
 	if ok, _ := h.st.RefreshAutomationLaunch(repo, team, "engineering", id, "a", now); !ok {
 		t.Error("the owner lost its claim to another's release")
 	}
-	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", 0, now.Add(5*time.Minute), now.Add(4*time.Minute), nil); !ok {
+	if ok, _ := h.st.ClaimAutomationLaunch(repo, team, "engineering", id, "b", now.Add(5*time.Minute), now.Add(4*time.Minute), nil); !ok {
 		t.Error("a stale claim was not taken")
 	}
 	if ok, _ := h.st.RefreshAutomationLaunch(repo, team, "engineering", id, "a", now); ok {

@@ -4,13 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"crew/internal/config"
 	"crew/internal/docref"
-	"crew/internal/execm"
 	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/store"
@@ -39,6 +38,10 @@ type Scheduler struct {
 	// a later dispatch starts it. Default 30s.
 	RecoverAfter time.Duration
 	Logf         func(format string, args ...any)
+
+	// beforeRecord is a test hook: it runs inside the recording transaction,
+	// before the cancellation check that guards it.
+	beforeRecord func()
 }
 
 // Outcome of one job in a dispatch.
@@ -96,10 +99,7 @@ func (s *Scheduler) launch(ctx context.Context, runID string) error {
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil { // nothing is spawned once stopped
-		return err
-	}
-	return EnsureRunner(s.Home, run)
+	return EnsureRunnerContext(ctx, s.Home, run) // nothing is spawned once stopped
 }
 
 // Check validates the team and its jobs without creating anything.
@@ -225,6 +225,9 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 			runID = run.ID
 			// Stopped while preparing: record nothing, so the schedule does
 			// not advance and the run is rolled back.
+			if s.beforeRecord != nil {
+				s.beforeRecord()
+			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -268,16 +271,32 @@ func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID st
 	}
 	grace := max(s.RecoverAfter, minClaimAge)
 	owner := ids.New("dsp")
+	// While this call runs, its claim is live: another dispatcher in this
+	// process does not take it over however stale it looks. A claim left by a
+	// crashed process has no live owner and is recovered once stale.
+	activeLaunches.Store(owner, true)
+	defer activeLaunches.Delete(owner)
 	now := s.now()
-	// A holder whose process is alive keeps its claim however slow it is, so
-	// a suspended launcher is never overtaken and then resumed.
-	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, os.Getpid(), now, now.Add(-grace), execm.Alive)
+	ok, err := s.St.ClaimAutomationLaunch(repo, team, job, runID, owner, now, now.Add(-grace), launchIsLive)
 	if err != nil || !ok {
 		return false, err
 	}
-	release := func() { _ = s.St.ReleaseAutomationLaunch(repo, team, job, runID, owner) }
+	// Every way out before the launch is recorded gives the claim up (only
+	// ours: the release is conditional on the owner), so the next dispatch,
+	// by this watcher or another, recovers the run without waiting.
+	launched := false
+	defer func() {
+		if launched {
+			return
+		}
+		for i := 0; i < 3; i++ {
+			if s.St.ReleaseAutomationLaunch(repo, team, job, runID, owner) == nil {
+				return
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
-		release()
 		return false, err
 	}
 	held, err := s.St.RefreshAutomationLaunch(repo, team, job, runID, owner, s.now())
@@ -289,15 +308,28 @@ func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID st
 	}
 	// Stopped during the claim: nothing starts, and the run stays recoverable.
 	if err := ctx.Err(); err != nil {
-		release()
 		return false, err
 	}
 	if err := s.launch(ctx, runID); err != nil {
-		release()
 		return false, fmt.Errorf("start the runner for %s: %w", runID, err)
 	}
-	if err := s.St.MarkAutomationLaunched(repo, team, job, runID, owner); err != nil {
-		return true, fmt.Errorf("started the runner for %s but lost its launch claim: %w", runID, err)
+	launched = true // the runner exists now; a failed record is retried below
+	var markErr error
+	for i := 0; i < 3; i++ {
+		if markErr = s.St.MarkAutomationLaunched(repo, team, job, runID, owner); markErr == nil {
+			return true, nil
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	return true, nil
+	// The claim is left to go stale: a later dispatch finds the runner alive
+	// (starting it is then a no-op) and records the launch.
+	return true, fmt.Errorf("started the runner for %s but could not record it: %w", runID, markErr)
+}
+
+// activeLaunches holds the owner tokens of launches running in this process.
+var activeLaunches sync.Map
+
+func launchIsLive(owner string) bool {
+	_, ok := activeLaunches.Load(owner)
+	return ok
 }

@@ -356,7 +356,10 @@ func (r *Runner) shutdown() {
 	for r.activeCount() > 0 && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	_ = os.Remove(filepath.Join(r.RunDir, "runner.json"))
+	// Only our own endpoint: a newer runner's file stays.
+	if ep, err := rpc.ReadEndpoint(r.RunDir); err == nil && ep.Instance == r.Instance {
+		_ = os.Remove(filepath.Join(r.RunDir, "runner.json"))
+	}
 }
 
 // schedule starts turns within concurrency and writer limits.

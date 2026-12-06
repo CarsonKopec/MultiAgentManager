@@ -345,9 +345,7 @@ CREATE TABLE automation_jobs (
   launched INTEGER NOT NULL DEFAULT 0,
   -- the dispatcher that holds the right to start the runner, and when it
   -- last confirmed it (unix nanoseconds)
-  launch_owner TEXT NOT NULL DEFAULT '',
-  launch_pid INTEGER NOT NULL DEFAULT 0,
-  launch_claim INTEGER NOT NULL DEFAULT 0,
+  launch_owner TEXT NOT NULL DEFAULT '',  launch_claim INTEGER NOT NULL DEFAULT 0,
   occurrences INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (repo, team, job)

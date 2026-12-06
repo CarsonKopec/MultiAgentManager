@@ -108,8 +108,8 @@
       "required": ["task", "interval_minutes"],
       "properties": {
         "task": { "type": "string", "minLength": 1, "description": "The task description for each run; @path attaches a file from the repository." },
-        "interval_minutes": { "type": "integer", "minimum": 1, "description": "Minutes between runs of this job." },
-        "planner": { "type": "string", "description": "Planner agent that plans this job's runs; default: the first planner." }
+        "interval_minutes": { "type": "integer", "minimum": 1, "maximum": 5256000, "description": "Minutes between runs of this job." },
+        "planner": { "type": "string", "description": "Planner agent (plan profile) that plans this job's runs; default: the first such planner that does not answer the human's questions." }
       }
     },
     "mcp_server": {

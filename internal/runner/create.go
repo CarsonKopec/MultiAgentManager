@@ -55,8 +55,8 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		return nil, err
 	}
 	if opt.Planner != "" {
-		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RolePlanner {
-			return nil, fmt.Errorf("planner %q is not a planner agent in the team", opt.Planner)
+		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RolePlanner || a.Permissions != config.PermPlan {
+			return nil, fmt.Errorf("planner %q is not a planner agent with the plan profile in the team", opt.Planner)
 		}
 	}
 	runID := ids.Run()
@@ -90,12 +90,11 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 			if fallback == nil {
 				fallback = ag
 			}
-			switch {
-			case opt.Planner != "":
-				if name == opt.Planner {
-					planner = ag
-				}
-			case planner == nil && name != opt.Team.Workflow.HumanQuestionAgent:
+			want := opt.Planner
+			if want == "" {
+				want = opt.Team.DefaultPlanner()
+			}
+			if name == want {
 				planner = ag
 			}
 		}

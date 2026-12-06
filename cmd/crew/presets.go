@@ -185,8 +185,9 @@ agents:
     instructions: |
       Write marketing material, not code. Answer with submit_answer: a launch brief with
       the sections Audience, Message and Draft copy, grounded in what actually changed in
-      the repository (read the README, CHANGELOG, docs and recently touched files).
-      Do not invent features.
+      the repository: your turn prompt includes a read-only snapshot of its recent commits
+      ("Recent repository history"); read the files they touched, and the README, CHANGELOG
+      and docs if there are any. Do not invent features.
   developer:
     backend: claude-code
     permissions: develop

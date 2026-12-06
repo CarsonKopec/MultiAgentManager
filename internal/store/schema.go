@@ -343,6 +343,8 @@ CREATE TABLE automation_jobs (
   -- not named run_id: deleting a run must not delete the job's progress
   last_run_id TEXT NOT NULL DEFAULT '',
   launched INTEGER NOT NULL DEFAULT 0,
+  -- when a dispatcher took the right to start the runner (unix nanoseconds)
+  launch_claim INTEGER NOT NULL DEFAULT 0,
   occurrences INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (repo, team, job)

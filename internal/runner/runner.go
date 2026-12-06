@@ -275,7 +275,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		// An agent waiting out a usage limit continues on its own, so a run
 		// with nothing else to do is not stuck.
 		if r.OnIdle != nil {
-			if idle && !(run.Status == model.RunRunning && (r.C.LimitPending() || r.C.DelegatePending())) {
+			if idle && !(run.Status == model.RunRunning && r.C.WaitDeferred()) {
 				if idleSince.IsZero() {
 					idleSince = time.Now()
 				} else if time.Since(idleSince) > 3*time.Second {

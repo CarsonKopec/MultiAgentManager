@@ -128,9 +128,11 @@ func (q *Q) MarkDelivered(runID, recipient, turnID string, upTo int64) error {
 	return err
 }
 
-// DropDelivery acknowledges a pending delivery that is no longer needed.
+// DropDelivery retires a delivery that is no longer needed, whether it is
+// still pending or was already delivered into a turn: it no longer belongs to
+// that turn, so a failed or interrupted turn does not requeue it.
 func (q *Q) DropDelivery(runID, messageID, recipient string) error {
-	_, err := q.exec(`UPDATE deliveries SET status='delivered', delivered_at=? WHERE run_id=? AND message_id=? AND recipient=? AND status='pending'`,
+	_, err := q.exec(`UPDATE deliveries SET status='delivered', turn_id='', delivered_at=COALESCE(delivered_at, ?) WHERE run_id=? AND message_id=? AND recipient=? AND status IN ('pending','delivered')`,
 		ts(time.Now()), runID, messageID, recipient)
 	return err
 }

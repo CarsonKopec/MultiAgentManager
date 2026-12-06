@@ -45,7 +45,8 @@ var (
 	reGoal     = regexp.MustCompile(`(?s)## Goal\n(.*?)\n\n`)
 	reRevision = regexp.MustCompile(`Changes were requested on revision (\d+)`)
 	reReply    = regexp.MustCompile(`REPLY to q-[a-z0-9]+ from [^:]+: (.*)`)
-	reCIFix    = regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
+	reHistory  = regexp.MustCompile(`## Recent repository history[^\n]*\n(\w+ \d{4}-\d{2}-\d{2} [^\n]+)`)
+	reCIFix    =regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
 )
 
 // limitedOnce records the runs whose agent already hit its scripted usage
@@ -159,7 +160,11 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		if script == "brief" {
 			t.say("Reading recent repository changes for the brief.")
 			t.call("list_files", map[string]any{"max": 50})
-			brief := fmt.Sprintf("# Launch brief\n\nRequest: %s\n\n## Audience\nMaintainers and users who follow this repository.\n\n## Message\nThe latest changes make the project easier to use and maintain.\n\n## Draft copy\n\"New in this release: recent improvements, summarised for you.\"\n", goal)
+			change := "no history was supplied"
+			if m := reHistory.FindStringSubmatch(req.Prompt); m != nil {
+				change = m[1]
+			}
+			brief := fmt.Sprintf("# Launch brief\n\nRequest: %s\n\nMost recent change: %s\n\n## Audience\nMaintainers and users who follow this repository.\n\n## Message\nThe latest changes make the project easier to use and maintain.\n\n## Draft copy\n\"New in this release: recent improvements, summarised for you.\"\n", goal, change)
 			if out, ok := t.call("submit_answer", map[string]any{"summary": "Launch brief with audience, message and draft copy.", "answer": brief}); ok {
 				t.say("Brief submitted.")
 			} else {

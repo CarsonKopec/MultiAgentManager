@@ -112,6 +112,9 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 		fmt.Fprintf(&b, "\n## Goal\n%s\n", run.Goal)
 	}
 	b.WriteString(c.documentsSection(ts))
+	if run != nil && strings.HasPrefix(run.Source, "automation:") && (ts.Agent.Role == "planner" || ts.Agent.Role == "reviewer") {
+		b.WriteString(c.historySection(ctx))
+	}
 	if ts.Task != nil {
 		b.WriteString("\n")
 		b.WriteString(c.TaskBrief(ctx, ts.Task, Caller{Agent: ts.Agent, Workdir: workdir, Writable: writable}))
@@ -152,6 +155,17 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 	b.WriteString("\n## What to do now\n")
 	b.WriteString(c.instruction(ts))
 	return b.String()
+}
+
+// historySection is a bounded, read-only snapshot of the repository's recent
+// commits up to the run's base commit. Scheduled runs summarize recent work,
+// and the plan profile has no Git history tool of its own.
+func (c *Coordinator) historySection(ctx context.Context) string {
+	out, err := workspace.Git(ctx, c.WS.Worktree, "log", "-n", "25", "--date=short", "--shortstat", "--pretty=format:%n%h %ad %an: %s", c.Base)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n## Recent repository history (read-only snapshot up to %s, newest first)\n%s\n", short(c.Base), limit(c.Red.String(strings.TrimSpace(out)), 6000))
 }
 
 func (c *Coordinator) openQuestionsFor(name string) []*model.Question {

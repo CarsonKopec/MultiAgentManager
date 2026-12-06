@@ -60,24 +60,48 @@ func TestAutomationOccurrenceIsRecordedOnce(t *testing.T) {
 	}
 	defer st.Close()
 	due := time.Now().Add(time.Hour)
-	if err := st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 0, "run1", due) }); err != nil {
+	now := time.Now()
+	if err := st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 0, "run1", due, now) }); err != nil {
 		t.Fatal(err)
 	}
 	// A competing dispatcher that saw no record loses.
-	err = st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 0, "run2", due) })
+	err = st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 0, "run2", due, now) })
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("second insert: %v", err)
 	}
-	if err := st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 1, "run3", due) }); err != nil {
+	if err := st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 1, "run3", due, now) }); err != nil {
 		t.Fatal(err)
 	}
-	err = st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 1, "run4", due) })
+	err = st.Tx(func(tx *Tx) error { return tx.RecordAutomationOccurrence("r", "t", "j", 1, "run4", due, now) })
 	if !errors.Is(err, ErrConflict) {
 		t.Fatalf("stale update: %v", err)
 	}
 	j, err := st.GetAutomationJob("r", "t", "j")
 	if err != nil || j.RunID != "run3" || j.Occurrences != 2 || j.Launched {
 		t.Fatalf("%+v %v", j, err)
+	}
+	// The recording dispatcher holds the launch claim; others wait until it is stale.
+	claim := func(at time.Time) bool {
+		ok, err := st.ClaimAutomationLaunch("r", "t", "j", "run3", at, at.Add(-time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	if claim(now.Add(10 * time.Second)) {
+		t.Error("a fresh claim was taken over")
+	}
+	if !claim(now.Add(2 * time.Minute)) {
+		t.Error("a stale claim was not taken over")
+	}
+	if claim(now.Add(2*time.Minute + time.Second)) {
+		t.Error("two dispatchers hold the claim")
+	}
+	if err := st.ReleaseAutomationLaunch("r", "t", "j", "run3"); err != nil {
+		t.Fatal(err)
+	}
+	if !claim(now.Add(2*time.Minute + 2*time.Second)) {
+		t.Error("a released claim was not available")
 	}
 	if err := st.MarkAutomationLaunched("r", "t", "j", "run3"); err != nil {
 		t.Fatal(err)

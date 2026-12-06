@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -77,25 +78,31 @@ func cmdAutomate(args []string) error {
 	}
 	bind(sched)
 
+	// Ctrl+C stops scheduling: nothing more is recorded or launched, and
+	// runners that already started keep going.
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
 	switch sub {
 	case "list":
 		return automateList(sched)
 	case "once":
-		return automateOnce(sched)
+		return automateOnce(ctx, sched)
 	}
-	// watch: dispatch now and then every poll, until interrupted. Stopping
-	// the watcher stops future launches; runs it started keep going.
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
 	eprintf("watching %s every %s (ctrl+c stops scheduling; runs already started keep going)\n", filepath.Base(teamPath), *poll)
+	last := ""
 	for {
-		if s, err := load(); err != nil {
-			eprintf("crew: %v (keeping the last good configuration)\n", err)
-		} else if s.Check() == nil {
-			sched = bind(s)
-		}
-		if err := automateOnce(sched); err != nil && ctx.Err() == nil {
+		err := watchPass(ctx, func() (*runner.Scheduler, error) {
+			s, err := load()
+			if err != nil {
+				return nil, err
+			}
+			return bind(s), nil
+		}, automateOnce)
+		if msg := fmt.Sprint(err); err != nil && ctx.Err() == nil && msg != last {
 			eprintf("crew: %v\n", err)
+			last = msg
+		} else if err == nil {
+			last = ""
 		}
 		select {
 		case <-ctx.Done():
@@ -103,6 +110,23 @@ func cmdAutomate(args []string) error {
 		case <-time.After(*poll):
 		}
 	}
+}
+
+// watchPass rereads the team file and dispatches what is due. A file that no
+// longer loads or validates, or that now defines no jobs, schedules nothing:
+// the previous schedule is not kept.
+func watchPass(ctx context.Context, load func() (*runner.Scheduler, error), dispatch func(context.Context, *runner.Scheduler) error) error {
+	s, err := load()
+	if err != nil {
+		return fmt.Errorf("%v (nothing is scheduled until the team file loads)", err)
+	}
+	if len(s.Team.Automations) == 0 {
+		return errors.New("the team file defines no automations; nothing is scheduled")
+	}
+	if err := s.Check(); err != nil {
+		return fmt.Errorf("%v (nothing is scheduled until it is fixed)", err)
+	}
+	return dispatch(ctx, s)
 }
 
 func automateList(s *runner.Scheduler) error {
@@ -125,8 +149,8 @@ func automateList(s *runner.Scheduler) error {
 	return nil
 }
 
-func automateOnce(s *runner.Scheduler) error {
-	outs, err := s.Dispatch(context.Background())
+func automateOnce(ctx context.Context, s *runner.Scheduler) error {
+	outs, err := s.Dispatch(ctx)
 	if err != nil {
 		return err
 	}

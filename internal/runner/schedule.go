@@ -173,18 +173,26 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 		case err == nil && !run.Status.Terminal():
 			// The occurrence's run is unfinished. If its runner never started
 			// (a crash between recording and launching), start it now.
-			grace := s.RecoverAfter
-			if grace == 0 {
-				grace = 30 * time.Second
-			}
-			if !row.Launched && time.Since(row.UpdatedAt) >= grace {
-				if err := s.launch(row.RunID); err != nil {
-					return Outcome{Action: "failed", RunID: row.RunID, Err: fmt.Errorf("start the runner for %s: %w", row.RunID, err)}
+			// Only one dispatcher may start it: the claim is taken in the
+			// store, and one held by a dispatcher that died goes stale.
+			if !row.Launched {
+				grace := s.RecoverAfter
+				if grace <= 0 {
+					grace = time.Minute
 				}
-				if err := s.St.MarkAutomationLaunched(repo, team, name, row.RunID); err != nil {
+				if err := ctx.Err(); err != nil {
 					return Outcome{Action: "failed", RunID: row.RunID, Err: err}
 				}
-				return Outcome{Action: "recovered", RunID: row.RunID, Detail: "started the runner that never launched"}
+				claimed, err := s.St.ClaimAutomationLaunch(repo, team, name, row.RunID, now, now.Add(-grace))
+				if err != nil {
+					return Outcome{Action: "failed", RunID: row.RunID, Err: err}
+				}
+				if claimed {
+					if err := s.startRunner(repo, team, name, row.RunID); err != nil {
+						return Outcome{Action: "failed", RunID: row.RunID, Err: err}
+					}
+					return Outcome{Action: "recovered", RunID: row.RunID, Detail: "started the runner that never launched"}
+				}
 			}
 			return Outcome{Action: "waiting", RunID: row.RunID, Detail: fmt.Sprintf("run %s is still %s", row.RunID, run.Status)}
 		case err != nil && !errors.Is(err, store.ErrNotFound):
@@ -196,6 +204,9 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 	}
 	// A run is only worth preparing when the job is due and idle. Attach the
 	// files the task references, relative to the repository.
+	if err := ctx.Err(); err != nil { // stopped: record and launch nothing more
+		return Outcome{Action: "failed", Err: err}
+	}
 	docs, err := docref.Resolve(def.Task, s.Repo, s.Repo)
 	if err != nil {
 		return Outcome{Action: "failed", Err: err}
@@ -216,7 +227,7 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 		Planner: def.Planner, Source: "automation:" + name,
 		InTx: func(tx *store.Tx, run *model.Run) error {
 			runID = run.ID
-			return tx.RecordAutomationOccurrence(repo, team, name, observed, run.ID, next)
+			return tx.RecordAutomationOccurrence(repo, team, name, observed, run.ID, next, now)
 		},
 	})
 	if err != nil {
@@ -227,12 +238,21 @@ func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
 	}
 	runID = created.Run.ID
 	s.logf("job %s: run %s created", name, runID)
-	if err := s.launch(runID); err != nil {
-		// The occurrence is recorded; a later dispatch starts this same run.
-		return Outcome{Action: "failed", RunID: runID, Err: fmt.Errorf("start the runner for %s: %w", runID, err)}
-	}
-	if err := s.St.MarkAutomationLaunched(repo, team, name, runID); err != nil {
+	// The occurrence is recorded with this dispatcher holding the launch
+	// claim; if starting fails, a later dispatch starts this same run.
+	if err := s.startRunner(repo, team, name, runID); err != nil {
 		return Outcome{Action: "failed", RunID: runID, Err: err}
 	}
 	return Outcome{Action: "started", RunID: runID}
+}
+
+// startRunner starts the runner for a run whose launch claim the caller
+// holds, and records the launch. A failed start gives the claim up so the next
+// dispatch retries immediately.
+func (s *Scheduler) startRunner(repo, team, job, runID string) error {
+	if err := s.launch(runID); err != nil {
+		_ = s.St.ReleaseAutomationLaunch(repo, team, job, runID)
+		return fmt.Errorf("start the runner for %s: %w", runID, err)
+	}
+	return s.St.MarkAutomationLaunched(repo, team, job, runID)
 }

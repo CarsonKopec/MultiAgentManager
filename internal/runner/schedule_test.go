@@ -306,6 +306,64 @@ func TestLaunchFailureRecoversTheSameRun(t *testing.T) {
 	}
 }
 
+// A dispatcher that died after recording an occurrence leaves an unlaunched
+// run holding a launch claim. Once the claim is stale, competing dispatchers
+// start its runner exactly once.
+func TestCompetingRecoveriesLaunchOnce(t *testing.T) {
+	h := newSched(t, companyYAML)
+	s := h.scheduler(h.st)
+	repo, team := s.key()
+	def := h.team.Automations["engineering"]
+	created, err := CreateRun(context.Background(), h.st, h.home, CreateOptions{Repo: h.repo, Goal: def.Task, Team: h.team, Planner: def.Planner, Source: "automation:engineering",
+		InTx: func(tx *store.Tx, run *model.Run) error {
+			return tx.RecordAutomationOccurrence(repo, team, "engineering", 0, run.ID, h.clk.now().Add(30*time.Minute), h.clk.now())
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The claim is fresh: the dispatcher may still be starting it.
+	if o := h.dispatch(s)["engineering"]; o.Action != "waiting" || o.RunID != created.Run.ID {
+		t.Fatalf("%+v", o)
+	}
+	h.clk.add(2 * time.Minute)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		st, err := OpenStore(h.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = h.scheduler(st).Dispatch(context.Background())
+		}()
+	}
+	wg.Wait()
+	n := 0
+	for _, id := range h.launched {
+		if id == created.Run.ID {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("the unlaunched run was launched %d times: %v", n, h.launched)
+	}
+}
+
+// Stopping the dispatcher (a cancelled context) records and launches nothing more.
+func TestCancelledDispatchStartsNothing(t *testing.T) {
+	h := newSched(t, companyYAML)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := h.scheduler(h.st).Dispatch(ctx); err == nil {
+		t.Error("a cancelled dispatch succeeded")
+	}
+	if len(h.runs()) != 0 || len(h.launched) != 0 {
+		t.Errorf("%d runs, %d launches", len(h.runs()), len(h.launched))
+	}
+}
+
 func TestUnfinishedRunHoldsOnlyItsJob(t *testing.T) {
 	for _, state := range []model.RunStatus{model.RunPaused, model.RunBlocked, model.RunRunning} {
 		t.Run(string(state), func(t *testing.T) {
@@ -382,6 +440,8 @@ func TestInvalidJobsFailBeforeAnyWork(t *testing.T) {
 		"interval": strings.Replace(companyYAML, "interval_minutes: 60", "interval_minutes: 0", 1),
 		"task":     strings.Replace(companyYAML, `task: "Implement the next backlog item and write release notes"`, `task: ""`, 1),
 		"delegate": strings.Replace(companyYAML, "human_question_agent: operations", "human_question_agent: ghost", 1),
+		"overflow": strings.Replace(companyYAML, "interval_minutes: 60", "interval_minutes: 9007199254740992", 1),
+		"review planner": strings.Replace(companyYAML, "    script: brief\n", "    script: brief\n    permissions: review\n", 1),
 		"profile":  strings.Replace(companyYAML, "human_question_agent: operations", "human_question_agent: developer", 1),
 	} {
 		t.Run(name, func(t *testing.T) {

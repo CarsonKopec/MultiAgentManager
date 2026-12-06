@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"crew/internal/ids"
 	"crew/internal/model"
@@ -344,23 +345,45 @@ func (c *Coordinator) Escalate(by, questionID, reason, key string) (*model.Quest
 	return out, err
 }
 
+// maxEscalationBytes bounds each part (reason, question) quoted in the
+// notice that an escalation sends the human.
+const maxEscalationBytes = 8 << 10
+
+func clipUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "… (shortened)"
+}
+
 // escalate hands an open delegated question to the human. Callers hold the
 // transaction, so concurrent replies and escalations resolve to one outcome.
 func (t *Txn) escalate(q *model.Question, reason, actor string) (*model.Question, error) {
-	deadline := time.Now().Add(time.Duration(t.c.Cfg.Limits.QuestionTimeoutMinutes) * time.Minute).UTC()
-	reason = t.c.Red.String(reason)
-	if err := t.EscalateQuestion(q.ID, reason, deadline); err != nil {
+	// Check the question as it is in this transaction before writing anything,
+	// so nothing is half done.
+	cur, err := t.GetQuestion(q.ID)
+	if err != nil || cur.Status != model.QuestionOpen || cur.Escalated || cur.RoutedFrom == "" || cur.Addressee == model.HumanName {
 		return nil, fmt.Errorf("question %s can no longer be escalated", q.ID)
+	}
+	deadline := time.Now().Add(time.Duration(t.c.Cfg.Limits.QuestionTimeoutMinutes) * time.Minute).UTC()
+	reason = clipUTF8(t.c.Red.String(reason), maxEscalationBytes)
+	// The full question stays on its record; the notice quotes a bounded part
+	// so it always fits a message.
+	body := fmt.Sprintf("Question %s from %s needs a human decision (returned by %s): %s\n\nQuestion: %s", q.ID, q.Asker, actor, reason, clipUTF8(q.Text, maxEscalationBytes))
+	if _, _, err := t.postMessage(&model.Message{TaskID: q.TaskID, Sender: actor, Recipient: model.HumanName, Type: model.MsgMessage,
+		Body: body, QuestionID: q.ID, IdempotencyKey: "escalate-" + q.ID}); err != nil {
+		return nil, err
+	}
+	if err := t.EscalateQuestion(q.ID, reason, deadline); err != nil {
+		return nil, err
 	}
 	if err := t.DropDelivery(t.c.RunID, q.MessageID, t.c.delegate()); err != nil {
 		return nil, err
 	}
 	q.Addressee, q.Escalated, q.EscalationReason, q.Deadline = model.HumanName, true, reason, &deadline
-	body := fmt.Sprintf("Question %s from %s needs a human decision (returned by %s): %s\n\nQuestion: %s", q.ID, q.Asker, actor, reason, q.Text)
-	if _, _, err := t.postMessage(&model.Message{TaskID: q.TaskID, Sender: actor, Recipient: model.HumanName, Type: model.MsgMessage,
-		Body: body, QuestionID: q.ID, IdempotencyKey: "escalate-" + q.ID}); err != nil {
-		return nil, err
-	}
 	t.Emit(model.EvQuestion, q.TaskID, "", actor, fmt.Sprintf("%s returned %s to the human: %s", actor, q.ID, firstLine(reason, 140)), q)
 	return q, nil
 }

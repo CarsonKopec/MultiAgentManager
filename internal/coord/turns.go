@@ -664,6 +664,20 @@ func (c *Coordinator) DelegatePending() bool {
 	return false
 }
 
+// WaitDeferred reports whether an idle run is only waiting for an agent: one
+// is waiting out a usage limit, or a question is with the delegate. When the
+// team delegates its questions, a question that already reached the operator
+// or a pending approval is actionable now, so it is reported instead of being
+// held back by an agent's wait (a delegate that is itself limited, say).
+func (c *Coordinator) WaitDeferred() bool {
+	if c.delegate() != "" {
+		if q, a := c.WaitingForHuman(); q+a > 0 {
+			return false
+		}
+	}
+	return c.LimitPending() || c.DelegatePending()
+}
+
 // WaitingForHuman reports open human questions and pending approvals.
 func (c *Coordinator) WaitingForHuman() (questions, approvals int) {
 	qs, _ := c.St.ListQuestions(c.RunID, true)

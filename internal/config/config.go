@@ -109,6 +109,32 @@ type Automation struct {
 	Planner         string `yaml:"planner,omitempty" json:"planner,omitempty"`
 }
 
+// MaxIntervalMinutes bounds a job's interval (ten years), well inside what a
+// time.Duration can hold.
+const MaxIntervalMinutes = 5256000
+
+// DefaultPlanner is the planner agent that plans a run when none is named:
+// the first one with the plan profile that is not the agent answering the
+// human's questions, else the first with the plan profile, else the first
+// planner. It is "" when there is no planner at all; automations need a
+// plan-profile planner.
+func (t *Team) DefaultPlanner() string {
+	first := ""
+	for _, n := range t.AgentOrder {
+		a := t.Agents[n]
+		if a == nil || a.Role != RolePlanner || a.Permissions != PermPlan {
+			continue
+		}
+		if n != t.Workflow.HumanQuestionAgent {
+			return n
+		}
+		if first == "" {
+			first = n
+		}
+	}
+	return first
+}
+
 // AutomationNames returns the job names in sorted order.
 func (t *Team) AutomationNames() []string { return sortedKeys(t.Automations) }
 
@@ -653,13 +679,15 @@ func (t *Team) Validate() error {
 		if strings.TrimSpace(j.Task) == "" {
 			add("%s.task: a task description is required", where)
 		}
-		if j.IntervalMinutes < 1 {
-			add("%s.interval_minutes: must be a positive number of minutes (got %d)", where, j.IntervalMinutes)
+		if j.IntervalMinutes < 1 || j.IntervalMinutes > MaxIntervalMinutes {
+			add("%s.interval_minutes: must be between 1 and %d minutes (got %d)", where, MaxIntervalMinutes, j.IntervalMinutes)
 		}
 		if j.Planner != "" {
-			if a := t.Agents[j.Planner]; a == nil || a.Role != RolePlanner {
-				add("%s.planner: %q is not a planner agent", where, j.Planner)
+			if a := t.Agents[j.Planner]; a == nil || a.Role != RolePlanner || a.Permissions != PermPlan {
+				add("%s.planner: %q is not a planner agent with the plan permission profile", where, j.Planner)
 			}
+		} else if t.DefaultPlanner() == "" {
+			add("%s.planner: no planner agent has the plan permission profile to plan this job", where)
 		}
 	}
 	switch t.Workflow.ReviewQuorum {

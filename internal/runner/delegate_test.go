@@ -312,6 +312,118 @@ func TestDelegationLeavesApprovalsToTheApprovalPath(t *testing.T) {
 	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
 }
 
+// A question at the message size limit can still be escalated, explicitly and
+// by the coordinator, and keeps its full text on the same id.
+func TestEscalationOfAQuestionAtTheSizeLimit(t *testing.T) {
+	h := openOnly(t, delegateTeam(t, true, nil, ""))
+	c := h.r.C
+	text := strings.Repeat("q", 32<<10)
+	q, _, err := c.Ask("developer", model.HumanName, rootTask(h), "", "", text, "big1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Escalate("operations", q.ID, strings.Repeat("r", 20<<10), "k"); err != nil {
+		t.Fatalf("explicit escalation: %v", err)
+	}
+	got, _ := h.st.GetQuestion(q.ID)
+	if len(got.Text) != len(text) || got.Addressee != model.HumanName || !got.Escalated {
+		t.Fatalf("question %d bytes: %+v", len(got.Text), got)
+	}
+	// The timeout path commits the reassignment together with its notice.
+	c.Cfg.Limits.QuestionTimeoutMinutes = -1
+	q2, _, err := c.Ask("reviewer", model.HumanName, rootTask(h), "", "", text, "big2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Cfg.Limits.QuestionTimeoutMinutes = 30
+	c.Tick(0)
+	got, _ = h.st.GetQuestion(q2.ID)
+	if !got.Escalated || got.Addressee != model.HumanName {
+		t.Fatalf("timeout escalation: %+v", got)
+	}
+	notices := 0
+	msgs, _ := h.st.ListRunMessages(h.run.ID)
+	for _, m := range msgs {
+		if m.Type == model.MsgMessage && m.Recipient == model.HumanName && (m.QuestionID == q.ID || m.QuestionID == q2.ID) {
+			notices++
+		}
+	}
+	if notices != 2 {
+		t.Errorf("%d escalation notices, want 2", notices)
+	}
+}
+
+// When the operator answers while the delegate's turn is running, the
+// acknowledged delivery is retired: a failed or interrupted turn does not
+// requeue the resolved question.
+func TestResolvedQuestionIsNotRequeuedAfterAnInterruptedTurn(t *testing.T) {
+	h := openOnly(t, delegateTeam(t, true, nil, ""))
+	c := h.r.C
+	q, _, err := c.Ask("developer", model.HumanName, rootTask(h), "", "", "Which heading?", "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pend, _ := h.st.PendingDeliveries(h.run.ID, "operations")
+	if len(pend) != 1 {
+		t.Fatalf("%d pending", len(pend))
+	}
+	if err := h.st.MarkDelivered(h.run.ID, "operations", "turn-x", pend[0].InboxSeq); err != nil { // delivered into a running turn
+		t.Fatal(err)
+	}
+	if _, err := c.Reply(model.HumanName, q.ID, "Use this heading", "k"); err != nil {
+		t.Fatal(err)
+	}
+	// The turn is interrupted: its deliveries go back to the inbox.
+	if _, err := h.st.RequeueDeliveries(h.run.ID, "turn-x"); err != nil {
+		t.Fatal(err)
+	}
+	if pend, _ = h.st.PendingDeliveries(h.run.ID, "operations"); len(pend) != 0 {
+		t.Errorf("the resolved question is back in the delegate's inbox: %d pending", len(pend))
+	}
+}
+
+// With delegation, a question or approval that needs the operator is reported
+// even while a delegate holds another question.
+func TestPendingDecisionsAreNotHeldBackByTheDelegate(t *testing.T) {
+	h := openOnly(t, delegateTeam(t, true, nil, ""))
+	c := h.r.C
+	if _, _, err := c.Ask("developer", model.HumanName, rootTask(h), "", "", "Which heading?", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if !c.DelegatePending() || !c.WaitDeferred() {
+		t.Fatal("a delegated question should defer the idle report")
+	}
+	// A question that reached the operator (the delegate itself asked).
+	if _, _, err := c.Ask("operations", model.HumanName, rootTask(h), "", "", "Budget?", "b"); err != nil {
+		t.Fatal(err)
+	}
+	if c.WaitDeferred() {
+		t.Error("an operator question is held back by the delegate's question")
+	}
+	// A pending approval, with the operator question answered.
+	team := delegateTeam(t, true, nil, "")
+	on := true
+	team.Workflow.ApprovePlan = &on
+	h2 := start(t, team, "Add a status flag")
+	h2.waitFor("plan approval", 30*time.Second, func() bool { return h2.pendingApproval(model.ApprovePlan) != nil })
+	h2.stop()
+	r2, err := Open(Options{Home: h2.home, RunID: h2.run.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r2.St.Close()
+	tasks, _ := r2.St.ListTasks(h2.run.ID)
+	if _, _, err := r2.C.Ask("developer", model.HumanName, tasks[0].ID, "", "", "Which heading?", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if !r2.C.DelegatePending() {
+		t.Fatal("not delegated")
+	}
+	if r2.C.WaitDeferred() {
+		t.Error("a pending approval is held back by the delegate's question")
+	}
+}
+
 func mustAgent(t *testing.T, h *harness, name string) *model.Agent {
 	t.Helper()
 	a, err := h.st.GetAgentByName(h.run.ID, name)

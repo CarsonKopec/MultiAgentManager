@@ -343,6 +343,7 @@ export class RunPanels implements vscode.Disposable {
       resume: "crew.resume",
       cancel: "crew.cancel",
       extend: "crew.extend",
+      apply: "crew.apply",
       ciLog: "crew.showCILog",
     };
     if (m.cmd && simple[m.cmd]) {

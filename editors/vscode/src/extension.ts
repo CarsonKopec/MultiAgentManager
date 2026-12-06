@@ -735,6 +735,19 @@ export function activate(ctx: vscode.ExtensionContext): void {
     await state.afterAction(run);
   });
 
+  reg("crew.apply", async (n?: Node) => {
+    const run = await pickRun(n, (r) => isTerminal(r.status));
+    if (!run) {
+      return;
+    }
+    try {
+      const st = await state.client.apply(run);
+      void vscode.window.showInformationMessage(`crew: applied ${shortRev(st.commit)} to ${st.branch ? `${st.branch} in ` : ""}${st.repo}.`);
+    } finally {
+      await state.afterAction(run);
+    }
+  });
+
   reg("crew.copyId", async (n?: Node) => {
     const id = n?.kind === "task" ? n.task : n?.run;
     if (id) {

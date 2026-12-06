@@ -76,7 +76,7 @@ func TestRemoveRunKeepsTheAnswer(t *testing.T) {
 // unless DeleteBranch says otherwise; a run a runner serves is never
 // removed, and an unfinished one only when asked.
 func TestRemoveRunGuardsWork(t *testing.T) {
-	h := start(t, mockTeam(t, "workflow:\n  approve_plan: false\n", nil), "Add a CREW_MOCK.md file")
+	h := start(t, mockTeam(t, "workflow:\n  approve_plan: false\n  apply: off\n", nil), "Add a CREW_MOCK.md file")
 	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
 	h.stop()
 	res, err := h.remove(RemoveOptions{})

@@ -137,3 +137,25 @@ func TestEditWritesUnlimited(t *testing.T) {
 		t.Fatalf("edited file does not load as unlimited: %v", err)
 	}
 }
+
+// workflow.apply is auto unless the work goes to a pull request, and only
+// auto or off are accepted.
+func TestApplyDefault(t *testing.T) {
+	team, err := Parse([]byte(mockAgents), "apply")
+	if err != nil || team.Workflow.Apply != ApplyAuto || team.Sources["workflow.apply"] != "default" {
+		t.Fatalf("apply = %q (%s), %v", team.Workflow.Apply, team.Sources["workflow.apply"], err)
+	}
+	if err := team.Override("workflow.draft_pull_request", "true"); err != nil || team.Workflow.Apply != ApplyOff {
+		t.Fatalf("with a pull request, apply = %q, %v", team.Workflow.Apply, err)
+	}
+	pr, err := Parse([]byte(mockAgents+"workflow:\n  draft_pull_request: true\n  apply: auto\n"), "both")
+	if err != nil || pr.Workflow.Apply != ApplyAuto {
+		t.Fatalf("an explicit apply: auto stays: %q, %v", pr.Workflow.Apply, err)
+	}
+	if _, err := Parse([]byte(mockAgents+"workflow:\n  apply: sometimes\n"), "bad"); err == nil || !strings.Contains(err.Error(), "workflow.apply") {
+		t.Fatalf("apply: sometimes: %v", err)
+	}
+	if !strings.Contains(team.Effective(), "workflow.apply") {
+		t.Error("crew config should show workflow.apply")
+	}
+}

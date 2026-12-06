@@ -89,6 +89,7 @@
       { "command": "crew.resume", "title": "Resume Run", "category": "crew", "icon": "$(debug-start)" },
       { "command": "crew.cancel", "title": "Cancel Run…", "category": "crew", "icon": "$(debug-stop)" },
       { "command": "crew.deleteRun", "title": "Delete Run…", "category": "crew", "icon": "$(trash)" },
+      { "command": "crew.apply", "title": "Apply Work to the Repository", "category": "crew", "icon": "$(git-merge)" },
       { "command": "crew.retry", "title": "Retry Task", "category": "crew", "icon": "$(debug-restart)" },
       { "command": "crew.reassign", "title": "Reassign Task…", "category": "crew" },
       { "command": "crew.extend", "title": "Extend Limits…", "category": "crew" },
@@ -123,6 +124,7 @@
         { "command": "crew.resume", "when": "viewItem =~ /^run\\.active\\.(paused|blocked|interrupted)$/", "group": "3_control@1" },
         { "command": "crew.extend", "when": "viewItem =~ /^run\\.active/", "group": "3_control@2" },
         { "command": "crew.cancel", "when": "viewItem =~ /^run\\.active/", "group": "3_control@3" },
+        { "command": "crew.apply", "when": "viewItem =~ /^run\\.done/", "group": "3_control@3" },
         { "command": "crew.deleteRun", "when": "viewItem =~ /^run\\.done/", "group": "3_control@4" },
         { "command": "crew.copyId", "when": "viewItem =~ /^run\\./", "group": "9_copy@1" },
 

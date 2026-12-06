@@ -541,6 +541,8 @@ const (
 	EvCI               = "ci.status"
 	EvWorkspace        = "workspace.state"
 	EvLimit            = "limit.reached"
+	EvApplied          = "run.applied"      // approved work merged into the operator's repository
+	EvApplyFailed      = "run.apply_failed" // the merge changed nothing; the payload says why
 	EvLog              = "log"
 )
 

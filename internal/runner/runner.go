@@ -253,9 +253,12 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			continue
 		case model.RunCompleted, model.RunFailed, model.RunCancelled:
-			if r.activeCount() == 0 {
+			if r.activeCount() == 0 && r.C.ActiveOperations() == 0 {
 				// Give attached clients a moment to receive the final events.
 				time.Sleep(1500 * time.Millisecond)
+				if r.C.ActiveOperations() > 0 {
+					continue // applying the work to the repository
+				}
 				r.shutdown()
 				return nil
 			}
@@ -353,7 +356,8 @@ func (r *Runner) shutdown() {
 	r.cancelAll()
 	r.C.CancelOperations()
 	deadline := time.Now().Add(20 * time.Second)
-	for r.activeCount() > 0 && time.Now().Before(deadline) {
+	// A merge into the operator's repository is not cancelled; it finishes.
+	for (r.activeCount() > 0 || r.C.ActiveOperations() > 0) && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	_ = os.Remove(filepath.Join(r.RunDir, "runner.json"))

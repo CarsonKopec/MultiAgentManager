@@ -21,6 +21,7 @@
         "approve_plan": { "type": "boolean", "default": true },
         "answer_questions": { "type": "boolean", "default": true, "description": "The planner answers questions (information, analysis, advice) itself; a reviewer checks the answer once and their findings are added as notes, with no revision round." },
         "draft_pull_request": { "type": "boolean", "default": false },
+        "apply": { "enum": ["auto", "off"], "description": "auto: when a run completes, merge its approved work into the branch checked out in the repository, so the files are in your folder; off: leave it on the run's branch until you apply it (crew apply, or Apply on the run page). Default auto, or off with draft_pull_request." },
         "approve_publication": { "type": "boolean", "default": true },
         "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
         "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." },

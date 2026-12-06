@@ -103,7 +103,7 @@ export interface RunPageOptions {
 /** The run dashboard's content (the part inside <main>). */
 export function runPage(s: Snapshot, opts: RunPageOptions): string {
   const now = opts.now ?? Date.now();
-  return [hero(s, opts, now), pipelineSteps(s), decisions(s, now), `<div class="grid">`, tasksCard(s), ciCard(s, now), usageCard(s, now), agentsCard(s), `</div>`].join("\n");
+  return [hero(s, opts, now), pipelineSteps(s), decisions(s, now), applyCard(s, now), `<div class="grid">`, tasksCard(s), ciCard(s, now), usageCard(s, now), agentsCard(s), `</div>`].join("\n");
 }
 
 function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
@@ -242,6 +242,48 @@ function taskRow(s: Snapshot, t: Task): string {
     ${diff}
     <span class="pill small tone-${tone}">${esc(t.state.replace(/_/g, " "))}</span>
   </div>`;
+}
+
+const APPLY_HINT: Record<string, string> = {
+  detached: "Check out the branch the work should go into, then apply.",
+  busy: "Finish or abort the merge or rebase in progress, then apply.",
+  local_changes: "Commit, stash or move these files, then apply:",
+  conflict: "These files changed on your branch too. Merge the run's branch by hand, or apply after resolving:",
+};
+
+/**
+ * Where a finished run's approved work is: in the operator's folder, or
+ * waiting for Apply (with the reason when the last try changed nothing).
+ */
+export function applyCard(s: Snapshot, now = Date.now()): string {
+  const a = s.apply;
+  if (!a) {
+    return "";
+  }
+  const commit = `<code>${esc(shortRev(a.commit))}</code>`;
+  const repo = `<code title="${esc(a.repo)}">${esc(a.repo)}</code>`;
+  const into = a.branch ? `<code>${esc(a.branch)}</code> in ${repo}` : repo;
+  if (a.state === "applied") {
+    const who = a.actor === "coordinator" ? "Applied when the run completed" : a.actor ? `Applied by ${esc(a.actor)}` : "Merged";
+    const when = a.at ? ` ${esc(ago(a.at, now))}` : "";
+    return `<section class="card apply">
+  <h2>Work applied to your folder<span class="grow"></span>${pill("applied", "good", "✓")}</h2>
+  <p>${who}${when}: ${commit} is on ${into}${a.fast_forward ? " (fast-forward)" : ""}.</p>
+</section>`;
+  }
+  const failed = a.state === "failed";
+  const files = (a.files ?? []).slice(0, 12).map((f) => `<li><code>${esc(f)}</code></li>`).join("");
+  const more = (a.files ?? []).length > 12 ? `<li class="muted">and ${(a.files ?? []).length - 12} more</li>` : "";
+  const why = failed
+    ? `<p class="reason tone-bad">${esc(a.message || "The last attempt to apply the work changed nothing.")}</p>${a.reason && APPLY_HINT[a.reason] ? `<p class="muted small">${esc(APPLY_HINT[a.reason])}</p>` : ""}${files ? `<ul class="files">${files}${more}</ul>` : ""}`
+    : "";
+  const target = a.branch ? `Apply merges it into ${into}.` : `${repo} has no branch checked out; check one out to apply the work.`;
+  return `<section class="card ${failed ? "attention" : "apply"}">
+  <h2>${failed ? "The work is not in your folder yet" : "Approved work, ready to apply"}<span class="grow"></span>${failed ? pill("not applied", "bad", "!") : pill("ready", "active", "○")}</h2>
+  <p>The reviewed work (${commit}) is on the run's branch <code>${esc(s.run.branch)}</code>. ${target}</p>
+  ${why}
+  <div class="toolbar">${button(failed ? "Try again" : "Apply to my folder", "apply", { kind: "primary", title: "Merge the approved work into the branch checked out in your folder" })}${button("Changes", "diff", { kind: "ghost", title: "Show the run's changes" })}</div>
+</section>`;
 }
 
 /** The CI card: the pull request's checks and CodeRabbit's comments. */
@@ -417,6 +459,7 @@ function teamSections(info: TeamInfo): Section[] {
         { path: ["workflow", "checks"], label: "Checks", kind: "list", help: "Commands every candidate must pass, one per line (for example go test ./...)." },
         { path: ["workflow", "require_checks"], label: "Require passing checks", kind: "bool", help: "Reviewers can approve only after the checks pass." },
         { path: ["workflow", "review_quorum"], label: "Review quorum", kind: "enum", choices: c.review_quorum, help: "With several reviewers: how many must approve." },
+        { path: ["workflow", "apply"], label: "Apply approved work", kind: "enum", choices: c.apply ?? ["auto", "off"], help: "auto: when a run completes, merge its work into the branch checked out in this folder · off: leave it on the run's branch until you press Apply. Default: auto, or off with a draft pull request." },
         { path: ["workflow", "draft_pull_request"], label: "Open a draft pull request", kind: "bool", help: "Push the branch and open a draft pull request once the work is approved." },
         { path: ["workflow", "approve_publication"], label: "Approve publishing", kind: "bool", help: "Ask before pushing or opening the pull request." },
       ],

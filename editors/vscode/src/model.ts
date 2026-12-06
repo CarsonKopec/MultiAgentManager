@@ -185,6 +185,29 @@ export interface Snapshot {
   now: string;
   /** The time the run's limit counts: paused and waiting time left out. */
   elapsed_ms?: number;
+  /** A finished run's approved work and whether the repository has it. */
+  apply?: ApplyState | null;
+}
+
+/**
+ * A finished run's approved work: ready to apply, applied (the branch
+ * checked out in the repository has it), or failed (the last attempt
+ * changed nothing; reason and message say why).
+ */
+export interface ApplyState {
+  state: "ready" | "applied" | "failed";
+  commit: string;
+  repo: string;
+  /** The branch it went into, or would go into (the one checked out). */
+  branch?: string;
+  fast_forward?: boolean;
+  /** detached | busy | local_changes | conflict */
+  reason?: string;
+  message?: string;
+  files?: string[] | null;
+  /** Who applied it: "coordinator" when the run applied it on completion. */
+  actor?: string;
+  at?: string;
 }
 
 // ---- CI on the published pull request ---------------------------------------
@@ -383,6 +406,8 @@ export interface TeamChoices {
   data_policy: string[];
   review_quorum: string[];
   on_failure: string[];
+  /** workflow.apply; absent from crew versions before it. */
+  apply?: string[];
   coderabbit: string[];
   gate: string[];
   mode: string[];

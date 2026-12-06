@@ -30,6 +30,9 @@ type Snapshot struct {
 	// ElapsedMS is the time limits.max_run_minutes counts (see
 	// model.Run.Elapsed): paused and waiting time are left out.
 	ElapsedMS int64 `json:"elapsed_ms"`
+	// Apply: a finished run's approved work and whether the operator's
+	// repository has it.
+	Apply *ApplyState `json:"apply,omitempty"`
 }
 
 // BuildSnapshot reads the current state of a run from the store.
@@ -48,6 +51,7 @@ func BuildSnapshot(q *store.Q, runID string) (*Snapshot, error) {
 	s.Checks, _ = q.ListChecks(runID)
 	s.Reviews, _ = q.ListReviews(runID)
 	s.CI = LatestCI(q, runID)
+	s.Apply = LatestApply(q, s.Run, s.Tasks)
 	var cfg struct {
 		DataPolicy string `json:"data_policy"`
 		Execution  struct {

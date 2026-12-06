@@ -52,6 +52,12 @@ const (
 	PermReview  = "review"
 )
 
+// workflow.apply: what happens to a run's approved work.
+const (
+	ApplyAuto = "auto" // merge it into the branch checked out in the repository
+	ApplyOff  = "off"  // leave it on the run's branch until the operator applies it
+)
+
 const (
 	PolicyMixed     = "mixed"
 	PolicyLocalOnly = "local_only"
@@ -105,8 +111,14 @@ type Workflow struct {
 	// analysis, advice) itself instead of planning a report for the
 	// developer. A reviewer checks the answer once and their findings are
 	// added to it as notes.
-	AnswerQuestions    *bool    `yaml:"answer_questions,omitempty" json:"answer_questions"`
-	DraftPullRequest   bool     `yaml:"draft_pull_request,omitempty" json:"draft_pull_request"`
+	AnswerQuestions  *bool `yaml:"answer_questions,omitempty" json:"answer_questions"`
+	DraftPullRequest bool  `yaml:"draft_pull_request,omitempty" json:"draft_pull_request"`
+	// Apply: auto merges the run's approved work into the branch checked out
+	// in the repository when the run completes, so the files land in the
+	// operator's folder; off leaves it on the run's branch (crew apply, or
+	// Apply on the run page, merges it later). The default is auto, or off
+	// when draft_pull_request is on.
+	Apply              string   `yaml:"apply,omitempty" json:"apply,omitempty"`
 	ApprovePublication *bool    `yaml:"approve_publication,omitempty" json:"approve_publication"`
 	Checks             []string `yaml:"checks,omitempty" json:"checks,omitempty"`
 	// ReviewQuorum decides a review panel (several reviewer agents):
@@ -313,6 +325,10 @@ func (t *Team) ApplyDefaults() {
 		t.Workflow.RequireChecks = boolp(true)
 		t.setDefault("workflow.require_checks")
 	}
+	if t.Workflow.Apply == "" {
+		t.Workflow.Apply = t.defaultApply()
+		t.setDefault("workflow.apply")
+	}
 	ci := &t.Workflow.CI
 	if ci.Watch == nil {
 		ci.Watch = boolp(true)
@@ -477,6 +493,11 @@ func (t *Team) Override(key, value string) error {
 		t.DataPolicy = value
 	case "workflow.draft_pull_request":
 		t.Workflow.DraftPullRequest = value == "true"
+		if t.Sources["workflow.apply"] == "default" {
+			t.Workflow.Apply = t.defaultApply()
+		}
+	case "workflow.apply":
+		t.Workflow.Apply = value
 	case "workflow.approve_plan":
 		t.Workflow.ApprovePlan = boolp(value == "true")
 	default:
@@ -484,6 +505,15 @@ func (t *Team) Override(key, value string) error {
 	}
 	t.Sources[key] = "flag"
 	return t.Validate()
+}
+
+// defaultApply: work that goes to a pull request stays off the operator's
+// branch unless they ask for both.
+func (t *Team) defaultApply() string {
+	if t.Workflow.DraftPullRequest {
+		return ApplyOff
+	}
+	return ApplyAuto
 }
 
 func sortedKeys[V any](m map[string]V) []string {
@@ -622,6 +652,11 @@ func (t *Team) Validate() error {
 	case "all", "majority", "any":
 	default:
 		add("workflow.review_quorum must be all, majority or any (got %q)", t.Workflow.ReviewQuorum)
+	}
+	switch t.Workflow.Apply {
+	case ApplyAuto, ApplyOff:
+	default:
+		add("workflow.apply must be auto or off (got %q)", t.Workflow.Apply)
 	}
 	ci := t.Workflow.CI
 	switch ci.OnFailure {
@@ -869,6 +904,11 @@ func (t *Team) Effective() string {
 	line("workflow.approve_plan", *t.Workflow.ApprovePlan)
 	line("workflow.answer_questions", *t.Workflow.AnswerQuestions)
 	line("workflow.draft_pull_request", t.Workflow.DraftPullRequest)
+	if t.Workflow.Apply == "" {
+		line("workflow.apply", ApplyOff+" (the run started before workflow.apply existed)")
+	} else {
+		line("workflow.apply", t.Workflow.Apply)
+	}
 	line("workflow.approve_publication", *t.Workflow.ApprovePublication)
 	line("workflow.require_checks", *t.Workflow.RequireChecks)
 	if n := len(t.AgentsByRole(RoleReviewer)); n > 1 {

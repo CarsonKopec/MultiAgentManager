@@ -7,6 +7,7 @@ import { EventEmitter } from "node:events";
 import * as readline from "node:readline";
 import type {
   AgentEvent,
+  ApplyState,
   Artifact,
   DiffView,
   RemovedRun,
@@ -286,6 +287,11 @@ export class CrewClient extends EventEmitter {
 
   extend(run: string, turns: number, minutes: number, revisions: number, costUSD = 0): Promise<void> {
     return this.request("extend", { run, turns, minutes, revisions, cost_usd: costUSD });
+  }
+
+  /** Merges a finished run's approved work into the branch checked out in its repository. */
+  apply(run: string): Promise<ApplyState> {
+    return this.request("apply", { run });
   }
 
   /** The repository's team file with its effective values. */

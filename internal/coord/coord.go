@@ -53,6 +53,8 @@ type Coordinator struct {
 
 	ciMu     sync.Mutex  // one CI watcher at a time
 	ciActive atomic.Bool // a CI watcher is running
+
+	applyMu sync.Mutex // one merge into the operator's repository at a time
 }
 
 // New builds a coordinator for a run loaded from the store.

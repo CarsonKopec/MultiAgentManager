@@ -215,6 +215,7 @@ func (t *Txn) finishRun(st model.RunStatus, reason string) error {
 		return err
 	}
 	t.Emit(model.EvRunStatus, "", "", "coordinator", fmt.Sprintf("run %s: %s", st, reason), map[string]any{"status": st, "reason": reason})
+	t.applyOnFinish(st)
 	agents, _ := t.ListAgents(t.c.RunID)
 	for _, a := range agents {
 		if a.State != model.AgentRunning {

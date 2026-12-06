@@ -1,10 +1,11 @@
 // Operator commands that act on a run (also available in the TUI): pause,
-// resume, cancel, inbox, reply, approve, message, task, retry, reassign and
-// extend.
+// resume, cancel, inbox, reply, approve, message, task, retry, reassign,
+// extend and apply.
 
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"math"
@@ -348,4 +349,35 @@ func cmdTaskOp(cmd string, args []string) error {
 		eprintf("%s recorded\n", cmd)
 	}
 	return err
+}
+
+// cmdApply merges a run's approved work into the branch checked out in its
+// repository.
+func cmdApply(args []string) error {
+	fs := flag.NewFlagSet("apply", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageErr("usage: crew apply <run-id> [--json]")
+	}
+	var st *coord.ApplyState
+	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
+		return call("apply", nil, &st)
+	}, func(c *coord.Coordinator) error {
+		var err error
+		st, err = c.ApplyToRepo(context.Background(), model.HumanName)
+		return err
+	})
+	if *asJSON && err == nil {
+		printJSON(st)
+		return nil
+	}
+	if err != nil {
+		return &exitErr{code: exitFailure, msg: coord.ApplyMessage(st, err)}
+	}
+	fmt.Println(coord.ApplyMessage(st, nil))
+	return nil
 }

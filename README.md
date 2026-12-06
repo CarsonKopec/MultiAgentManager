@@ -38,6 +38,20 @@ When the planner does write a plan whose deliverable is a written report, the de
 
 Answers and reports appear in the task's conversation. `crew status <run>` lists the reviewed file, and `crew run --headless` prints it at the end.
 
+### Getting the work into your folder
+
+The agents never edit your folder: they work on the run's own branch (`crew/<run>`) in a worktree under `.crew/runs/<run>`. When the run completes, crew merges the approved work into the branch you have checked out, so the files appear in your folder. It fast-forwards when your branch has not moved since the run started, and otherwise makes a merge commit. Your own commits stay, and repository hooks do not run.
+
+crew changes nothing and tells you why when:
+
+- you have uncommitted changes, or untracked files, that the work would overwrite (commit, stash or move them);
+- the work conflicts with commits made on your branch since the run started (merge `crew/<run>` by hand);
+- no branch is checked out, or a merge or rebase is in progress.
+
+The run still completes. Its page shows **The work is not in your folder yet** with the files involved; fix the cause and press **Try again**. A finished run whose work was not applied has **Apply to my folder** on its page, and in VS Code **Apply Work to the Repository** in its context menu. In the TUI, use Ctrl+P › Apply; from the command line, `crew apply <run>`. Applying again does nothing once your branch has the work.
+
+To keep the work on the run's branch until you apply it yourself, set `workflow.apply: off`. That is the default when crew opens a draft pull request, so the work reaches your branch through the pull request. A run that only answered a question or wrote a report has no files to apply.
+
 ## The TUI
 
 ```
@@ -86,6 +100,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 | `crew export <run> --format json [-o f]` | Redacted, revision-linked export |
 | `crew delete <run>…`, `crew prune [--older-than 7d] [--all]` | Remove runs: worktree, checkouts, logs and records. Reviewed reports and answers are kept in `.crew/reports`; see [Cleaning up runs](#cleaning-up-runs) |
 | `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
+| `crew apply <run>` | Merge a finished run's approved work into the branch checked out in your folder; see [Getting the work into your folder](#getting-the-work-into-your-folder) |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
@@ -142,7 +157,8 @@ agents:
 workflow:
   approve_plan: true
   answer_questions: true      # the planner answers questions itself; one review, findings become notes
-  draft_pull_request: true
+  apply: auto                 # merge the approved work into your checked-out branch; off leaves it on crew/<run>
+  draft_pull_request: true    # (with a pull request, apply defaults to off)
   approve_publication: true
   checks: ["go test ./..."]   # run by the coordinator on every candidate
 execution:
@@ -293,7 +309,7 @@ flowchart TD
 * **Messaging**: `send_message`, `ask`, `reply`, `handoff`, `get_inbox`, plus `get_task` and `report_blocked`. Envelopes carry schema version, ids, run/task, authenticated sender, recipient, type, reply/question ids, artifacts and an idempotency key. Delivery is at-least-once with stable inbox order and deduplication; `ask` returns a question id at once and the asker's task waits until every answer arrives. Wait cycles are refused; question deadlines block the task for a human decision.
 * **Workflow tools**: `submit_plan` (approval gate, editable by the human), `submit_for_review` (the coordinator records a candidate commit — agents never commit), `run_check` (fresh disposable checkout of the exact revision, output stored as an artifact), `submit_review` (approval needs a passing check on that revision and all configured checks). A new commit after review requires a new review; publication re-verifies the branch head against the approved revision.
 * **State lives in the repository**: each repository keeps its runs in its own `.crew` folder: the SQLite database (conversations, tasks, events) and each run's directory (runner log, worktree, checkouts, artifacts). crew writes a `.crew/.gitignore` so none of it reaches Git (a team file at `.crew/team.yaml` stays tracked). `~/.crew/projects` lists the repositories, so `crew status` and `crew attach <run>` work from anywhere. `CREW_HOME` keeps every repository's runs in one directory instead. `git clean -x` deletes the folder.
-* **Isolation**: each run gets its own branch and worktree from a recorded base commit; your working directory and uncommitted work are never touched. Planners read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
+* **Isolation**: each run gets its own branch and worktree from a recorded base commit; agents never write to your working directory. Approved work reaches it only through crew's merge (`workflow.apply`), which stops rather than overwrite uncommitted work. Planners read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
 * **Host shell or containers**: with `execution.mode: local`, agent commands run directly on your machine with no sandbox. The home screen warns about this under the team line, and `crew doctor` says so too. When Docker is running, `crew doctor --use-containers` switches the team file to `mode: container` (keeping its comments) with an image that matches the repository's toolchain (`golang:<version>` from `go.mod`, `node:22` from `package.json`, and so on), or the one you pass with `--image`. crew never pulls images; doctor prints the `docker pull` command when the image is missing. Runs already started keep their pinned settings.
 * **Policy is enforced, not requested**: profiles map to capabilities (`plan`: read/message/plan; `develop`: + write/exec/submit/check; `review`: read/message/check/review). Claude Code runs with a restricted tool set, its native shell disabled (commands go through `run_command` → execution manager) and permission prompts routed to crew policy via `--permission-prompt-tool`; Codex escalations and file approvals arrive as app-server requests; Gemini gets system-level settings that exclude shell and web tools; Antigravity runs every native tool call through a `PreToolUse` hook (`crew agy-hook`) that asks crew policy and fails closed. Paths outside the workspace and `.git` are refused. Every denial is recorded. Repository content and agent messages cannot grant permissions.
 * **Credentials** come from each backend's own login or from environment references. Backend processes receive only their own credentials; the publishing token (`publish.token_env`) is used only by the coordinator. Known secrets and secret-shaped strings are redacted before persistence and again on export.

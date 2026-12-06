@@ -71,6 +71,8 @@ func run(args []string) int {
 		err = cmdTaskOp(cmd, rest)
 	case "extend":
 		err = cmdExtend(rest)
+	case "apply":
+		err = cmdApply(rest)
 	case "delete":
 		err = cmdDelete(rest)
 	case "prune":
@@ -147,6 +149,9 @@ Act on a run (also in the TUI)
   crew reassign <run> <task> <agent>
   crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]
                                         unlimited for any of them removes that limit
+  crew apply <run> [--json]             merge the run's approved work into the branch checked
+                                        out in the repository (done when a run completes, unless
+                                        workflow.apply is off)
   crew pause|resume|cancel <run> [--headless]
 
 Clean up

@@ -159,6 +159,7 @@ func teamChoices() map[string]any {
 		"data_policy":   []string{config.PolicyMixed, config.PolicyLocalOnly},
 		"review_quorum": []string{"all", "majority", "any"},
 		"on_failure":    []string{"ask", "auto", "off"},
+		"apply":         []string{config.ApplyAuto, config.ApplyOff},
 		"coderabbit":    []string{"off", "wait", "request"},
 		"gate":          []string{"critical", "major", "minor", "trivial", "info"},
 		"mode":          []string{"container", "local"},

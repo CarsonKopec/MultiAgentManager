@@ -146,6 +146,16 @@ export async function deleteRun(ctx: Ctx, run: string): Promise<boolean> {
   return true;
 }
 
+/** Merges a finished run's approved work into the branch checked out in its repository. */
+export async function apply(ctx: Ctx, run: string): Promise<void> {
+  try {
+    const st = await ctx.client.apply(run);
+    toast(`Applied ${shortRev(st.commit)} to ${st.branch || "your folder"}`, "good");
+  } finally {
+    await ctx.store.afterAction(run);
+  }
+}
+
 export async function retry(ctx: Ctx, run: string, task: string): Promise<void> {
   await ctx.client.retry(run, task);
   await ctx.store.afterAction(run);

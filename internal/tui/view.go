@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
+	"crew/internal/coord"
 	"crew/internal/model"
 	"crew/internal/sanitize"
 )
@@ -114,7 +115,29 @@ func (m *Model) renderHeader() string {
 	if r.StatusReason != "" && (r.Status == model.RunPaused || r.Status.Terminal()) {
 		out = append(out, runStyle(r.Status).Render(sanitize.OneLine(r.StatusReason, w)))
 	}
+	if line := applyLine(m.snap.Apply); line != "" {
+		out = append(out, line)
+	}
 	return " " + strings.Join(out, "\n ")
+}
+
+// applyLine says whether a finished run's approved work is in the
+// operator's folder.
+func applyLine(a *coord.ApplyState) string {
+	if a == nil {
+		return ""
+	}
+	into := a.Branch
+	if into == "" {
+		into = "your folder"
+	}
+	switch a.State {
+	case coord.ApplyApplied:
+		return sGood.Render("⇣ work applied to " + into)
+	case coord.ApplyFailed:
+		return sBad.Render("! not applied: "+sanitize.OneLine(a.Message, 100)) + sDim.Render("  (Ctrl+P › Apply to try again)")
+	}
+	return sInfo.Render("○ approved work ready to apply to "+into) + sDim.Render("  (Ctrl+P › Apply)")
 }
 
 // usage is the run's turns against its limit and what it has cost.
@@ -696,8 +719,10 @@ func eventMark(e *model.Event) (string, bool) {
 	switch e.Type {
 	case model.EvPolicyDenied, model.EvQuestionExpired:
 		return sBad.Render("✗"), false
-	case model.EvLimit:
+	case model.EvLimit, model.EvApplyFailed:
 		return sBad.Render("!"), false
+	case model.EvApplied:
+		return sGood.Render("⇣"), false
 	case model.EvAgentLimited:
 		return sWarn.Render("◷"), false
 	case model.EvQuestion:

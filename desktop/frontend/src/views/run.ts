@@ -233,6 +233,8 @@ export class RunView implements View {
         return act.control(ctx, run, m.cmd);
       case "extend":
         return act.extend(ctx, run);
+      case "apply":
+        return act.apply(ctx, run);
       case "ciLog":
         return act.showCILog(ctx, run);
       case "retry":

@@ -135,6 +135,12 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 		err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, p.CostUSD, actor)
 		r.wake()
 		return nil, err
+	case "apply":
+		st, err := r.C.ApplyToRepo(ctx, actor)
+		if err != nil {
+			return nil, errors.New(coord.ApplyMessage(st, err))
+		}
+		return st, nil
 	case "active":
 		return r.activeInfo(), nil
 	case "config":

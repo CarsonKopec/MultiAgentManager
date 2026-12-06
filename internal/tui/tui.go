@@ -824,6 +824,9 @@ func (m *Model) openPalette() {
 		{"Remove the cost limit (no limit)", func(m *Model) tea.Cmd {
 			return m.call("extend", map[string]any{"cost_usd": -1}, "the run has no cost limit now")
 		}},
+		{"Apply the approved work to the repository (merge into the checked-out branch)", func(m *Model) tea.Cmd {
+			return tea.Sequence(m.applyWork(), m.fetchSnapshot())
+		}},
 		{"Export run to JSON", func(m *Model) tea.Cmd {
 			p := filepath.Join(m.opts.Home, "runs", m.opts.RunID, "export-"+time.Now().Format("150405")+".json")
 			return m.exportRun(p)

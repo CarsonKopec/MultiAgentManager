@@ -1,7 +1,7 @@
 // Client for `crew api` through the Go side, with the same methods as the VS
 // Code extension's CrewClient (editors/vscode/src/api.ts).
 
-import type { AgentEvent, Artifact, DiffView, RemovedRun, RunSummary, Snapshot, StartResult, TeamChange, TeamInfo, VersionInfo } from "../../../editors/vscode/src/model";
+import type { AgentEvent, ApplyState, Artifact, DiffView, RemovedRun, RunSummary, Snapshot, StartResult, TeamChange, TeamInfo, VersionInfo } from "../../../editors/vscode/src/model";
 import { app, asError, on } from "./bridge";
 
 /** The protocol version this client speaks; see `crew api`. */
@@ -158,6 +158,11 @@ export class CrewClient {
 
   extend(run: string, turns: number, minutes: number, revisions: number, costUSD = 0): Promise<void> {
     return this.request("extend", { run, turns, minutes, revisions, cost_usd: costUSD });
+  }
+
+  /** Merges a finished run's approved work into the branch checked out in its repository. */
+  apply(run: string): Promise<ApplyState> {
+    return this.request("apply", { run });
   }
 
   /** The repository's team file with its effective values. */

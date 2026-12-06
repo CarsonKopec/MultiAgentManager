@@ -152,6 +152,8 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return nil, nil
 	case "delete_run":
 		return s.deleteRun(params)
+	case "apply":
+		return s.apply(p.Run, params)
 	case "subscribe", "tools/list", "tools/call", "policy/decide":
 		return nil, fmt.Errorf("%s is not available through crew api", method)
 	}
@@ -235,6 +237,32 @@ func (s *apiServer) deleteRun(params json.RawMessage) (any, error) {
 	}
 	s.mu.Unlock()
 	return removeOne(dir, run, cleanFlags{deleteBranches: p.DeleteBranch})
+}
+
+// apply merges a run's approved work into its repository: through the
+// runner when one serves the run, otherwise here (a finished run has none).
+func (s *apiServer) apply(ref string, params json.RawMessage) (any, error) {
+	runID, err := s.resolve(ref)
+	if err != nil {
+		return nil, err
+	}
+	if cl, err := s.client(runID, false); err == nil {
+		var raw json.RawMessage
+		if err := cl.Call("apply", params, &raw); err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}
+	var out *coord.ApplyState
+	err = runner.Offline(runHome(runID), runID, func(c *coord.Coordinator) error {
+		var err error
+		out, err = c.ApplyToRepo(context.Background(), model.HumanName)
+		return err
+	})
+	if err != nil {
+		return nil, errors.New(coord.ApplyMessage(out, err))
+	}
+	return out, nil
 }
 
 // resolve accepts a full run id or a unique prefix.

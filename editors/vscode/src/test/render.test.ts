@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, ciCard, composerData, esc, runPage, teamPage } from "../html";
+import { COMPOSER, applyCard, ciCard, composerData, esc, runPage, teamPage } from "../html";
 import { AgentEvent, Snapshot, Task, TeamInfo, ciCounts, ciMark, currentStage, groupByStage, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
@@ -338,4 +338,40 @@ test("each limit has a No limit box, and a run's limits that are off show no lim
   s.limits = { max_total_turns: -1, max_run_minutes: 90 };
   const page = runPage(s, { live: true });
   assert.match(page, /Turns<\/span><span class="meter-value">\d+ <span class="muted">· no limit/);
+});
+
+test("a finished run says whether its work is in the operator's folder, with Apply when it is not", () => {
+  const s = snap([task(1, "plan", "completed"), task(2, "implement", "completed")]);
+  s.run.status = "completed";
+  assert.equal(applyCard(s), "", "no card without approved work");
+
+  s.apply = { state: "ready", commit: "abcdef1234567890", repo: "/repo", branch: "main" };
+  let card = applyCard(s);
+  assert.match(card, /ready to apply/);
+  assert.match(card, /data-cmd="apply"/);
+  assert.match(card, /<code>main<\/code> in <code[^>]*>\/repo<\/code>/);
+  assert.match(card, /<code>crew\/r-1<\/code>/, "names the run's branch");
+  assert.ok(runPage(s, { live: false }).includes(card), "the run page shows it");
+
+  s.apply = { state: "failed", commit: "abcdef1234567890", repo: "/repo", branch: "main", reason: "local_changes", message: "files in the repository that are not committed would be overwritten; commit, stash or move them, then apply", files: ["src/app.ts"] };
+  card = applyCard(s);
+  assert.match(card, /not in your folder yet/);
+  assert.match(card, /would be overwritten/);
+  assert.match(card, /<code>src\/app.ts<\/code>/);
+  assert.match(card, /Try again/);
+
+  s.apply = { state: "applied", commit: "abcdef1234567890", repo: "/repo", branch: "main", fast_forward: true, actor: "coordinator" };
+  card = applyCard(s);
+  assert.match(card, /Applied when the run completed/);
+  assert.match(card, /fast-forward/);
+  assert.doesNotMatch(card, /data-cmd="apply"/, "nothing left to apply");
+
+  s.apply = { state: "ready", commit: "abcdef1234567890", repo: "/repo" };
+  assert.match(applyCard(s), /has no branch checked out/);
+});
+
+test("the team page offers workflow.apply", () => {
+  const html = teamPage(teamInfo());
+  assert.ok(html.includes(`data-path="${esc(JSON.stringify(["workflow", "apply"]))}"`), "no workflow.apply field");
+  assert.match(html, /Apply approved work/);
 });

@@ -183,9 +183,18 @@ func TestEndToEndMockRun(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "CREW_MOCK.md") {
 		t.Fatalf("CREW_MOCK.md: %v %q", err, b)
 	}
-	// The operator's checkout is untouched.
-	if _, err := os.Stat(filepath.Join(h.repo, "CREW_MOCK.md")); err == nil {
-		t.Fatal("the original working directory was modified")
+	// The approved work lands in the operator's folder: the branch they have
+	// checked out fast-forwards to the reviewed commit.
+	h.waitFor("the work applied to the repository", 30*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(h.repo, "CREW_MOCK.md"))
+		return err == nil
+	})
+	if got := gitOut(t, h.repo, "rev-parse", "HEAD"); got != impl.ReviewedCommit {
+		t.Fatalf("repository HEAD %s, want the reviewed commit %s", got, impl.ReviewedCommit)
+	}
+	if snap, err := coord.BuildSnapshot(&h.st.Q, h.run.ID); err != nil || snap.Apply == nil ||
+		snap.Apply.State != coord.ApplyApplied || snap.Apply.Branch != "main" || !snap.Apply.FastForward {
+		t.Fatalf("apply state: %+v %v", snap.Apply, err)
 	}
 	checks, _ := h.st.ListChecks(h.run.ID)
 	passedOnFinal := false

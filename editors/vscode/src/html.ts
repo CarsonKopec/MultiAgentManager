@@ -406,6 +406,7 @@ function teamSections(info: TeamInfo): Section[] {
       fields: [
         { path: ["workflow", "approve_plan"], label: "Approve plans", kind: "bool", help: "Ask you to approve the plan before building starts." },
         { path: ["workflow", "answer_questions"], label: "Answer questions directly", kind: "bool", help: "The planner answers questions itself; a reviewer checks the answer once and adds notes instead of asking for revisions." },
+        { path: ["workflow", "human_question_agent"], label: "Agent that answers questions", kind: "text", placeholder: "none: questions go to you", help: "Name of a planner agent that answers the questions agents would ask you. It can send one back to you when it cannot decide." },
         { path: ["workflow", "checks"], label: "Checks", kind: "list", help: "Commands every candidate must pass, one per line (for example go test ./...)." },
         { path: ["workflow", "require_checks"], label: "Require passing checks", kind: "bool", help: "Reviewers can approve only after the checks pass." },
         { path: ["workflow", "review_quorum"], label: "Review quorum", kind: "enum", choices: c.review_quorum, help: "With several reviewers: how many must approve." },

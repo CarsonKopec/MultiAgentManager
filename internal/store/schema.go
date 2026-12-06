@@ -324,4 +324,28 @@ UPDATE runs SET
 WHERE started_at IS NOT NULL AND waiting_ms = 0 AND waiting_at IS NULL
   AND created_at < (SELECT applied_at FROM schema_migrations WHERE version = 3);
 `,
+	// 5: questions routed to a delegate agent, with the escalation back to
+	// the human; runs labelled with what started them
+	`
+ALTER TABLE questions ADD COLUMN routed_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE questions ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE questions ADD COLUMN escalation_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN source TEXT NOT NULL DEFAULT '';
+`,
+	// 6: durable progress of recurring jobs (crew automate), one row per
+	// repository, team file and job
+	`
+CREATE TABLE automation_jobs (
+  repo TEXT NOT NULL,
+  team TEXT NOT NULL,
+  job TEXT NOT NULL,
+  next_due TEXT NOT NULL,
+  -- not named run_id: deleting a run must not delete the job's progress
+  last_run_id TEXT NOT NULL DEFAULT '',
+  launched INTEGER NOT NULL DEFAULT 0,
+  occurrences INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (repo, team, job)
+);
+`,
 }

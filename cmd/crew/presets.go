@@ -152,6 +152,97 @@ workflow:
 execution:
   mode: local
 `,
+	"company": `# A small autonomous company on Claude Code: scheduled marketing and engineering
+# jobs, with an operations agent that answers the questions agents would put to
+# you. Edit the jobs below, then:
+#   crew automate list                   next due time and latest run of each job
+#   crew automate once                   start the jobs that are due, then return
+#   crew automate watch                  keep starting them (ctrl+c stops scheduling)
+# Limits and budgets apply to each run, not to the company as a whole.
+schema_version: 1
+
+agents:
+  operations:                  # decides routine questions in place of the human
+    role: planner
+    backend: claude-code
+    permissions: plan
+    instructions: |
+      You run operations. Decide routine product and process questions from the run goal,
+      the plan and the attached company brief; give the decision and the reason. Prefer the
+      smallest reversible choice. Escalate anything that needs credentials, spending,
+      publishing, legal commitments or data you cannot see.
+  engineering-planner:
+    role: planner
+    backend: claude-code
+    permissions: plan
+    instructions: |
+      Plan one small, scoped backlog item. Name the files, the tests to add or run, and
+      require release notes in RELEASE_NOTES.md as an acceptance criterion.
+  marketing-planner:
+    role: planner
+    backend: claude-code
+    permissions: plan
+    instructions: |
+      Write marketing material, not code. Answer with submit_answer: a launch brief with
+      the sections Audience, Message and Draft copy, grounded in what actually changed in
+      the repository (read the README, CHANGELOG, docs and recently touched files).
+      Do not invent features.
+  developer:
+    backend: claude-code
+    permissions: develop
+    instructions: |
+      Implement the plan, run the project's checks with run_check until they pass, and
+      add a short entry to RELEASE_NOTES.md describing the change.
+  reviewer:
+    backend: claude-code
+    permissions: review
+
+workflow:
+  human_question_agent: operations   # remove to send every question to you
+  approve_plan: false                # routine plans are approved by policy, not by you
+  approve_publication: true          # you still approve anything that leaves this machine
+  draft_pull_request: false
+  # checks: ["go test ./..."]        # run by the coordinator on every candidate
+
+execution:
+  mode: local                  # container (recommended) or local
+  max_concurrent_turns: 2
+  max_writers_per_run: 1
+
+limits:                        # per run
+  max_total_turns: 60
+  max_review_revisions: 3
+  max_run_minutes: 60
+  question_timeout_minutes: 30
+  # max_cost_usd: 5
+
+# Each job starts one run when due, never more than one unfinished run per job.
+# Attach a company brief with @path (it is copied into the run):
+#   task: "... Use the company brief @docs/company-brief.md."
+automations:
+  marketing:
+    planner: marketing-planner
+    interval_minutes: 10080    # weekly
+    task: >-
+      Turn the repository's recent changes into a launch brief with an audience,
+      a message and draft copy. Do not change files.
+  engineering:
+    planner: engineering-planner
+    interval_minutes: 1440     # daily
+    task: >-
+      Take the top open item from BACKLOG.md (or the most valuable small improvement if
+      there is none), implement it, run the checks and add release notes to RELEASE_NOTES.md.
+
+# Add a marketing or other service through MCP; each agent's access is set by policy:
+# mcp_servers:
+#   social:
+#     command: npx
+#     args: ["-y", "your-marketing-mcp-server"]
+#     env: { API_TOKEN: "${MARKETING_API_TOKEN}" }
+#     agents: [marketing-planner]
+#     allow: ["list_*", "get_*"]       # run without asking
+#     approve: ["publish_*", "post_*"] # always ask you first
+`,
 	"mock": `# Deterministic scripted agents: exercise the whole workflow without
 # credentials. Scripts: default, ask-human, changes-once, fail-auth, slow, report.
 schema_version: 1

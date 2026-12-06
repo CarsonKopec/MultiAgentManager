@@ -77,6 +77,8 @@ var Catalog = []Def{
 		Schema: s(`{"type":"object","properties":{"to":{"type":"string","description":"Agent name or 'human'"},"task_id":{"type":"string"},"question":{"type":"string","maxLength":16384}},"required":["to","question"],"additionalProperties":false}`)},
 	{Name: "reply", Cap: CapMessage, Description: "Answer an open question addressed to you, by its question_id.",
 		Schema: s(`{"type":"object","properties":{"question_id":{"type":"string"},"text":{"type":"string","maxLength":32768}},"required":["question_id","text"],"additionalProperties":false}`)},
+	{Name: "escalate", Cap: CapMessage, Description: "Return a question the operator delegated to you back to the human, with the reason you cannot decide it. Use it for choices that need credentials, spending, legal or irreversible decisions, or information you do not have. Works once per question.",
+		Schema: s(`{"type":"object","properties":{"question_id":{"type":"string"},"reason":{"type":"string","maxLength":8192}},"required":["question_id","reason"],"additionalProperties":false}`)},
 	{Name: "handoff", Cap: CapMessage, Description: "Transfer ownership of a task you own to another agent whose permissions allow the work. The coordinator validates and records the new assignment atomically.",
 		Schema: s(`{"type":"object","properties":{"to":{"type":"string"},"task_id":{"type":"string"},"summary":{"type":"string","maxLength":16384},"artifacts":{"type":"array","items":{"type":"string"}}},"required":["to","task_id","summary"],"additionalProperties":false}`)},
 	{Name: "get_inbox", Cap: CapMessage, Description: "Retrieve messages addressed to you after a cursor, in stable order. Pass the next_cursor from the previous call.",

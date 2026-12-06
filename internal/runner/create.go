@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -27,6 +28,15 @@ type CreateOptions struct {
 	// Documents are files referenced in the goal with @path; every agent
 	// sees them as part of the request.
 	Documents []docref.Doc
+	// Source labels a run that was not started by hand, such as
+	// "automation:marketing".
+	Source string
+	// Planner names the planner agent that gets the first task. Empty: the
+	// first planner that is not the agent answering the human's questions.
+	Planner string
+	// InTx runs inside the transaction that records the run, so a caller can
+	// tie the run to its own records atomically. An error cancels the run.
+	InTx func(tx *store.Tx, run *model.Run) error
 }
 
 // Created is the result of CreateRun.
@@ -44,6 +54,11 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 	if err := opt.Team.Validate(); err != nil {
 		return nil, err
 	}
+	if opt.Planner != "" {
+		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RolePlanner {
+			return nil, fmt.Errorf("planner %q is not a planner agent in the team", opt.Planner)
+		}
+	}
 	runID := ids.Run()
 	dir := RunDir(home, runID)
 	prep, err := workspace.Prepare(ctx, opt.Repo, runID, dir, opt.BaseRef)
@@ -56,12 +71,12 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 	}
 	run := &model.Run{ID: runID, Status: model.RunCreated, Goal: opt.Goal, IssueRef: opt.IssueRef, RepoPath: prep.Repo,
 		BaseCommit: prep.Base, Branch: prep.Branch, WorktreePath: prep.Worktree, DataPolicy: opt.Team.DataPolicy,
-		ConfigJSON: snap, ConfigHash: hash, CreatedAt: time.Now().UTC()}
+		ConfigJSON: snap, ConfigHash: hash, CreatedAt: time.Now().UTC(), Source: opt.Source}
 	err = st.Tx(func(tx *store.Tx) error {
 		if err := tx.InsertRun(run); err != nil {
 			return err
 		}
-		var planner *model.Agent
+		var planner, fallback *model.Agent
 		for _, name := range opt.Team.AgentOrder {
 			a := opt.Team.Agents[name]
 			ag := &model.Agent{ID: ids.New("ag"), RunID: runID, Name: name, Role: a.Role, Backend: a.Backend, Model: a.Model,
@@ -69,9 +84,23 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 			if err := tx.InsertAgent(ag); err != nil {
 				return err
 			}
-			if a.Role == config.RolePlanner && planner == nil {
+			if a.Role != config.RolePlanner {
+				continue
+			}
+			if fallback == nil {
+				fallback = ag
+			}
+			switch {
+			case opt.Planner != "":
+				if name == opt.Planner {
+					planner = ag
+				}
+			case planner == nil && name != opt.Team.Workflow.HumanQuestionAgent:
 				planner = ag
 			}
+		}
+		if planner == nil {
+			planner = fallback
 		}
 		task := &model.Task{ID: ids.New("t"), RunID: runID, Seq: 1, Kind: model.KindPlan, Title: "Plan: " + firstLine(opt.Goal, 80),
 			Description: opt.Goal, State: model.TaskQueued, OwnerAgentID: planner.ID}
@@ -83,7 +112,7 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		}
 		now := time.Now().UTC()
 		for _, ev := range []*model.Event{
-			{RunID: runID, Type: model.EvRunCreated, Actor: "human", Summary: fmt.Sprintf("run created on %s from %s", prep.Branch, prep.Base[:10]), CreatedAt: now},
+			{RunID: runID, Type: model.EvRunCreated, Actor: "human", Summary: fmt.Sprintf("run created on %s from %s", prep.Branch, prep.Base[:10]) + sourceNote(opt.Source), CreatedAt: now},
 			{RunID: runID, Type: model.EvTaskCreated, TaskID: task.ID, AgentID: planner.ID, Actor: "human", Summary: fmt.Sprintf("#1 plan created for %s", planner.Name), CreatedAt: now},
 		} {
 			if err := tx.InsertEvent(ev); err != nil {
@@ -110,17 +139,28 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 				return err
 			}
 		}
+		if opt.InTx != nil {
+			return opt.InTx(tx, run)
+		}
 		return nil
 	})
 	if err != nil {
 		workspace.New(prep.Repo, dir, prep.Branch, prep.Worktree, prep.Base).Remove(ctx, prep.Worktree)
 		_, _ = workspace.Git(ctx, prep.Repo, "branch", "-D", prep.Branch)
+		_ = os.RemoveAll(dir) // nothing refers to this run
 		return nil, err
 	}
 	if _, err := ClientToken(dir); err != nil {
 		return nil, err
 	}
 	return &Created{Run: run, Warnings: prep.Warnings}, nil
+}
+
+func sourceNote(source string) string {
+	if source == "" {
+		return ""
+	}
+	return " (started by " + source + ")"
 }
 
 func firstLine(s string, n int) string {

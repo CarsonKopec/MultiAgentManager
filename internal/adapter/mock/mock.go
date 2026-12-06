@@ -59,6 +59,11 @@ type turn struct {
 	out []string
 }
 
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return s
+}
+
 func (t *turn) say(format string, args ...any) {
 	s := fmt.Sprintf(format, args...)
 	t.out = append(t.out, s)
@@ -123,21 +128,45 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		case <-time.After(30 * time.Second):
 		}
 	}
+	if script == "fail-inbox" && req.Purpose == "inbox" {
+		return res, adapter.Fail("error", "mock backend: the decision turn failed")
+	}
+	goal := "the requested change"
+	if g := reGoal.FindStringSubmatch(req.Prompt); g != nil {
+		goal = strings.TrimSpace(g[1])
+	}
+	delegated := strings.Contains(req.Prompt, "## Decisions delegated")
 	// Answer questions in the inbox first.
 	for _, mm := range reQuestion.FindAllStringSubmatch(req.Prompt, -1) {
-		t.call("reply", map[string]any{"question_id": mm[1], "text": fmt.Sprintf("%s here: proceed with the simplest approach that satisfies the acceptance criteria.", req.AgentName)})
+		switch {
+		case script == "silent":
+			// Ends its turn without deciding.
+		case script == "escalate" && delegated:
+			t.call("escalate", map[string]any{"question_id": mm[1], "reason": "this needs a human: it involves spending that the brief does not cover"})
+		case delegated:
+			t.call("reply", map[string]any{"question_id": mm[1], "text": fmt.Sprintf("Decision by %s for %q: use the heading \"Delegated heading\", which fits the goal and needs no spending.", req.AgentName, firstLine(goal))})
+		default:
+			t.call("reply", map[string]any{"question_id": mm[1], "text": fmt.Sprintf("%s here: proceed with the simplest approach that satisfies the acceptance criteria.", req.AgentName)})
+		}
 	}
 	if req.Purpose == "inbox" {
 		t.say("Processed my inbox.")
 		res.FinalText = strings.Join(t.out, "\n")
 		return res, ctx.Err()
 	}
-	goal := "the requested change"
-	if g := reGoal.FindStringSubmatch(req.Prompt); g != nil {
-		goal = strings.TrimSpace(g[1])
-	}
 	switch req.Role {
 	case "planner":
+		if script == "brief" {
+			t.say("Reading recent repository changes for the brief.")
+			t.call("list_files", map[string]any{"max": 50})
+			brief := fmt.Sprintf("# Launch brief\n\nRequest: %s\n\n## Audience\nMaintainers and users who follow this repository.\n\n## Message\nThe latest changes make the project easier to use and maintain.\n\n## Draft copy\n\"New in this release: recent improvements, summarised for you.\"\n", goal)
+			if out, ok := t.call("submit_answer", map[string]any{"summary": "Launch brief with audience, message and draft copy.", "answer": brief}); ok {
+				t.say("Brief submitted.")
+			} else {
+				t.say("Brief not accepted: %s", out)
+			}
+			break
+		}
 		if script == "answer" {
 			t.say("Reading the repository to answer the question.")
 			t.call("list_files", map[string]any{"max": 50})
@@ -200,6 +229,9 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 			content += fmt.Sprintf("\nCI fix for attempt %s.\n", m[1])
 		}
 		t.call("write_file", map[string]any{"path": "CREW_MOCK.md", "content": content})
+		if script == "release" {
+			t.call("write_file", map[string]any{"path": "RELEASE_NOTES.md", "content": fmt.Sprintf("# Release notes\n\n- %s\n", goal)})
+		}
 		t.call("run_check", map[string]any{"command": "git status --short"})
 		if _, ok := t.call("submit_for_review", map[string]any{"summary": "Added CREW_MOCK.md with the goal; criteria 1-3 satisfied."}); ok {
 			t.say("Submitted revision %d for review.", rev+1)

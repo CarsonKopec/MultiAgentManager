@@ -128,6 +128,13 @@ func (q *Q) MarkDelivered(runID, recipient, turnID string, upTo int64) error {
 	return err
 }
 
+// DropDelivery acknowledges a pending delivery that is no longer needed.
+func (q *Q) DropDelivery(runID, messageID, recipient string) error {
+	_, err := q.exec(`UPDATE deliveries SET status='delivered', delivered_at=? WHERE run_id=? AND message_id=? AND recipient=? AND status='pending'`,
+		ts(time.Now()), runID, messageID, recipient)
+	return err
+}
+
 // RequeueDeliveries resets deliveries that went into turns that never
 // completed (at-least-once delivery).
 func (q *Q) RequeueDeliveries(runID, turnID string) (int64, error) {
@@ -161,13 +168,16 @@ func (q *Q) Inbox(runID, recipient string, cursor int64, limit int) ([]*model.Me
 
 // ---- questions ----------------------------------------------------------
 
-const qCols = `id,run_id,task_id,asker,addressee,text,status,answer,answered_by,message_id,asker_turn_id,deadline,created_at,answered_at`
+const qCols = `id,run_id,task_id,asker,addressee,text,status,answer,answered_by,message_id,asker_turn_id,deadline,created_at,answered_at,routed_from,escalated,escalation_reason`
 
 func scanQuestion(sc interface{ Scan(...any) error }) (*model.Question, error) {
 	var x model.Question
 	var deadline, answered sql.NullString
 	var created string
-	err := sc.Scan(&x.ID, &x.RunID, &x.TaskID, &x.Asker, &x.Addressee, &x.Text, &x.Status, &x.Answer, &x.AnsweredBy, &x.MessageID, &x.AskerTurnID, &deadline, &created, &answered)
+	var esc int
+	err := sc.Scan(&x.ID, &x.RunID, &x.TaskID, &x.Asker, &x.Addressee, &x.Text, &x.Status, &x.Answer, &x.AnsweredBy, &x.MessageID, &x.AskerTurnID, &deadline, &created, &answered,
+		&x.RoutedFrom, &esc, &x.EscalationReason)
+	x.Escalated = esc == 1
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -181,9 +191,17 @@ func scanQuestion(sc interface{ Scan(...any) error }) (*model.Question, error) {
 }
 
 func (q *Q) InsertQuestion(x *model.Question) error {
-	_, err := q.exec(`INSERT INTO questions(id,run_id,task_id,asker,addressee,text,status,message_id,asker_turn_id,deadline,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		x.ID, x.RunID, x.TaskID, x.Asker, x.Addressee, x.Text, x.Status, x.MessageID, x.AskerTurnID, tsp(x.Deadline), ts(x.CreatedAt))
+	_, err := q.exec(`INSERT INTO questions(id,run_id,task_id,asker,addressee,text,status,message_id,asker_turn_id,deadline,created_at,routed_from) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		x.ID, x.RunID, x.TaskID, x.Asker, x.Addressee, x.Text, x.Status, x.MessageID, x.AskerTurnID, tsp(x.Deadline), ts(x.CreatedAt), x.RoutedFrom)
 	return err
+}
+
+// EscalateQuestion hands an open, routed question back to the human with a
+// fresh deadline. It succeeds once per question: a second call, or a call on a
+// question that is answered or already with the human, returns ErrNotFound.
+func (q *Q) EscalateQuestion(id, reason string, deadline time.Time) error {
+	return q.execOne(`UPDATE questions SET addressee='human', escalated=1, escalation_reason=?, deadline=? WHERE id=? AND status='open' AND escalated=0 AND routed_from<>'' AND addressee<>'human'`,
+		reason, ts(deadline), id)
 }
 
 func (q *Q) GetQuestion(id string) (*model.Question, error) {

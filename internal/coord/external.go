@@ -26,6 +26,9 @@ func (c *Coordinator) ToolsFor(ctx context.Context, a *model.Agent, managed bool
 		if d.Name == "submit_answer" && !c.answersQuestions() {
 			continue
 		}
+		if d.Name == "escalate" && a.Name != c.delegate() {
+			continue
+		}
 		defs = append(defs, d)
 	}
 	for _, t := range c.Ext.ToolsFor(ctx, a.Name, a.Role) {

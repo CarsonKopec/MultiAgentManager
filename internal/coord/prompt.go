@@ -84,6 +84,11 @@ Your job as reviewer:
 - When the candidate is the planner's answer to a question, there is no plan: judge it against the request and verify its claims against the repository. You review an answer once. Approve if it is correct and answers the question; otherwise request changes. Either way, put each correction or missing point in findings: they are added to the answer as notes for the human, and there is no revision round.
 `)
 	}
+	if a.Name == c.delegate() {
+		b.WriteString(`
+You also answer for the human: questions agents ask the human reach you instead. Decide them from the run goal, the task, the plan, attached documents and your instructions, and reply with the decision and why. Return a question with escalate(question_id, reason) when it needs credentials, spending, a legal or irreversible choice, or information you lack. You never decide approvals.
+`)
+	}
 	b.WriteString(c.externalSection(a))
 	if ac := c.AgentCfg(a.Name); ac != nil && strings.TrimSpace(ac.Instructions) != "" {
 		b.WriteString("\nAdditional instructions from the team configuration:\n")
@@ -130,8 +135,18 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 	}
 	if open := c.openQuestionsFor(ts.Agent.Name); len(open) > 0 {
 		b.WriteString("\n## Open questions addressed to you (answer with reply)\n")
+		delegated := false
 		for _, q := range open {
-			fmt.Fprintf(&b, "- %s from %s: %s\n", q.ID, q.Asker, q.Text)
+			mark := ""
+			if q.RoutedFrom != "" {
+				mark = " (delegated)"
+			}
+			fmt.Fprintf(&b, "- %s from %s%s: %s\n", q.ID, q.Asker, mark, q.Text)
+			delegated = delegated || q.RoutedFrom != ""
+		}
+		if delegated {
+			b.WriteString("\n## Decisions delegated to you\n")
+			b.WriteString("The operator is not answering routine questions (workflow.human_question_agent names you). For each question marked delegated above, decide from the run goal, the task and its plan, the attached documents (read_document) and your instructions, then call reply(question_id, text) with the decision and the reason for it. If you cannot decide responsibly (it needs credentials, spending, a legal or irreversible choice, or information you do not have), call escalate(question_id, reason) instead; the human then answers on the same question. Never leave a delegated question unanswered. You cannot approve or reject approvals; those stay with the approval path the team configured.\n")
 		}
 	}
 	b.WriteString("\n## What to do now\n")

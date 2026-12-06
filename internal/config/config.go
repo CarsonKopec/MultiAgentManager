@@ -73,6 +73,8 @@ type Team struct {
 	// MCPServers are external MCP servers (GitHub, Jenkins, ...) whose tools
 	// agents may call through crew's policy.
 	MCPServers map[string]*MCPServer `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
+	// Automations are named recurring jobs started by `crew automate`.
+	Automations map[string]*Automation `yaml:"automations,omitempty" json:"automations,omitempty"`
 
 	// AgentOrder keeps the file order of agents for stable display.
 	AgentOrder []string `yaml:"-" json:"agent_order"`
@@ -99,8 +101,23 @@ type Agent struct {
 	MaxTurnMinutes int `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes,omitempty"`
 }
 
+// Automation is a recurring job: crew starts a run for Task every
+// IntervalMinutes, with the named planner when one is set.
+type Automation struct {
+	Task            string `yaml:"task" json:"task"`
+	IntervalMinutes int    `yaml:"interval_minutes" json:"interval_minutes"`
+	Planner         string `yaml:"planner,omitempty" json:"planner,omitempty"`
+}
+
+// AutomationNames returns the job names in sorted order.
+func (t *Team) AutomationNames() []string { return sortedKeys(t.Automations) }
+
 type Workflow struct {
-	ApprovePlan *bool `yaml:"approve_plan,omitempty" json:"approve_plan"`
+	// HumanQuestionAgent names a planning agent that answers the questions
+	// agents would otherwise put to the human. Empty: questions go to the
+	// human.
+	HumanQuestionAgent string `yaml:"human_question_agent,omitempty" json:"human_question_agent,omitempty"`
+	ApprovePlan        *bool  `yaml:"approve_plan,omitempty" json:"approve_plan"`
 	// AnswerQuestions lets the planner answer a question (information,
 	// analysis, advice) itself instead of planning a report for the
 	// developer. A reviewer checks the answer once and their findings are
@@ -587,7 +604,8 @@ func (t *Team) Validate() error {
 			}
 		case BackendMock:
 			switch a.Script {
-			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once":
+			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once",
+				"escalate", "silent", "fail-inbox", "brief", "release":
 			default:
 				add("%s.script: unknown mock script %q", where, a.Script)
 			}
@@ -609,6 +627,40 @@ func (t *Team) Validate() error {
 	}
 	if roles[RoleDeveloper] > 1 {
 		add("agents: the pilot supports one developer agent per run (found %d)", roles[RoleDeveloper])
+	}
+	if d := t.Workflow.HumanQuestionAgent; d != "" {
+		a := t.Agents[d]
+		switch {
+		case a == nil:
+			add("workflow.human_question_agent: no agent named %q", d)
+		case a.Role != RolePlanner || a.Permissions != PermPlan:
+			add("workflow.human_question_agent: %q must be a planner agent with the plan permission profile", d)
+		}
+	}
+	for _, name := range t.AutomationNames() {
+		j := t.Automations[name]
+		where := "automations." + name
+		switch {
+		case name == "" || strings.ContainsAny(name, " \t/\\:"):
+			add("%s: invalid job name (no whitespace, slashes or colons)", where)
+		case j == nil:
+			add("%s: empty job definition", where)
+			continue
+		}
+		if j == nil {
+			continue
+		}
+		if strings.TrimSpace(j.Task) == "" {
+			add("%s.task: a task description is required", where)
+		}
+		if j.IntervalMinutes < 1 {
+			add("%s.interval_minutes: must be a positive number of minutes (got %d)", where, j.IntervalMinutes)
+		}
+		if j.Planner != "" {
+			if a := t.Agents[j.Planner]; a == nil || a.Role != RolePlanner {
+				add("%s.planner: %q is not a planner agent", where, j.Planner)
+			}
+		}
 	}
 	switch t.Workflow.ReviewQuorum {
 	case "all", "majority", "any":
@@ -848,6 +900,9 @@ func (t *Team) Effective() string {
 	}
 	line("workflow.approve_plan", *t.Workflow.ApprovePlan)
 	line("workflow.answer_questions", *t.Workflow.AnswerQuestions)
+	if d := t.Workflow.HumanQuestionAgent; d != "" {
+		line("workflow.human_question_agent", d)
+	}
 	line("workflow.draft_pull_request", t.Workflow.DraftPullRequest)
 	line("workflow.approve_publication", *t.Workflow.ApprovePublication)
 	line("workflow.require_checks", *t.Workflow.RequireChecks)
@@ -889,6 +944,15 @@ func (t *Team) Effective() string {
 	line("inference.max_concurrent_requests_per_ollama_endpoint", t.Inference.MaxConcurrentPerOllama)
 	line("publish.remote", t.Publish.Remote)
 	t.effectiveMCP(line)
+	for _, n := range t.AutomationNames() {
+		if j := t.Automations[n]; j != nil {
+			p := "automations." + n
+			line(p+".interval_minutes", j.IntervalMinutes)
+			if j.Planner != "" {
+				line(p+".planner", j.Planner)
+			}
+		}
+	}
 	return b.String()
 }
 

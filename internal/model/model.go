@@ -59,6 +59,9 @@ type Run struct {
 	PausedMillis int64           `json:"paused_ms"`
 	PausedAt     *time.Time      `json:"paused_at,omitempty"`
 	PRURL        string          `json:"pr_url,omitempty"`
+	// Source labels runs that were not started by hand, for example
+	// "automation:marketing".
+	Source string `json:"source,omitempty"`
 	// WaitingMillis and WaitingAt record time when no agent worked and none
 	// could start: the run waited on the operator, CI or a limit.
 	WaitingMillis int64      `json:"waiting_ms"`
@@ -327,6 +330,13 @@ type Question struct {
 	CreatedAt   time.Time      `json:"created_at"`
 	AnsweredAt  *time.Time     `json:"answered_at,omitempty"`
 	AskerTurnID string         `json:"asker_turn_id,omitempty"`
+	// RoutedFrom is the original destination when the question was routed to
+	// a delegate (workflow.human_question_agent); Addressee is who holds it
+	// now. Escalated is set once the delegate returned it to the human, with
+	// the delegate's reason in EscalationReason.
+	RoutedFrom       string `json:"routed_from,omitempty"`
+	Escalated        bool   `json:"escalated,omitempty"`
+	EscalationReason string `json:"escalation_reason,omitempty"`
 }
 
 // ---- Approvals ----------------------------------------------------------

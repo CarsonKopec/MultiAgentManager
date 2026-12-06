@@ -1,0 +1,238 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"time"
+
+	"crew/internal/config"
+	"crew/internal/docref"
+	"crew/internal/model"
+	"crew/internal/store"
+)
+
+// Scheduler starts runs for a team's recurring jobs (the team file's
+// automations). Each due job gets one run through CreateRun and the
+// detached runner. A job has at most one unfinished run, so a paused,
+// blocked or waiting run holds back that job's next occurrence only.
+//
+// Progress is durable in the store, keyed by repository, team file and job:
+// the occurrence's run and the next due time are recorded in the transaction
+// that creates the run, so repeated, concurrent or restarted dispatchers
+// cannot start an occurrence twice.
+type Scheduler struct {
+	St       *store.Store
+	Home     string
+	Repo     string
+	TeamPath string
+	Team     *config.Team
+	// Now is the clock; tests inject their own.
+	Now func() time.Time
+	// Launch starts the detached runner for a run. Default: EnsureRunner.
+	Launch func(runID string) error
+	// RecoverAfter is how long a recorded run may wait for its runner before
+	// a later dispatch starts it. Default 30s.
+	RecoverAfter time.Duration
+	Logf         func(format string, args ...any)
+}
+
+// Outcome of one job in a dispatch.
+type Outcome struct {
+	Job   string
+	RunID string
+	// Action is one of: started, recovered, waiting (an unfinished run holds
+	// the job), not-due, lost-race, failed.
+	Action string
+	Detail string
+	Err    error
+}
+
+// JobStatus describes a job for `crew automate list`.
+type JobStatus struct {
+	Job         string
+	Interval    int
+	Planner     string
+	NextDue     time.Time // zero: due on the next dispatch
+	RunID       string
+	RunStatus   string
+	Unfinished  bool
+	Occurrences int
+}
+
+func (s *Scheduler) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Scheduler) logf(format string, args ...any) {
+	if s.Logf != nil {
+		s.Logf(format, args...)
+	}
+}
+
+func (s *Scheduler) key() (repo, team string) {
+	repo, team = s.Repo, s.TeamPath
+	if a, err := filepath.Abs(repo); err == nil {
+		repo = a
+	}
+	if a, err := filepath.Abs(team); err == nil {
+		team = a
+	}
+	return filepath.Clean(repo), filepath.Clean(team)
+}
+
+func (s *Scheduler) launch(runID string) error {
+	if s.Launch != nil {
+		return s.Launch(runID)
+	}
+	run, err := s.St.GetRun(runID)
+	if err != nil {
+		return err
+	}
+	return EnsureRunner(s.Home, run)
+}
+
+// Check validates the team and its jobs without creating anything.
+func (s *Scheduler) Check() error {
+	if err := s.Team.Validate(); err != nil {
+		return err
+	}
+	if len(s.Team.Automations) == 0 {
+		return errors.New("the team file defines no automations")
+	}
+	return nil
+}
+
+// Status lists every job with its next due time and latest run.
+func (s *Scheduler) Status() ([]JobStatus, error) {
+	repo, team := s.key()
+	var out []JobStatus
+	for _, name := range s.Team.AutomationNames() {
+		def := s.Team.Automations[name]
+		js := JobStatus{Job: name, Interval: def.IntervalMinutes, Planner: def.Planner}
+		row, err := s.St.GetAutomationJob(repo, team, name)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return nil, err
+		default:
+			js.NextDue, js.RunID, js.Occurrences = row.NextDue, row.RunID, row.Occurrences
+			if row.RunID != "" {
+				if run, err := s.St.GetRun(row.RunID); err == nil {
+					js.RunStatus = string(run.Status)
+					js.Unfinished = !run.Status.Terminal()
+				} else {
+					js.RunStatus = "removed"
+				}
+			}
+		}
+		out = append(out, js)
+	}
+	return out, nil
+}
+
+// Dispatch starts a run for every job that is due, once, and returns what it
+// did for each job. A failure on one job does not stop the others.
+func (s *Scheduler) Dispatch(ctx context.Context) ([]Outcome, error) {
+	if err := s.Check(); err != nil {
+		return nil, err
+	}
+	var out []Outcome
+	for _, name := range s.Team.AutomationNames() {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		o := s.dispatchJob(ctx, name)
+		o.Job = name
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (s *Scheduler) dispatchJob(ctx context.Context, name string) Outcome {
+	def := s.Team.Automations[name]
+	repo, team := s.key()
+	now := s.now()
+	row, err := s.St.GetAutomationJob(repo, team, name)
+	observed := 0
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		row = nil
+	case err != nil:
+		return Outcome{Action: "failed", Err: err}
+	default:
+		observed = row.Occurrences
+	}
+	if row != nil && row.RunID != "" {
+		run, err := s.St.GetRun(row.RunID)
+		switch {
+		case err == nil && !run.Status.Terminal():
+			// The occurrence's run is unfinished. If its runner never started
+			// (a crash between recording and launching), start it now.
+			grace := s.RecoverAfter
+			if grace == 0 {
+				grace = 30 * time.Second
+			}
+			if !row.Launched && time.Since(row.UpdatedAt) >= grace {
+				if err := s.launch(row.RunID); err != nil {
+					return Outcome{Action: "failed", RunID: row.RunID, Err: fmt.Errorf("start the runner for %s: %w", row.RunID, err)}
+				}
+				if err := s.St.MarkAutomationLaunched(repo, team, name, row.RunID); err != nil {
+					return Outcome{Action: "failed", RunID: row.RunID, Err: err}
+				}
+				return Outcome{Action: "recovered", RunID: row.RunID, Detail: "started the runner that never launched"}
+			}
+			return Outcome{Action: "waiting", RunID: row.RunID, Detail: fmt.Sprintf("run %s is still %s", row.RunID, run.Status)}
+		case err != nil && !errors.Is(err, store.ErrNotFound):
+			return Outcome{Action: "failed", Err: err}
+		}
+	}
+	if row != nil && now.Before(row.NextDue) {
+		return Outcome{Action: "not-due", Detail: "next " + row.NextDue.Local().Format(time.RFC3339)}
+	}
+	// A run is only worth preparing when the job is due and idle. Attach the
+	// files the task references, relative to the repository.
+	docs, err := docref.Resolve(def.Task, s.Repo, s.Repo)
+	if err != nil {
+		return Outcome{Action: "failed", Err: err}
+	}
+	interval := time.Duration(def.IntervalMinutes) * time.Minute
+	next := now.Add(interval)
+	if row != nil {
+		// Missed intervals collapse into this one occurrence: the next due
+		// time is the first slot of the original cadence after now.
+		next = row.NextDue
+		if missed := now.Sub(next) / interval; missed >= 0 {
+			next = next.Add((missed + 1) * interval)
+		}
+	}
+	var runID string
+	created, err := CreateRun(ctx, s.St, s.Home, CreateOptions{
+		Repo: s.Repo, Goal: def.Task, Team: s.Team, Documents: docs,
+		Planner: def.Planner, Source: "automation:" + name,
+		InTx: func(tx *store.Tx, run *model.Run) error {
+			runID = run.ID
+			return tx.RecordAutomationOccurrence(repo, team, name, observed, run.ID, next)
+		},
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return Outcome{Action: "lost-race", Detail: "another dispatcher started this occurrence"}
+		}
+		return Outcome{Action: "failed", Err: err}
+	}
+	runID = created.Run.ID
+	s.logf("job %s: run %s created", name, runID)
+	if err := s.launch(runID); err != nil {
+		// The occurrence is recorded; a later dispatch starts this same run.
+		return Outcome{Action: "failed", RunID: runID, Err: fmt.Errorf("start the runner for %s: %w", runID, err)}
+	}
+	if err := s.St.MarkAutomationLaunched(repo, team, name, runID); err != nil {
+		return Outcome{Action: "failed", RunID: runID, Err: err}
+	}
+	return Outcome{Action: "started", RunID: runID}
+}

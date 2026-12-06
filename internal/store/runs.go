@@ -11,7 +11,7 @@ import (
 
 // ---- runs ---------------------------------------------------------------
 
-const runCols = `id,status,status_reason,goal,issue_ref,repo_path,base_commit,branch,worktree_path,data_policy,config_json,config_hash,total_turns,runner_pid,runner_beat,created_at,started_at,finished_at,cost_usd,cost_known,input_tokens,output_tokens,paused_ms,paused_at,pr_url,waiting_ms,waiting_at`
+const runCols = `id,status,status_reason,goal,issue_ref,repo_path,base_commit,branch,worktree_path,data_policy,config_json,config_hash,total_turns,runner_pid,runner_beat,created_at,started_at,finished_at,cost_usd,cost_known,input_tokens,output_tokens,paused_ms,paused_at,pr_url,waiting_ms,waiting_at,source`
 
 func scanRun(sc interface{ Scan(...any) error }) (*model.Run, error) {
 	var r model.Run
@@ -20,7 +20,7 @@ func scanRun(sc interface{ Scan(...any) error }) (*model.Run, error) {
 	var costKnown int
 	err := sc.Scan(&r.ID, &r.Status, &r.StatusReason, &r.Goal, &r.IssueRef, &r.RepoPath, &r.BaseCommit, &r.Branch, &r.WorktreePath,
 		&r.DataPolicy, &cfg, &r.ConfigHash, &r.TotalTurns, &r.RunnerPID, &beat, &created, &started, &finished,
-		&r.CostUSD, &costKnown, &r.InputTokens, &r.OutputTokens, &r.PausedMillis, &paused, &r.PRURL, &r.WaitingMillis, &waiting)
+		&r.CostUSD, &costKnown, &r.InputTokens, &r.OutputTokens, &r.PausedMillis, &paused, &r.PRURL, &r.WaitingMillis, &waiting, &r.Source)
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
@@ -39,9 +39,9 @@ func scanRun(sc interface{ Scan(...any) error }) (*model.Run, error) {
 }
 
 func (q *Q) InsertRun(r *model.Run) error {
-	_, err := q.exec(`INSERT INTO runs(id,status,goal,issue_ref,repo_path,base_commit,branch,worktree_path,data_policy,config_json,config_hash,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.Status, r.Goal, r.IssueRef, r.RepoPath, r.BaseCommit, r.Branch, r.WorktreePath, r.DataPolicy, string(r.ConfigJSON), r.ConfigHash, ts(r.CreatedAt))
+	_, err := q.exec(`INSERT INTO runs(id,status,goal,issue_ref,repo_path,base_commit,branch,worktree_path,data_policy,config_json,config_hash,created_at,source)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.Status, r.Goal, r.IssueRef, r.RepoPath, r.BaseCommit, r.Branch, r.WorktreePath, r.DataPolicy, string(r.ConfigJSON), r.ConfigHash, ts(r.CreatedAt), r.Source)
 	return err
 }
 

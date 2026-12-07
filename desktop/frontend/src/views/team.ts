@@ -1,10 +1,12 @@
 // A repository's team settings: the VS Code extension's team page (html.ts
-// teamPage and team.js) in a frame, saved through crew api set_team.
+// teamPage and team.js) in a frame, saved through crew api set_team. Values
+// of environment variables are typed into the app's own password box and go
+// to crew api set_key; the page only ever sees names.
 
-import { SAVE_BAR, teamPage } from "../../../../editors/vscode/src/html";
+import { SAVE_BAR, envSection, teamPage } from "../../../../editors/vscode/src/html";
 import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
-import type { KeyList } from "../keystate";
+import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
 import { PageFrame, type FrameMessage } from "../frame";
 import { baseName } from "../paths";
@@ -174,38 +176,133 @@ export class TeamView implements View {
       case "extendHelp":
         toast("Extend a running run's limits, or switch them off, from its dashboard with Extend…; these values apply to new runs.");
         return;
+      case "setEnv":
+        await this.setEnv(String(m.arg ?? ""));
+        return;
+      case "newEnv":
+        return this.newEnv();
+      case "removeEnv":
+        return this.removeEnv(String(m.arg ?? ""));
+      case "refToEnv":
+        return this.refToEnv(String(m.value ?? ""), String(m.suggest ?? ""), String(m.path ?? ""));
     }
+  }
+
+  private keychain(): string {
+    return this.info?.env?.keychain || "the system keychain";
+  }
+
+  /**
+   * Keeps a variable's value in crew's keychain: the one given (a secret
+   * pasted into a field), or one asked for in the app's password box.
+   */
+  private async setEnv(name: string, given?: string): Promise<boolean> {
+    if (!name) {
+      return false;
+    }
+    const value =
+      given ??
+      (await prompt({
+        title: `Set ${name}`,
+        prompt: `Paste the key or token. crew keeps it in ${this.keychain()}, never in the team file, and never shows it again.`,
+        placeholder: name,
+        ok: "Save",
+        secret: true,
+        validate: (v) => (v.trim() ? "" : "Paste the value first."),
+      }));
+    if (value === undefined) {
+      return false;
+    }
+    const res = await this.ctx.client.request<{ warning?: string }>("set_key", { name, value });
+    toast(`Saved ${name}. Runs started from now on get it.`, "good");
+    await this.refreshEnv();
+    if (res.warning) {
+      await confirm({ title: `Check ${name}`, detail: res.warning, ok: "OK" });
+    }
+    return true;
+  }
+
+  private async newEnv(): Promise<void> {
+    const name = await prompt({
+      title: "New variable",
+      prompt: "The name the team file references as ${NAME}, for example JENKINS_API_TOKEN. You paste its value next.",
+      placeholder: "JENKINS_API_TOKEN",
+      ok: "Next",
+      validate: (v) => (KEY_NAME.test(v.trim()) ? "" : "Use letters, digits and _, starting with a letter or _."),
+    });
+    if (name !== undefined) {
+      await this.setEnv(name.trim());
+    }
+  }
+
+  private async removeEnv(name: string): Promise<void> {
+    const k = this.info?.env?.keys?.find((x) => x.name === name);
+    const pick = await confirm({
+      title: `Remove the saved ${name}?`,
+      detail: `crew deletes its value from ${this.keychain()}. ${k?.env ? "Runs started afterwards use the value in your environment again." : "Runs started afterwards no longer get it."} Running runs keep the value they started with.`,
+      ok: "Remove",
+      danger: true,
+    });
+    if (pick !== "ok") {
+      return;
+    }
+    await this.ctx.client.request("delete_key", { name });
+    toast(`Removed the saved ${name}`, "good");
+    await this.refreshEnv();
+  }
+
+  /** A secret pasted where a ${NAME} reference belongs: keep it in crew and reference it. */
+  private async refToEnv(value: string, suggest: string, path: string): Promise<void> {
+    if (!value.trim()) {
+      return;
+    }
+    const name = await prompt({
+      title: "Save it as a variable",
+      prompt: `crew keeps the value you pasted in ${this.keychain()} under this name, and the field references it as \${NAME}.`,
+      value: suggest,
+      placeholder: "JENKINS_API_TOKEN",
+      ok: "Save",
+      validate: (v) => (KEY_NAME.test(v.trim()) ? "" : "Use letters, digits and _, starting with a letter or _."),
+    });
+    if (name === undefined) {
+      return;
+    }
+    const n = name.trim();
+    if (await this.setEnv(n, value)) {
+      this.frame?.post({ type: "useRef", path, ref: `\${${n}}` });
+      toast(`Saved the value as ${n}; save the team to use it`, "good");
+    }
+  }
+
+  /** Redraws the Environment section alone, so unsaved edits on the page stay. */
+  private async refreshEnv(): Promise<void> {
+    const env = await this.ctx.client.request<KeyList>("keys", { repo: this.repo, team: this.info?.path || this.file });
+    if (this.info) {
+      this.info.env = env;
+    }
+    this.frame?.post({ type: "env", html: envSection(env), set: envSetNames(env) });
   }
 
   /** Says which keys a new server needs, by name only, and offers to save the missing ones. */
   private async announce(name: string, server: MCPServer): Promise<void> {
     const refs = serverEnvRefs(server);
-    let missing: string[] = [];
-    if (refs.length) {
-      try {
-        // Set in the app's environment, or saved in crew's keychain.
-        const [set, keys] = await Promise.all([app().EnvSet(refs), this.ctx.client.request<KeyList>("keys", { repo: this.repo })]);
-        const saved = new Set((keys.keys ?? []).filter((k) => k.saved).map((k) => k.name.toUpperCase()));
-        missing = refs.filter((r) => !set[r] && !saved.has(r.toUpperCase()));
-      } catch {
-        missing = [];
-      }
-    }
+    // Saved in crew's keychain or set in the environment (the team the save
+    // returned says which).
+    const set = new Set(envSetNames(this.info?.env));
+    const missing = refs.filter((r) => !set.has(r.toUpperCase()));
     const needs = refs.length ? ` It reads ${refs.join(" and ")}.` : "";
     const one = missing.length === 1;
-    const unset = missing.length
-      ? ` ${missing.join(" and ")} ${one ? "is" : "are"} not set yet: save ${one ? "it" : "them"} under API keys on the Setup page, and runs started afterwards get ${one ? "it" : "them"}.`
-      : "";
+    const unset = missing.length ? ` ${missing.join(" and ")} ${one ? "has" : "have"} no value yet: set ${one ? "it" : "them"} under Environment, and runs started afterwards get ${one ? "it" : "them"}.` : "";
     const pick = await confirm({
       title: `Added the ${name} server`,
       detail: `${needs}${unset}`.trim() || undefined,
       ok: "List tools",
-      extra: missing.length ? "Save keys…" : undefined,
+      extra: missing.length ? "Set values…" : undefined,
     });
     if (pick === "ok") {
       await this.listTools(name);
     } else if (pick === "extra") {
-      this.ctx.nav({ view: "doctor", repo: this.repo });
+      this.frame?.post({ type: "jump", section: "env" });
     }
   }
 

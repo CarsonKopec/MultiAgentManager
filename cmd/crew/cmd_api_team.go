@@ -31,6 +31,10 @@ type teamInfo struct {
 	Team     *config.Team `json:"team,omitempty"` // effective values, defaults included
 	// Choices lists the values the editor offers.
 	Choices map[string]any `json:"choices"`
+	// Env describes the environment variables the team reads credentials
+	// from and the keys saved in crew: names and where each value comes
+	// from, never a value.
+	Env *keyListResult `json:"env,omitempty"`
 }
 
 type teamParams struct {
@@ -82,6 +86,9 @@ func readTeam(path string) (*teamInfo, error) {
 		info.Problems = ce.Problems
 	} else if err != nil {
 		info.Problems = []string{err.Error()}
+	}
+	if team != nil {
+		info.Env = teamEnv(team, path)
 	}
 	return info, nil
 }

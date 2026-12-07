@@ -1,6 +1,8 @@
 // Types mirroring crew's JSON (internal/model, internal/coord, internal/runner)
 // and small helpers shared by the views. No vscode dependency.
 
+import type { KeyList } from "./envkeys";
+
 export type RunStatus = "created" | "running" | "paused" | "blocked" | "cancelling" | "cancelled" | "completed" | "failed";
 
 export type TaskState =
@@ -423,6 +425,8 @@ export interface TeamInfo {
   problems?: string[] | null;
   team?: Team | null;
   choices: TeamChoices;
+  /** The variables the team reads keys and tokens from (names and states, never values). */
+  env?: KeyList | null;
 }
 
 // ---- limits -------------------------------------------------------------------

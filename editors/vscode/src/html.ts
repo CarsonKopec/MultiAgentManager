@@ -40,6 +40,7 @@ import {
   taskTitle,
   taskTone,
 } from "./model";
+import { type KeyList, type KeyStatus, keyOrder, keyState } from "./envkeys";
 
 /** Escapes text for HTML element content and attribute values. */
 export function esc(s: unknown): string {
@@ -53,8 +54,8 @@ function attrs(a: Record<string, string | number | boolean | undefined>): string
     .join("");
 }
 
-function button(label: string, cmd: string, opts: { arg?: string; kind?: "primary" | "secondary" | "ghost" | "danger"; title?: string } = {}): string {
-  return `<button${attrs({ class: `btn ${opts.kind ?? "secondary"}`, "data-cmd": cmd, "data-arg": opts.arg, title: opts.title })}>${esc(label)}</button>`;
+function button(label: string, cmd: string, opts: { arg?: string; kind?: "primary" | "secondary" | "ghost" | "danger"; title?: string; small?: boolean } = {}): string {
+  return `<button${attrs({ class: `btn ${opts.kind ?? "secondary"}${opts.small ? " small" : ""}`, "data-cmd": cmd, "data-arg": opts.arg, title: opts.title })}>${esc(label)}</button>`;
 }
 
 function pill(text: string, tone: Tone, sym = ""): string {
@@ -641,13 +642,20 @@ function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): stri
     "data-only": f.only?.join(","),
     "data-not": f.not?.join(","),
     "data-effort": f.effort,
+    "data-suggest": f.ref ? refName(f.placeholder) : undefined,
     "data-search": `${f.label} ${key} ${f.help ?? ""}`.toLowerCase(),
   })}>
     <div class="field-head"><label for="${esc(id)}">${esc(f.label)}</label>${sourceBadge(src ?? (fromFile(key) ? "file:" : undefined))}${canReset ? `<button class="icon-btn reset" data-reset title="Remove it from the team file so the default applies">↺</button>` : ""}<code class="key">${esc(key)}</code></div>
     <div class="field-input">${input}</div>
     ${f.help ? `<p class="help">${esc(f.help)}</p>` : ""}
     <p class="error-text"></p>
+    ${f.ref ? `<button type="button" class="btn secondary small ref-fix hidden" data-ref-fix title="Keep the value in crew's keychain and put a \${NAME} reference here">Save it as a variable…</button>` : ""}
   </div>`;
+}
+
+/** The variable a placeholder such as ${JENKINS_API_TOKEN} names. */
+function refName(placeholder?: string): string | undefined {
+  return /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(placeholder ?? "")?.[1];
 }
 
 /** Whether a limit field's value is switched off: unlimited, or no cost. */
@@ -718,6 +726,18 @@ function serverFields(name: string, s: MCPServer): Field[] {
   ];
 }
 
+/** A server's variables with whether each has a value: "NAME ✓" or "NAME (not set)". */
+function refStates(refs: string[], env: KeyList | null | undefined): string {
+  const known = new Map((env?.keys ?? []).map((k) => [k.name.toUpperCase(), k]));
+  return refs
+    .map((r) => {
+      const k = known.get(r.toUpperCase());
+      const set = !!k && (k.saved || k.env);
+      return `<code>${esc(r)}</code> <span class="set-mark tone-${set ? "good" : "warn"}" data-env-ref="${esc(r)}">${set ? "✓" : "(not set)"}</span>`;
+    })
+    .join(", ");
+}
+
 function serverCard(name: string, s: MCPServer, team: Team, info: TeamInfo): string {
   const kind = s.url ? "http" : "stdio";
   const target = s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
@@ -727,7 +747,7 @@ function serverCard(name: string, s: MCPServer, team: Team, info: TeamInfo): str
       <button class="btn ghost small" data-cmd="listTools" data-arg="${esc(name)}" title="Connect and list the server's tools with their policy (crew mcp)">List tools</button>
       <button class="btn danger small" data-remove-server title="Remove this server from the team file">Remove</button></div>
     <p class="muted small target" title="${esc(target)}">${esc(target)}</p>
-    ${refs.length ? `<p class="muted small">Reads ${refs.map((r) => `<code>${esc(r)}</code>`).join(", ")} from the environment crew runs in.</p>` : ""}
+    ${refs.length ? `<p class="muted small">Reads ${refStates(refs, info.env)}. Set their values under <button type="button" class="linkbtn" data-jump="env">Environment</button>.</p>` : ""}
     <p class="removed-note">Removed from the team file when you save.</p>
     <div class="server-fields">${serverFields(name, s)
       .map((f) => fieldHtml(f, team, info))
@@ -741,10 +761,47 @@ function toolsSection(team: Team, info: TeamInfo): string {
   const cards = names.map((n) => serverCard(n, servers[n] ?? {}, team, info));
   const add = [button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }), button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }), button("Add another server…", "addServer", { arg: "other", kind: "ghost" })];
   return `<section class="card settings" id="tools"><h2>Tools (MCP servers) <span class="count">${names.length}</span></h2>
-  <p class="muted small">Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables; their values never go in the file.</p>
+  <p class="muted small">Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>; they never go in the file.</p>
   <div class="toolbar">${add.join("")}</div>
   ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, or GitHub for issues, pull requests and Actions.</p>`}
 </section>`;
+}
+
+/**
+ * The team page's Environment section: the variables the team reads keys and
+ * tokens from, and the keys saved in crew, with where each value comes from.
+ * Names and states only; values are typed into the host's own password box.
+ * Hosts replace it on its own (a "env" message) after a key changes, so
+ * unsaved edits elsewhere on the page stay.
+ */
+export function envSection(env: KeyList | null | undefined): string {
+  const keychain = env?.keychain || "the system keychain";
+  const rows = keyOrder((env?.keys ?? []).filter((k) => k.team || k.saved));
+  const list = rows.length
+    ? `<div class="env-list">${rows.map((k) => envRow(k, keychain)).join("\n")}</div>`
+    : `<p class="muted">The team reads no keys or tokens yet. Add a variable here, then reference it as <code>\${NAME}</code> in a server's settings.</p>`;
+  return `<section class="card settings" id="env"><h2>Environment variables <span class="count">${rows.length}</span></h2>
+  <p class="muted small">The keys and tokens the team reads: each agent's <code>api_key_env</code>, the <code>\${NAME}</code> references in its tools' settings and <code>publish.token_env</code>. Values are kept in ${esc(keychain)}, never in the team file, and only the agents and servers that use a variable receive it. Runs started after you set a value get it.</p>
+  ${env?.problem ? `<p class="small tone-warn env-problem">${esc(env.problem)}</p>` : ""}
+  <div class="toolbar">${button("New variable…", "newEnv", { kind: "secondary" })}</div>
+  ${list}
+</section>`;
+}
+
+function envRow(k: KeyStatus, keychain: string): string {
+  const st = keyState(k, keychain);
+  const why = k.team || k.used_by || "";
+  const actions = k.env_only
+    ? `<span class="muted small">crew does not store this variable; set it in the environment</span>`
+    : k.saved
+      ? `${button("Replace…", "setEnv", { arg: k.name, kind: "ghost", small: true })}${button("Remove", "removeEnv", { arg: k.name, kind: "ghost", small: true })}`
+      : button(k.env ? "Save in crew…" : "Set value…", "setEnv", { arg: k.name, kind: k.env ? "ghost" : "secondary", small: true });
+  return `<div class="env-row tone-${st.tone === "muted" ? "none" : st.tone}" data-env="${esc(k.name)}">
+    <span class="env-sym" aria-hidden="true">${esc(st.sym)}</span>
+    <div class="env-name"><code>${esc(k.name)}</code>${why ? `<span class="muted small">${esc(why)}</span>` : ""}</div>
+    <span class="env-state">${esc(st.text)}</span>
+    <div class="env-actions">${actions}</div>
+  </div>`;
 }
 
 /** The team settings page's content. */
@@ -769,7 +826,7 @@ export function teamPage(info: TeamInfo): string {
   const sections = teamSections(info);
   // Buttons, not <a href="#">: VS Code's webview host scrolls to the top on those.
   const tab = (id: string, title: string) => `<button type="button" class="navlink" data-jump="${esc(id)}">${esc(title)}</button>`;
-  const nav = [tab("agents", "Agents"), tab("tools", "Tools"), ...sections.map((s) => tab(s.id, s.title))].join("");
+  const nav = [tab("agents", "Agents"), tab("tools", "Tools"), tab("env", "Environment"), ...sections.map((s) => tab(s.id, s.title))].join("");
   const body: string[] = [];
   const order = team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {});
   const cards = order
@@ -785,6 +842,7 @@ export function teamPage(info: TeamInfo): string {
     });
   body.push(`<section class="card settings" id="agents"><h2>Agents <span class="count">${cards.length}</span></h2><div class="agents">${cards.join("\n")}</div></section>`);
   body.push(toolsSection(team, info));
+  body.push(envSection(info.env));
   for (const s of sections) {
     body.push(`<section class="card settings" id="${esc(s.id)}"><h2>${esc(s.title)}</h2>${s.note ? `<p class="muted small">${esc(s.note)}</p>` : ""}<div class="fields">${s.fields.map((f) => fieldHtml(f, team, info)).join("\n")}</div></section>`);
   }

@@ -128,9 +128,9 @@ func keyList(repo, team string) (*keyListResult, error) {
 				// the team it could read alongside the problems.
 				t, perr := config.Parse(data, path)
 				if t != nil {
-					why = teamKeyRefs(t)
+					return teamEnv(t, path), nil
 				}
-				if perr != nil && t == nil {
+				if perr != nil {
 					res.Problem = perr.Error()
 				}
 			}
@@ -142,6 +142,17 @@ func keyList(repo, team string) (*keyListResult, error) {
 	}
 	res.Keys = list
 	return res, nil
+}
+
+// teamEnv lists the variables a team reads and the saved keys.
+func teamEnv(t *config.Team, path string) *keyListResult {
+	res := &keyListResult{Keychain: keys.Keychain(), Team: path}
+	list, err := keys.List(teamKeyRefs(t))
+	if err != nil {
+		res.Problem = err.Error()
+	}
+	res.Keys = list
+	return res
 }
 
 // teamKeyRefs names the environment variables a team reads credentials from,

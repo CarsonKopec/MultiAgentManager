@@ -96,6 +96,28 @@ func TestKeysAPI(t *testing.T) {
 		t.Errorf("result: %+v", list)
 	}
 
+	// The team settings page gets the same list with the team file.
+	tres, err := s.handle("team", json.RawMessage(`{"repo":`+jsonString(repo)+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(tres); strings.Contains(string(b), secret) {
+		t.Fatalf("team listed a value: %s", b)
+	}
+	ti := tres.(*teamInfo)
+	if ti.Env == nil || ti.Env.Team != ti.Path {
+		t.Fatalf("team env: %+v", ti.Env)
+	}
+	found := false
+	for _, k := range ti.Env.Keys {
+		if k.Name == "JENKINS_API_TOKEN" {
+			found = k.Saved && k.Team == "needed by the jenkins MCP server"
+		}
+	}
+	if !found {
+		t.Fatalf("team env lacks the saved JENKINS_API_TOKEN: %+v", ti.Env.Keys)
+	}
+
 	if _, err := s.handle("set_key", json.RawMessage(`{"name":"PATH","value":"x"}`)); err == nil {
 		t.Error("PATH cannot be saved")
 	}

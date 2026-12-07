@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, applyCard, ciCard, composerData, esc, runPage, teamPage } from "../html";
+import { COMPOSER, applyCard, ciCard, composerData, envSection, esc, runPage, teamPage } from "../html";
 import { AgentEvent, Snapshot, Task, TeamInfo, ciCounts, ciMark, currentStage, groupByStage, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
@@ -287,7 +287,12 @@ test("the Tools section edits MCP servers by kind", () => {
   assert.match(field("mcp_servers", "github", "env"), /data-reset/, "a map with entries from the file can be reset");
   assert.match(field("mcp_servers", "github", "env"), /class="badge set"/);
   assert.match(field("mcp_servers", "jenkins", "allow"), />get\*\nsearch\*<\/textarea>/);
-  assert.match(html, /Reads <code>JENKINS_USER<\/code>, <code>JENKINS_API_TOKEN<\/code>/);
+  // No env from crew: every reference shows as not set, with a way to the Environment section.
+  assert.match(html, /Reads <code>JENKINS_USER<\/code> <span class="set-mark tone-warn" data-env-ref="JENKINS_USER">\(not set\)<\/span>, <code>JENKINS_API_TOKEN<\/code>/);
+  assert.match(html, /data-jump="env">Environment</);
+  // A ${NAME} field offers to keep a pasted secret as a variable, named after its placeholder.
+  assert.match(field("mcp_servers", "jenkins", "basic_auth", "password"), /data-suggest="JENKINS_API_TOKEN"/);
+  assert.ok(html.includes("data-ref-fix"), "no Save it as a variable button");
 
   delete team.mcp_servers;
   assert.match(teamPage(info), /No servers yet/);
@@ -374,4 +379,48 @@ test("the team page offers workflow.apply", () => {
   const html = teamPage(teamInfo());
   assert.ok(html.includes(`data-path="${esc(JSON.stringify(["workflow", "apply"]))}"`), "no workflow.apply field");
   assert.match(html, /Apply approved work/);
+});
+
+test("the Environment section lists the team's variables and saved keys, never values", () => {
+  const info = teamInfo();
+  info.team!.mcp_servers = { jenkins: { url: "https://ci.example.org/mcp-server/mcp", basic_auth: { user: "${JENKINS_USER}", password: "${JENKINS_API_TOKEN}" } } };
+  info.env = {
+    keychain: "Windows Credential Manager",
+    keys: [
+      { name: "ANTHROPIC_API_KEY", label: "Anthropic API key", used_by: "Claude Code agents", saved: false, env: false },
+      { name: "OPENAI_API_KEY", saved: false, env: true, team: "this team's reviewer can use it" },
+      { name: "JENKINS_USER", saved: true, saved_at: "2026-12-06T10:00:00Z", env: false, team: "needed by the jenkins MCP server" },
+      { name: "JENKINS_API_TOKEN", saved: false, env: false, team: "needed by the jenkins MCP server" },
+      { name: "CREW_TOKEN", saved: false, env: false, team: "needed for publishing pull requests (publish.token_env)", env_only: true },
+      { name: "OLD_TOKEN", saved: true, env: false },
+    ],
+  };
+  const html = teamPage(info);
+  assert.match(html, /data-jump="env">Environment</);
+  const sec = envSection(info.env);
+  assert.ok(html.includes(sec), "the page holds the section the hosts redraw");
+  assert.match(sec, /<section class="card settings" id="env"><h2>Environment variables <span class="count">5<\/span>/);
+  assert.ok(!sec.includes("ANTHROPIC_API_KEY"), "a key the team does not use and nobody saved is left out");
+  // The ones the team needs first, in crew's order, then the others it reads, then other saved keys.
+  const order = ["JENKINS_USER", "JENKINS_API_TOKEN", "CREW_TOKEN", "OPENAI_API_KEY", "OLD_TOKEN"].map((n) => sec.indexOf(`data-env="${n}"`));
+  assert.deepEqual([...order].sort((a, b) => a - b), order, `order ${order}`);
+  const row = (n: string) => {
+    const i = sec.indexOf(`data-env="${n}"`);
+    const next = sec.indexOf('data-env="', i + 1);
+    return sec.slice(i, next < 0 ? undefined : next);
+  };
+  assert.match(row("JENKINS_API_TOKEN"), /aria-hidden="true">!<[\s\S]*Not set; the team needs it[\s\S]*data-cmd="setEnv" data-arg="JENKINS_API_TOKEN">Set value…/);
+  assert.match(row("JENKINS_USER"), /Saved in Windows Credential Manager[\s\S]*data-cmd="setEnv" data-arg="JENKINS_USER">Replace…[\s\S]*data-cmd="removeEnv" data-arg="JENKINS_USER">Remove/);
+  assert.match(row("OPENAI_API_KEY"), /Set in your environment[\s\S]*>Save in crew…/);
+  assert.match(row("CREW_TOKEN"), /set it in the environment/);
+  assert.doesNotMatch(row("CREW_TOKEN"), /data-cmd="setEnv"/, "crew cannot store CREW_ variables");
+  assert.match(sec, /<div class="env-row tone-warn" data-env="JENKINS_API_TOKEN">/);
+  assert.match(sec, /<div class="env-row tone-good" data-env="JENKINS_USER">/);
+  assert.match(sec, /data-cmd="newEnv"/);
+  assert.match(sec, /kept in Windows Credential Manager, never in the team file/);
+  // The server card marks which of its variables have a value.
+  assert.match(html, /data-env-ref="JENKINS_USER">✓<\/span>, <code>JENKINS_API_TOKEN<\/code> <span class="set-mark tone-warn" data-env-ref="JENKINS_API_TOKEN">\(not set\)/);
+
+  assert.match(envSection(null), /The team reads no keys or tokens yet/);
+  assert.match(envSection({ keychain: "k", keys: [], problem: "the list of saved keys is damaged" }), /env-problem">the list of saved keys is damaged/);
 });

@@ -144,6 +144,12 @@
     if (et) {
       et.textContent = err;
     }
+    // A pasted secret where a ${NAME} reference belongs: offer to keep it in
+    // crew's keychain instead.
+    const fix = f.querySelector("[data-ref-fix]");
+    if (fix) {
+      fix.classList.toggle("hidden", !(err && typeof v === "string" && !v.includes("${")));
+    }
     if (JSON.stringify(v) === f.dataset.orig) {
       dirty.delete(f);
     } else {
@@ -401,6 +407,34 @@
         refreshBar();
         showBanner(m.text, "bad", m.reload ? { label: "Reload", cmd: "reload" } : undefined);
         break;
+      case "env": {
+        // The Environment section alone, after a key changed: unsaved edits
+        // elsewhere on the page stay.
+        const old = document.getElementById("env");
+        if (old && typeof m.html === "string") {
+          old.outerHTML = m.html;
+          applyFilter();
+        }
+        // The servers' "reads NAME ✓ / (not set)" marks.
+        /** @type {string[]} */
+        const set = Array.isArray(m.set) ? m.set : [];
+        for (const el of Array.from(main.querySelectorAll("[data-env-ref]"))) {
+          const on = set.includes((/** @type {HTMLElement} */ (el).dataset.envRef || "").toUpperCase());
+          el.className = `set-mark tone-${on ? "good" : "warn"}`;
+          el.textContent = on ? "✓" : "(not set)";
+        }
+        break;
+      }
+      case "useRef": {
+        // A secret was saved as a variable: the field now references it.
+        const f = fields().find((x) => x.dataset.path === m.path);
+        if (f && typeof m.ref === "string") {
+          inputOf(f).value = m.ref;
+          update(f);
+          inputOf(f).focus();
+        }
+        break;
+      }
       case "changed":
         if (dirty.size > 0) {
           showBanner("The team file changed on disk. Reload to see the new values; your unsaved changes here will be lost.", "warn", { label: "Reload", cmd: "reload" });
@@ -464,6 +498,18 @@
       const f = reset.closest(".field");
       if (f instanceof HTMLElement) {
         setReset(f, !f.classList.contains("reset"));
+      }
+      return;
+    }
+    const fix = t.closest("[data-ref-fix]");
+    if (fix) {
+      e.preventDefault();
+      const f = fix.closest(".field");
+      if (f instanceof HTMLElement) {
+        const v = read(f);
+        if (typeof v === "string") {
+          vscode.postMessage({ cmd: "refToEnv", value: v, suggest: f.dataset.suggest || "", path: f.dataset.path || "" });
+        }
       }
       return;
     }

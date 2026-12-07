@@ -5,7 +5,8 @@ import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
-import { COMPOSER, SAVE_BAR, composerData, esc, runPage, teamPage } from "./html";
+import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
+import { COMPOSER, SAVE_BAR, composerData, envSection, esc, runPage, teamPage } from "./html";
 import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, firstLine, isTerminal, matchFiles, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
@@ -379,8 +380,8 @@ class TeamPanel {
     private readonly state: CrewState,
     private readonly log: (line: string) => void,
   ) {
-    panel.webview.onDidReceiveMessage((m: { cmd?: string; arg?: string; changes?: TeamChange[]; hash?: string }) => {
-      void this.onMessage(m);
+    panel.webview.onDidReceiveMessage((m: TeamMessage) => {
+      void this.onMessage(m).catch((err) => void vscode.window.showErrorMessage(`crew: ${(err as Error).message}`));
     });
     this.watch();
     panel.onDidDispose(() => {
@@ -461,7 +462,7 @@ class TeamPanel {
     return vscode.commands.executeCommand("crew.listTools", this.repo, name, this.info?.path ?? this.file);
   }
 
-  private async onMessage(m: { cmd?: string; arg?: string; changes?: TeamChange[]; hash?: string }): Promise<void> {
+  private async onMessage(m: TeamMessage): Promise<void> {
     switch (m.cmd) {
       case "ready":
         if (this.info) {
@@ -489,7 +490,7 @@ class TeamPanel {
         }
         const ok = await this.save([...(m.changes ?? []), ...serverChanges(added.name, added.server)], m.hash ?? "", `Added ${added.name}`);
         if (ok) {
-          await announceServer(added.name, added.server, () => this.listTools(added.name));
+          await announceServer(added.name, added.server, this.info?.env, () => this.listTools(added.name), () => this.jump("env"));
         }
         return;
       }
@@ -510,8 +511,124 @@ class TeamPanel {
       case "extendHelp":
         await vscode.commands.executeCommand("crew.extend");
         return;
+      case "setEnv":
+        await this.setEnv(m.arg ?? "");
+        return;
+      case "newEnv": {
+        const name = await vscode.window.showInputBox({
+          title: "New variable",
+          prompt: "The name the team file references as ${NAME}, for example JENKINS_API_TOKEN. You paste its value next.",
+          placeHolder: "JENKINS_API_TOKEN",
+          ignoreFocusOut: true,
+          validateInput: (v) => (KEY_NAME.test(v.trim()) ? undefined : "Use letters, digits and _, starting with a letter or _"),
+        });
+        if (name) {
+          await this.setEnv(name.trim());
+        }
+        return;
+      }
+      case "removeEnv":
+        await this.removeEnv(m.arg ?? "");
+        return;
+      case "refToEnv":
+        await this.refToEnv(m.value ?? "", m.suggest ?? "", m.path ?? "");
+        return;
     }
   }
+
+  private keychain(): string {
+    return this.info?.env?.keychain || "the system keychain";
+  }
+
+  /**
+   * Keeps a variable's value in crew's keychain: the one given (a secret
+   * pasted into a field), or one asked for in a password box. The page only
+   * ever sees names.
+   */
+  private async setEnv(name: string, given?: string): Promise<boolean> {
+    if (!name) {
+      return false;
+    }
+    const value =
+      given ??
+      (await vscode.window.showInputBox({
+        title: `Set ${name}`,
+        prompt: `Paste the key or token. crew keeps it in ${this.keychain()}, never in the team file, and never shows it again.`,
+        password: true,
+        ignoreFocusOut: true,
+        validateInput: (v) => (v.trim() ? undefined : "Paste the value first"),
+      }));
+    if (value === undefined) {
+      return false;
+    }
+    const res = await this.state.client.request<{ warning?: string }>("set_key", { name, value });
+    this.log(`team: saved the value of ${name} in ${this.keychain()}`);
+    await this.refreshEnv();
+    if (res.warning) {
+      void vscode.window.showWarningMessage(`crew: ${res.warning}`);
+    } else {
+      void vscode.window.showInformationMessage(`crew: saved ${name}. Runs started from now on get it.`);
+    }
+    return true;
+  }
+
+  private async removeEnv(name: string): Promise<void> {
+    const k = this.info?.env?.keys?.find((x) => x.name === name);
+    const pick = await vscode.window.showWarningMessage(
+      `Remove the saved ${name}?`,
+      { modal: true, detail: `crew deletes its value from ${this.keychain()}. ${k?.env ? "Runs started afterwards use the value in VS Code's environment again." : "Runs started afterwards no longer get it."} Running runs keep the value they started with.` },
+      "Remove",
+    );
+    if (pick !== "Remove") {
+      return;
+    }
+    await this.state.client.request("delete_key", { name });
+    this.log(`team: removed the saved ${name}`);
+    await this.refreshEnv();
+  }
+
+  /** A secret pasted where a ${NAME} reference belongs: keep it in crew and reference it. */
+  private async refToEnv(value: string, suggest: string, fieldPath: string): Promise<void> {
+    if (!value.trim()) {
+      return;
+    }
+    const name = await vscode.window.showInputBox({
+      title: "Save it as a variable",
+      prompt: `crew keeps the value you pasted in ${this.keychain()} under this name, and the field references it as \${NAME}.`,
+      value: suggest,
+      placeHolder: "JENKINS_API_TOKEN",
+      ignoreFocusOut: true,
+      validateInput: (v) => (KEY_NAME.test(v.trim()) ? undefined : "Use letters, digits and _, starting with a letter or _"),
+    });
+    if (!name) {
+      return;
+    }
+    const n = name.trim();
+    if (await this.setEnv(n, value)) {
+      void this.panel.webview.postMessage({ type: "useRef", path: fieldPath, ref: `\${${n}}` });
+    }
+  }
+
+  /** Redraws the Environment section alone, so unsaved edits on the page stay. */
+  private async refreshEnv(): Promise<void> {
+    const env = await this.state.client.request<KeyList>("keys", { repo: this.repo, team: this.info?.path || this.file });
+    if (this.info) {
+      this.info.env = env;
+    }
+    void this.panel.webview.postMessage({ type: "env", html: envSection(env), set: envSetNames(env) });
+  }
+}
+
+/** What the team page sends: a command, and its unsaved edits or the field a secret was pasted in. */
+interface TeamMessage {
+  cmd?: string;
+  arg?: string;
+  changes?: TeamChange[];
+  hash?: string;
+  /** refToEnv: the pasted secret, a suggested variable name and the field's path (JSON). */
+  value?: string;
+  suggest?: string;
+  path?: string;
 }
 
 /** Asks for a new MCP server: its kind, name and endpoint or command. */
@@ -609,15 +726,20 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   return { name, server: serverTemplate(tpl, target) };
 }
 
-/** Says which environment variables a new server needs, by name only. */
-async function announceServer(name: string, server: MCPServer, listTools: () => Thenable<unknown>): Promise<void> {
+/** Says which environment variables a new server needs, by name only, and offers to set the missing ones. */
+async function announceServer(name: string, server: MCPServer, env: KeyList | null | undefined, listTools: () => Thenable<unknown>, showEnv: () => void): Promise<void> {
   const refs = serverEnvRefs(server);
-  const missing = refs.filter((r) => !process.env[r]);
-  const needs = refs.length ? ` It reads ${refs.join(" and ")} from the environment crew runs in.` : "";
-  const unset = missing.length ? ` ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set in VS Code's environment yet; set ${missing.length === 1 ? "it" : "them"} and restart VS Code so the runs it starts see ${missing.length === 1 ? "it" : "them"}.` : "";
-  const pick = await vscode.window.showInformationMessage(`crew: added the ${name} server.${needs}${unset}`, "List Tools");
+  // Saved in crew's keychain or set in the environment crew api runs in.
+  const set = new Set(envSetNames(env));
+  const missing = refs.filter((r) => !set.has(r.toUpperCase()) && !process.env[r]);
+  const one = missing.length === 1;
+  const needs = refs.length ? ` It reads ${refs.join(" and ")}.` : "";
+  const unset = missing.length ? ` ${missing.join(" and ")} ${one ? "has" : "have"} no value yet: set ${one ? "it" : "them"} under Environment, and runs started afterwards get ${one ? "it" : "them"}.` : "";
+  const pick = await vscode.window.showInformationMessage(`crew: added the ${name} server.${needs}${unset}`, ...(missing.length ? ["Set Values"] : []), "List Tools");
   if (pick === "List Tools") {
     await listTools();
+  } else if (pick === "Set Values") {
+    showEnv();
   }
 }
 

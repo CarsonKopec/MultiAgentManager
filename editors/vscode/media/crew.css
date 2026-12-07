@@ -879,6 +879,86 @@ textarea:focus {
   font-size: 0.88em;
 }
 
+/* Environment variables: where each key's value comes from */
+.env-list {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.env-row {
+  display: grid;
+  grid-template-columns: 22px minmax(160px, 1.2fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+}
+
+.env-row + .env-row {
+  border-top: 1px solid var(--border);
+}
+
+.env-sym {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: var(--tone, var(--muted));
+  background: color-mix(in srgb, var(--tone, var(--muted)) 16%, transparent);
+  font-size: 0.78em;
+  font-weight: 800;
+}
+
+.env-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.env-name code {
+  overflow-wrap: anywhere;
+}
+
+.env-state {
+  min-width: 0;
+}
+
+.env-row.tone-warn .env-state {
+  color: var(--warn);
+}
+
+.env-row.tone-none .env-state {
+  color: var(--muted);
+}
+
+.env-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.set-mark {
+  color: var(--tone);
+}
+
+.ref-fix {
+  margin-top: 6px;
+}
+
+@media (max-width: 640px) {
+  .env-row {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  .env-state,
+  .env-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
 .server-card.removed {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--bad) 55%, var(--border));

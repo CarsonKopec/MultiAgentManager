@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -303,6 +304,7 @@ type server struct {
 	sess     *mcp.ClientSession
 	cmd      *exec.Cmd
 	stderr   *tail
+	ht       *headerTransport // HTTP servers
 	tools    []Tool
 	hidden   []string
 	skipped  []string
@@ -323,6 +325,9 @@ func (s *server) ensure(ctx context.Context) (*mcp.ClientSession, error) {
 		return nil, s.err
 	}
 	if err := s.connectLocked(ctx); err != nil {
+		if why := s.ht.offsiteSeen(); why != "" {
+			err = errors.New(why) // the SDK's wrapping only names the request
+		}
 		s.err, s.failedAt = errors.New(s.m.red.String(err.Error())), time.Now()
 		s.m.logf("mcp server %s: %v", s.name, s.err)
 		return nil, s.err
@@ -391,6 +396,7 @@ func (s *server) transport() (mcp.Transport, error) {
 	missingErr := func() error {
 		return fmt.Errorf("set %s in the environment that starts crew", strings.Join(dedupe(missing), ", "))
 	}
+	s.ht = nil
 	if s.cfg.URL != "" {
 		endpoint := expand(s.cfg.URL)
 		headers := map[string]string{}
@@ -415,7 +421,8 @@ func (s *server) transport() (mcp.Transport, error) {
 		if len(missing) > 0 {
 			return nil, missingErr()
 		}
-		hc := &http.Client{Transport: &headerTransport{base: http.DefaultTransport, headers: headers}}
+		s.ht = &headerTransport{base: http.DefaultTransport, headers: headers}
+		hc := &http.Client{Transport: s.ht}
 		return &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: hc, DisableStandaloneSSE: true, MaxRetries: 2}, nil
 	}
 	command := expand(s.cfg.Command)
@@ -595,10 +602,13 @@ func render(res *mcp.CallToolResult) string {
 	return text
 }
 
-// headerTransport adds fixed headers to every request.
+// headerTransport adds fixed headers to every request, and explains a
+// redirect that leaves the server's origin (an access gateway's sign-in page)
+// instead of letting it fail later with the gateway's long URL.
 type headerTransport struct {
 	base    http.RoundTripper
 	headers map[string]string
+	seen    atomic.Pointer[string]
 }
 
 func (h *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -606,7 +616,60 @@ func (h *headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	for k, v := range h.headers {
 		r.Header.Set(k, v)
 	}
-	return h.base.RoundTrip(r)
+	res, err := h.base.RoundTrip(r)
+	if err != nil {
+		return res, err
+	}
+	if msg := h.offsite(r, res); msg != "" {
+		_ = res.Body.Close()
+		h.seen.Store(&msg)
+		return nil, errors.New(msg)
+	}
+	return res, nil
+}
+
+// offsiteSeen returns the explanation of the last redirect crew refused.
+func (h *headerTransport) offsiteSeen() string {
+	if h == nil {
+		return ""
+	}
+	if p := h.seen.Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
+// offsite explains a redirect to another origin, which crew does not follow.
+// The target is named without its query, which gateways fill with tokens.
+func (h *headerTransport) offsite(r *http.Request, res *http.Response) string {
+	if res.StatusCode < 300 || res.StatusCode > 399 {
+		return ""
+	}
+	loc, err := res.Location()
+	if err != nil || (loc.Scheme == r.URL.Scheme && strings.EqualFold(loc.Host, r.URL.Host)) {
+		return ""
+	}
+	host := r.URL.Host
+	switch {
+	case strings.EqualFold(loc.Host, host):
+		return fmt.Sprintf("%s redirected crew from %s to %s; use %s://%s in the server's URL", host, r.URL.Scheme, loc.Scheme, loc.Scheme, host)
+	case strings.HasSuffix(strings.ToLower(loc.Hostname()), ".cloudflareaccess.com"):
+		if h.has("CF-Access-Client-Id") {
+			return fmt.Sprintf("%s is behind Cloudflare Access, which did not accept the service token in the CF-Access-Client-Id and CF-Access-Client-Secret headers: check both values, and that the Access application for %s has a policy with the Service Auth action that includes this token", host, host)
+		}
+		return fmt.Sprintf("%s is behind Cloudflare Access, which sent crew to its sign-in page. Give crew a service token: create one in Cloudflare Zero Trust (Access, Service credentials, Service Tokens), add a policy with the Service Auth action that includes it to the Access application for %s, then give this server the header CF-Access-Client-Id with the value ${CF_ACCESS_CLIENT_ID} and the header CF-Access-Client-Secret with the value ${CF_ACCESS_CLIENT_SECRET}, and set both variables", host, host)
+	}
+	return fmt.Sprintf("%s redirected crew to %s://%s%s, another site (a sign-in page or gateway?); crew does not follow redirects off the server's origin: use the server's own MCP endpoint, or add the headers its gateway accepts", host, loc.Scheme, loc.Host, loc.EscapedPath())
+}
+
+// has reports whether a header is sent, ignoring case.
+func (h *headerTransport) has(name string) bool {
+	for k := range h.headers {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // tail keeps the end of a stream.

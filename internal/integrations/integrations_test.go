@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -13,6 +14,8 @@ import (
 	"crew/internal/config"
 	"crew/internal/integrations/mcptest"
 	"crew/internal/redact"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestMain(m *testing.M) {
@@ -197,5 +200,64 @@ func TestStdioServer(t *testing.T) {
 	get, _ := m.Tool(ctx, "fake__get_thing")
 	if res, err := m.Call(ctx, get, json.RawMessage(`{"id":"7"}`)); err != nil || res.Text != "thing 7" {
 		t.Fatalf("after timeout: %+v %v", res, err)
+	}
+}
+
+// A server behind an access gateway answers with a redirect to its sign-in
+// page. crew does not follow it, and says what to do without the gateway's
+// long URL and the tokens in its query.
+func TestOffsiteRedirects(t *testing.T) {
+	to := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, to, http.StatusFound)
+	}))
+	defer srv.Close()
+	t.Setenv("CREW_TEST_CF_ID", "id.access")
+	t.Setenv("CREW_TEST_CF_SECRET", "cf-secret-value-123")
+	status := func(s *config.MCPServer) string {
+		s.URL, s.TimeoutSeconds = srv.URL, 5
+		m := New(map[string]*config.MCPServer{"ci": s}, t.TempDir(), nil, nil)
+		defer m.Close()
+		return m.Status(context.Background())[0].Err
+	}
+
+	to = "https://team.cloudflareaccess.com/cdn-cgi/access/login/ci.example.com?kid=abc&meta=eyJsecretish"
+	err := status(&config.MCPServer{})
+	if !strings.HasPrefix(err, "127.0.0.1:") || !strings.Contains(err, "is behind Cloudflare Access, which sent crew to its sign-in page") || !strings.Contains(err, "header CF-Access-Client-Secret with the value ${CF_ACCESS_CLIENT_SECRET}") || strings.Contains(err, "meta=") {
+		t.Fatalf("no service token: %s", err)
+	}
+	err = status(&config.MCPServer{Headers: map[string]string{"CF-Access-Client-Id": "${CREW_TEST_CF_ID}", "CF-Access-Client-Secret": "${CREW_TEST_CF_SECRET}"}})
+	if !strings.Contains(err, "did not accept the service token") || strings.Contains(err, "cf-secret-value") {
+		t.Fatalf("rejected token: %s", err)
+	}
+
+	to = "https://login.example.org/sso/start?session=tok123"
+	if err := status(&config.MCPServer{}); !strings.Contains(err, "redirected crew to https://login.example.org/sso/start, another site") || strings.Contains(err, "tok123") {
+		t.Fatalf("other gateway: %s", err)
+	}
+
+	// Another port is another origin.
+	other := mcptest.ServeHTTP(nil, nil)
+	defer other.Close()
+	to = other.URL
+	if err := status(&config.MCPServer{}); !strings.Contains(err, "another site") {
+		t.Fatalf("other port: %s", err)
+	}
+
+	// A redirect within the server is still followed.
+	mcpSrv := mcptest.NewServer(nil)
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return mcpSrv }, nil)
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/old" {
+			http.Redirect(w, r, "/mcp", http.StatusPermanentRedirect)
+			return
+		}
+		h.ServeHTTP(w, r)
+	}))
+	defer moved.Close()
+	m := New(map[string]*config.MCPServer{"ci": {URL: moved.URL + "/old", TimeoutSeconds: 5}}, t.TempDir(), nil, nil)
+	defer m.Close()
+	if st := m.Status(context.Background())[0]; st.Err != "" || len(st.Tools) == 0 {
+		t.Fatalf("same-site redirect: %+v", st)
 	}
 }

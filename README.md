@@ -335,6 +335,14 @@ Use the server's own switches too: GitHub's `--read-only` and `--toolsets`, or a
 
 Run `crew mcp` to connect and list every tool with its policy (`run`, `ask` or `hidden`), which is the easiest way to write `allow` and `deny` globs. `crew doctor` checks that referenced variables are set and stdio commands are on PATH, and `crew doctor --online` connects. Under `data_policy: local_only`, only servers marked `local: true` (on a loopback or approved local URL) are allowed.
 
+**Behind an access gateway.** crew does not follow a redirect to another site, such as a single sign-on page in front of the server; `crew mcp` says where it was sent instead. For Cloudflare Access, create a service token in Zero Trust (Access, Service credentials, Service Tokens), add a policy with the Service Auth action that includes it to the server's Access application, and send it with the server's requests:
+
+```yaml
+    headers:
+      CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}
+      CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}
+```
+
 ## Antigravity CLI (`agy`)
 
 Set `backend: antigravity` on any agent (or `crew init --preset antigravity`). Install `agy` with `irm https://antigravity.google/cli/install.ps1 | iex` and check it with `crew doctor`.

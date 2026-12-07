@@ -21,6 +21,7 @@ export const PRESETS = [
   { name: "mixed", description: "agents on different backends" },
   { name: "grok-ollama", description: "Grok and a local Ollama model" },
   { name: "local", description: "local models only" },
+  { name: "company", description: "recurring marketing and engineering jobs, questions answered by an operations agent" },
   { name: "mock", description: "scripted agents, no model calls (try crew out)" },
 ];
 

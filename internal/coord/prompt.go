@@ -106,6 +106,11 @@ Your job as reviewer:
 - When the candidate is the planner's answer to a question, there is no plan: judge it against the request and verify its claims against the repository. You review an answer once. Approve if it is correct and answers the question; otherwise request changes. Either way, put each correction or missing point in findings: they are added to the answer as notes for the human, and there is no revision round.
 `)
 	}
+	if a.Name == c.delegate() {
+		b.WriteString(`
+You also answer for the human: questions agents ask the human reach you instead. Decide them from the run goal, the task, the plan, attached documents and your instructions, and reply with the decision and why. Return a question with escalate(question_id, reason) when it needs credentials, spending, a legal or irreversible choice, or information you lack. You never decide approvals.
+`)
+	}
 	b.WriteString(c.externalSection(a))
 	if ac := c.AgentCfg(a.Name); ac != nil && strings.TrimSpace(ac.Instructions) != "" {
 		b.WriteString("\nAdditional instructions from the team configuration:\n")
@@ -129,6 +134,9 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 		fmt.Fprintf(&b, "\n## Goal\n%s\n", run.Goal)
 	}
 	b.WriteString(c.documentsSection(ts))
+	if run != nil && strings.HasPrefix(run.Source, "automation:") && (ts.Agent.Role == "planner" || ts.Agent.Role == "reviewer") {
+		b.WriteString(c.historySection(ctx))
+	}
 	if ts.Task != nil {
 		b.WriteString("\n")
 		b.WriteString(c.TaskBrief(ctx, ts.Task, Caller{Agent: ts.Agent, Workdir: workdir, Writable: writable}))
@@ -156,13 +164,35 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 			how = "submit_findings, or reply for a quick fact"
 		}
 		fmt.Fprintf(&b, "\n## Open questions addressed to you (answer with %s)\n", how)
+		delegated := false
 		for _, q := range open {
-			fmt.Fprintf(&b, "- %s from %s: %s\n", q.ID, q.Asker, q.Text)
+			mark := ""
+			if q.RoutedFrom != "" {
+				mark = " (delegated)"
+			}
+			fmt.Fprintf(&b, "- %s from %s%s: %s\n", q.ID, q.Asker, mark, q.Text)
+			delegated = delegated || q.RoutedFrom != ""
+		}
+		if delegated {
+			b.WriteString("\n## Decisions delegated to you\n")
+			b.WriteString("The operator is not answering routine questions (workflow.human_question_agent names you). For each question marked delegated above, decide from the run goal, the task and its plan, the attached documents (read_document) and your instructions, then call reply(question_id, text) with the decision and the reason for it. If you cannot decide responsibly (it needs credentials, spending, a legal or irreversible choice, or information you do not have), call escalate(question_id, reason) instead; the human then answers on the same question. Never leave a delegated question unanswered. You cannot approve or reject approvals; those stay with the approval path the team configured.\n")
 		}
 	}
 	b.WriteString("\n## What to do now\n")
 	b.WriteString(c.instruction(ts))
 	return b.String()
+}
+
+// historySection is a bounded, read-only snapshot of the repository's recent
+// commits up to the run's base commit: each commit's line (hash, date, author,
+// subject) followed by the paths it changed. Scheduled runs summarize recent work,
+// and the plan profile has no Git history tool of its own.
+func (c *Coordinator) historySection(ctx context.Context) string {
+	out, err := workspace.Git(ctx, c.WS.Worktree, "log", "-n", "25", "--date=short", "--name-only", "--pretty=format:%n%h %ad %an: %s", c.Base)
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ""
+	}
+	return fmt.Sprintf("\n## Recent repository history (read-only snapshot up to %s, newest first)\n%s\n", short(c.Base), limit(c.Red.String(strings.TrimSpace(out)), 6000))
 }
 
 func (c *Coordinator) openQuestionsFor(name string) []*model.Question {

@@ -278,7 +278,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		// An agent waiting out a usage limit continues on its own, so a run
 		// with nothing else to do is not stuck.
 		if r.OnIdle != nil {
-			if idle && !(run.Status == model.RunRunning && r.C.LimitPending()) {
+			if idle && !(run.Status == model.RunRunning && r.C.WaitDeferred()) {
 				if idleSince.IsZero() {
 					idleSince = time.Now()
 				} else if time.Since(idleSince) > 3*time.Second {
@@ -360,7 +360,9 @@ func (r *Runner) shutdown() {
 	for (r.activeCount() > 0 || r.C.ActiveOperations() > 0) && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	_ = os.Remove(filepath.Join(r.RunDir, "runner.json"))
+	// runner.json is left behind on purpose: removing it would race with a
+	// newer runner publishing its own, and Alive ignores a stale descriptor
+	// (it checks the process and dials the endpoint with the run's token).
 }
 
 // schedule starts turns within concurrency and writer limits.

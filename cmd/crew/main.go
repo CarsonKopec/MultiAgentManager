@@ -83,6 +83,8 @@ func run(args []string) int {
 		err = cmdConfig(rest)
 	case "schema":
 		os.Stdout.Write(config.JSONSchema)
+	case "automate":
+		err = cmdAutomate(rest)
 	case "mcp":
 		err = cmdMCP(rest)
 	case "api":
@@ -154,6 +156,13 @@ Act on a run (also in the TUI)
                                         workflow.apply is off)
   crew pause|resume|cancel <run> [--headless]
 
+Automate
+  crew automate list|once|watch [--repo DIR] [--team team.yaml] [--poll 30s]
+                                        run the team file's recurring jobs (automations):
+                                        list shows each job's next due time and latest run,
+                                        once starts the jobs that are due and returns,
+                                        watch keeps doing that until ctrl+c
+
 Clean up
   crew delete <run>... [--force] [--delete-branch] [--no-reports] [--export DIR] [--dry-run]
                                         remove runs: worktree, checkouts, logs and records
@@ -164,7 +173,7 @@ Clean up
                                         kept unless --delete-branches.
 
 Set up
-  crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]
+  crew init [--preset claude|antigravity|mixed|grok-ollama|local|company|company-mock|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
   crew config [--team team.yaml]        effective configuration and where each value comes from
   crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into

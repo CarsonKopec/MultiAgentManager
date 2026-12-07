@@ -334,6 +334,7 @@ var presetInfo = []tui.Preset{
 	{Name: "antigravity", Description: "Google Antigravity CLI (agy) in every role"},
 	{Name: "grok-ollama", Description: "Grok plans through xAI; local Ollama models develop and review"},
 	{Name: "local", Description: "Ollama only: nothing leaves this machine"},
+	{Name: "company", Description: "Claude runs recurring marketing and engineering jobs; an operations agent answers routine questions"},
 	{Name: "mock", Description: "scripted agents: try the workflow with no credentials"},
 }
 

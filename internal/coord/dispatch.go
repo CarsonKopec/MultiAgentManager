@@ -76,6 +76,15 @@ If you cannot continue without the answer, end your turn now; you will be resume
 			return tools.Errorf("%v", err)
 		}
 		return tools.OK("reply %s recorded for question %s", m.ID, m.QuestionID)
+	case "escalate":
+		if me != c.delegate() {
+			return tools.Errorf("escalate is only for the agent that answers the human's questions (workflow.human_question_agent)")
+		}
+		q, err := c.Escalate(me, tools.Str(args, "question_id"), tools.Str(args, "reason"), key)
+		if err != nil {
+			return tools.Errorf("%v", err)
+		}
+		return tools.OK("question %s was returned to the human with your reason. Do not answer it; end your turn.", q.ID)
 	case "handoff":
 		task, dup, err := c.Handoff(me, tools.Str(args, "to"), tools.Str(args, "task_id"), tools.Str(args, "summary"), tools.Strs(args, "artifacts"), key, me)
 		if err != nil {

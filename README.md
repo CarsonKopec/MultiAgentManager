@@ -9,7 +9,7 @@ This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go 
 ```powershell
 go build -o crew.exe ./cmd/crew
 .\crew.exe demo                 # sample repo + scripted agents: no credentials needed
-.\crew.exe init                 # writes team.yaml (presets: claude, antigravity, mixed, grok-ollama, local, mock)
+.\crew.exe init                 # writes team.yaml (presets: claude, antigravity, mixed, grok-ollama, local, company, mock)
 .\crew.exe doctor               # backends, versions, auth readiness, git, execution environment
 .\crew.exe run --task "Add JSON output to the status command"
 .\crew.exe run --issue 142      # reads the issue with gh
@@ -51,6 +51,40 @@ crew changes nothing and tells you why when:
 The run still completes. Its page shows **The work is not in your folder yet** with the files involved; fix the cause and press **Try again**. A finished run whose work was not applied has **Apply to my folder** on its page, and in VS Code **Apply Work to the Repository** in its context menu. In the TUI, use Ctrl+P › Apply; from the command line, `crew apply <run>`. Applying again does nothing once your branch has the work.
 
 To keep the work on the run's branch until you apply it yourself, set `workflow.apply: off`. That is the default when crew opens a draft pull request, so the work reaches your branch through the pull request. A run that only answered a question or wrote a report has no files to apply.
+
+## Running a company
+
+crew can run on its own: an **operations agent** answers the questions agents would put to you, and **automations** start recurring runs, for example marketing and engineering jobs. Everything still goes through crew's runs, reviews, checks, limits and controls.
+
+```powershell
+crew init --preset company        # team.yaml with operations, marketing-planner, engineering-planner, developer, reviewer
+crew doctor                       # check that Claude Code is installed and signed in
+crew automate list                # each job's next due time and latest run
+crew automate once                # start the jobs that are due, then return
+crew automate watch               # keep starting them; ctrl+c stops scheduling
+```
+
+**Setup.** The preset needs a configured model provider (Claude Code, by default) and the repository; edit `team.yaml` to change backends. Without credentials, use `crew init --preset company-mock`: the same agents, jobs and policies on scripted agents (the marketing planner writes a launch brief from the commit history it is given, the developer adds `RELEASE_NOTES.md`). Replacing `claude-code` by `mock` by hand is not enough, because the mock's default scripts do not play those roles.
+
+Scheduled runs give their planner and reviewer a bounded, read-only snapshot of the repository's recent commits (up to the run's base), so a brief reflects what changed even when the repository keeps no changelog.
+
+**Questions answered by an agent.** `workflow.human_question_agent: operations` names a planner agent (plan profile). When an agent calls `ask` with `to: human`, the question goes to that agent instead, in the same step that records it. The question keeps its original destination (`routed_from`), and the agent's reply is recorded with its name and reasoning, so `crew export` shows the question, the routing and who answered. The agent decides from the run goal, the task and plan, attached documents and its `instructions`. It can return a question with the `escalate` tool and a reason, and crew returns it too when the agent's turn ends without a decision, fails, is unavailable or times out. That happens once per question, on the same question id, with a fresh `question_timeout_minutes` for you; it then shows in `crew inbox` and the usual UIs. You can still answer first, and only one answer is ever accepted. The agent never decides approvals: plan and publication approvals follow `workflow.approve_plan` and `workflow.approve_publication` (the company preset approves routine plans by policy and still asks before publishing). Remove the setting and every question reaches you.
+
+**Jobs.** `automations` in the team file name each job, its `task`, an `interval_minutes` and an optional `planner`:
+
+```yaml
+automations:
+  marketing:
+    planner: marketing-planner
+    interval_minutes: 10080
+    task: "Turn recent changes into a launch brief. Use the company brief @docs/company-brief.md"
+```
+
+`@path` files are copied into each run, relative to the repository. A new job is due on the first dispatch; after that it is due every interval from its last due time, and missed intervals collapse into one run. A job has at most one unfinished run: while its run is running, paused, blocked or waiting for you, the job is skipped (other jobs still start), and it continues once that run ends. Progress is stored per repository, team file and job, so repeated, concurrent or restarted `crew automate` commands do not start an occurrence twice, and a run recorded but not launched is started on the next dispatch. Runs are labelled `automation:<job>` and are ordinary runs: use `crew status`, `crew attach`, `crew pause|cancel`, `crew extend`, the desktop app or VS Code to manage them.
+
+**Start and stop.** `crew automate once` starts what is due and returns; run it from cron or Task Scheduler for a schedule outside crew. `crew automate watch` keeps checking every `--poll` (default 30s) and rereads the team file each time; stop it with ctrl+c (or by ending its process), which stops future launches while started runs keep going. Budgets (`limits.*`, including `max_cost_usd`) apply to each run, not to the whole company.
+
+**Extending it.** Give agents your company brief by attaching it in a job's task (`@docs/company-brief.md`) and in the operations agent's `instructions`. Add another department by adding a planner agent and a job that names it. Connect a marketing or other service through an MCP server in `mcp_servers`, limited to the agents that need it with `agents:` and gated with `allow`, `approve` and `deny` tool patterns (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)); put anything that publishes under `approve` so it waits for you.
 
 ## The TUI
 
@@ -101,6 +135,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 | `crew delete <run>…`, `crew prune [--older-than 7d] [--all]` | Remove runs: worktree, checkouts, logs and records. Reviewed reports and answers are kept in `.crew/reports`; see [Cleaning up runs](#cleaning-up-runs) |
 | `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
 | `crew apply <run>` | Merge a finished run's approved work into the branch checked out in your folder; see [Getting the work into your folder](#getting-the-work-into-your-folder) |
+| `crew automate list\|once\|watch [--repo DIR] [--team f] [--poll 30s]` | Run the team file's recurring jobs; see [Running a company](#running-a-company) |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
@@ -218,7 +253,7 @@ Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and p
 
 `effort` sets reasoning effort per agent for `claude-code` and `antigravity` (`low`, `medium`, `high`, `xhigh`, `max`) and `codex` (also `ultra`). Set `model` and `effort` explicitly for Codex agents: otherwise each turn uses your `~/.codex/config.toml` defaults.
 
-Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report | lose-session | answer | limit-once | limit-long-once | limit-unknown-once | parts | parts-conflict | research`.
+Grok agents take `model`, `api_key_env` (the **name** of an environment variable, never a key) and optional `endpoint`. Ollama agents take `model`, `endpoint` (default `http://127.0.0.1:11434`), `options` and `context_tokens`. The `mock` backend takes `script: default | ask-human | changes-once | fail-auth | slow | report | lose-session | answer | limit-once | limit-long-once | limit-unknown-once | parts | parts-conflict | research | escalate | silent | fail-inbox | brief | release`.
 
 Any agent can set `max_turn_minutes` to override `limits.max_turn_minutes` for its own turns.
 

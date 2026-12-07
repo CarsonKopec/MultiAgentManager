@@ -807,6 +807,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
         { label: "mixed", description: "agents on different backends" },
         { label: "grok-ollama", description: "Grok and a local Ollama model" },
         { label: "local", description: "local models only" },
+        { label: "company", description: "recurring marketing and engineering jobs, questions answered by an operations agent" },
         { label: "mock", description: "scripted agents, no model calls (try crew out)" },
       ],
       { placeHolder: "Team preset for team.yaml" },

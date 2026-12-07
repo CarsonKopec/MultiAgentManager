@@ -20,6 +20,7 @@
       "properties": {
         "approve_plan": { "type": "boolean", "default": true },
         "answer_questions": { "type": "boolean", "default": true, "description": "The planner answers questions (information, analysis, advice) itself; a reviewer checks the answer once and their findings are added as notes, with no revision round." },
+        "human_question_agent": { "type": "string", "description": "Name of a planner agent (plan profile) that answers the questions agents would put to the human. It can send a question back to the human with escalate. Empty: questions go to the human." },
         "draft_pull_request": { "type": "boolean", "default": false },
         "apply": { "enum": ["auto", "off"], "description": "auto: when a run completes, merge its approved work into the branch checked out in the repository, so the files are in your folder; off: leave it on the run's branch until you apply it (crew apply, or Apply on the run page). Default auto, or off with draft_pull_request." },
         "approve_publication": { "type": "boolean", "default": true },
@@ -94,6 +95,11 @@
       "description": "External MCP servers (GitHub, Jenkins, ...). Agents see their tools as <server>__<tool>; every call goes through crew's policy.",
       "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,15}$" },
       "additionalProperties": { "$ref": "#/$defs/mcp_server" }
+    },
+    "automations": {
+      "type": "object",
+      "description": "Recurring jobs. `crew automate once|watch` starts one run per job when it is due, and never more than one unfinished run per job.",
+      "additionalProperties": { "$ref": "#/$defs/automation" }
     }
   },
   "$defs": {
@@ -104,6 +110,16 @@
     "no_limit": {
       "description": "No limit: the run never stops for this one.",
       "enum": ["unlimited", "none", "no limit"]
+    },
+    "automation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task", "interval_minutes"],
+      "properties": {
+        "task": { "type": "string", "minLength": 1, "description": "The task description for each run; @path attaches a file from the repository." },
+        "interval_minutes": { "type": "integer", "minimum": 1, "maximum": 5256000, "description": "Minutes between runs of this job." },
+        "planner": { "type": "string", "description": "Planner agent (plan profile) that plans this job's runs; default: the first such planner that does not answer the human's questions." }
+      }
     },
     "mcp_server": {
       "type": "object",
@@ -144,7 +160,7 @@
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once", "parts", "parts-conflict", "research"] },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once", "parts", "parts-conflict", "research", "escalate", "silent", "fail-inbox", "brief", "release"] },
         "max_turn_minutes": { "$ref": "#/$defs/limit", "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45); unlimited for no limit." }
       }
     }

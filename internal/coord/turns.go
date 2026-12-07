@@ -191,6 +191,16 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 		if turn.TaskID != "" {
 			task, _ = t.GetTask(turn.TaskID)
 		}
+		// Questions that reached the delegate only after this turn started
+		// have not been seen yet; they are not this turn's to decide.
+		unseen := map[string]bool{}
+		if a.Name == c.delegate() {
+			if pend, err := t.PendingDeliveries(c.RunID, a.Name); err == nil {
+				for _, m := range pend {
+					unseen[m.ID] = true
+				}
+			}
+		}
 		ownerTurn := ts.Purpose == "owner" && task != nil && task.OwnerAgentID == a.ID
 		nextAgent, agentReason := model.AgentIdle, ""
 
@@ -298,6 +308,15 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 				}
 			}
 		}
+		if a.Name == c.delegate() && !run.Status.Terminal() && turn.FailureKind != FailCancelled && turn.Disposition != "limited" {
+			reason := fmt.Sprintf("%s ended its turn without answering or escalating", a.Name)
+			if out.Err != nil {
+				reason = fmt.Sprintf("%s's decision turn failed (%s)", a.Name, turn.FailureKind)
+			}
+			if err := t.escalateUndecided(a.Name, reason, unseen); err != nil {
+				return err
+			}
+		}
 		if err := t.FinishTurn(turn); err != nil {
 			return err
 		}
@@ -323,6 +342,24 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 	})
 }
 
+// escalateUndecided returns the delegate's open, delegated questions to the
+// human, except those whose message (in unseen) it has not received yet.
+func (t *Txn) escalateUndecided(delegate, reason string, unseen map[string]bool) error {
+	qs, err := t.ListQuestions(t.c.RunID, true)
+	if err != nil {
+		return err
+	}
+	for _, q := range qs {
+		if q.Addressee != delegate || q.RoutedFrom == "" || q.Escalated || unseen[q.MessageID] {
+			continue
+		}
+		if _, err := t.escalate(q, reason, "coordinator"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t *Txn) afterTaskTerminalIfAny(task *model.Task) error {
 	if task == nil || !task.State.Terminal() {
 		return nil
@@ -344,10 +381,28 @@ type TickResult struct {
 	Reason       string
 }
 
+type pendingEscalation struct{ id, why string }
+
 // Tick expires questions and approvals and enforces run limits.
 func (c *Coordinator) Tick(activeTurns int) TickResult {
 	var res TickResult
+	var toEscalate []pendingEscalation
+	defer func() {
+		// Each escalation is its own transaction: if any write fails, it is
+		// rolled back whole and retried on the next tick.
+		for _, e := range toEscalate {
+			_ = c.Update(func(t *Txn) error {
+				q, err := t.GetQuestion(e.id)
+				if err != nil || q.Status != model.QuestionOpen || q.Escalated || q.Addressee == model.HumanName {
+					return nil
+				}
+				_, err = t.escalate(q, e.why, "coordinator")
+				return err
+			})
+		}
+	}()
 	_ = c.Update(func(t *Txn) error {
+		toEscalate = toEscalate[:0] // a retried transaction starts over
 		now := time.Now()
 		run, err := t.GetRun(c.RunID)
 		if err != nil || run.Status.Terminal() {
@@ -355,6 +410,22 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 		}
 		qs, _ := t.ListQuestions(c.RunID, true)
 		for _, q := range qs {
+			if q.RoutedFrom != "" && !q.Escalated && q.Addressee != model.HumanName {
+				// A delegate that cannot take the question, or is out of time,
+				// hands it to the human once, with time for a human to answer.
+				why := ""
+				if a, err := t.GetAgentByName(c.RunID, q.Addressee); err != nil || a.State == model.AgentBlocked || a.State == model.AgentStopped {
+					why = fmt.Sprintf("delegate %s is unavailable", q.Addressee)
+				} else if q.Deadline != nil && !now.Before(*q.Deadline) {
+					why = fmt.Sprintf("delegate %s did not answer within %d minutes", q.Addressee, c.Cfg.Limits.QuestionTimeoutMinutes)
+				}
+				// The escalation commits (or fails) on its own below; until it
+				// does, the question stays with the delegate and never expires.
+				if why != "" {
+					toEscalate = append(toEscalate, pendingEscalation{q.ID, why})
+				}
+				continue
+			}
 			if q.Deadline == nil || now.Before(*q.Deadline) {
 				continue
 			}
@@ -606,6 +677,33 @@ func (c *Coordinator) RetryPending() bool {
 		}
 	}
 	return false
+}
+
+// DelegatePending reports whether a question for the human is with the
+// delegate agent. The run is not stuck then: the delegate answers it, or the
+// coordinator returns it to the human.
+func (c *Coordinator) DelegatePending() bool {
+	qs, _ := c.St.ListQuestions(c.RunID, true)
+	for _, q := range qs {
+		if q.RoutedFrom != "" && !q.Escalated && q.Addressee != model.HumanName {
+			return true
+		}
+	}
+	return false
+}
+
+// WaitDeferred reports whether an idle run is only waiting for an agent: one
+// is waiting out a usage limit, or a question is with the delegate. When the
+// team delegates its questions, a question that already reached the operator
+// or a pending approval is actionable now, so it is reported instead of being
+// held back by an agent's wait (a delegate that is itself limited, say).
+func (c *Coordinator) WaitDeferred() bool {
+	if c.delegate() != "" {
+		if q, a := c.WaitingForHuman(); q+a > 0 {
+			return false
+		}
+	}
+	return c.LimitPending() || c.DelegatePending()
 }
 
 // WaitingForHuman reports open human questions and pending approvals.

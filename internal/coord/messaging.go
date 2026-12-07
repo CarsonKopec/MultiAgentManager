@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"crew/internal/ids"
 	"crew/internal/model"
@@ -173,7 +174,40 @@ func (t *Txn) waitCycle(asker, addressee string) (bool, error) {
 	return walk(addressee), nil
 }
 
-// Ask creates a question and returns its id promptly.
+// delegate is the agent that answers the human's questions
+// (workflow.human_question_agent), or "".
+func (c *Coordinator) delegate() string { return c.Cfg.Workflow.HumanQuestionAgent }
+
+// delegateFor decides where a question for the human goes. It returns the
+// delegate when it can take the question, otherwise "" and, when delegation
+// is configured, why the human gets it.
+func (t *Txn) delegateFor(asker string) (string, string) {
+	d := t.c.delegate()
+	if d == "" {
+		return "", ""
+	}
+	if d == asker {
+		return "", "the delegate itself is asking"
+	}
+	a, err := t.GetAgentByName(t.c.RunID, d)
+	if err != nil {
+		return "", "delegate " + d + " is not part of this run"
+	}
+	if a.State == model.AgentBlocked || a.State == model.AgentStopped {
+		return "", "delegate " + d + " is " + string(a.State)
+	}
+	if err := t.validateRecipient(d, asker); err != nil {
+		return "", err.Error()
+	}
+	if cyc, err := t.waitCycle(asker, d); err != nil || cyc {
+		return "", "delegate " + d + " is waiting on an answer that depends on " + asker
+	}
+	return d, ""
+}
+
+// Ask creates a question and returns its id promptly. A question for the
+// human goes to the configured delegate agent instead when there is one and
+// it can take the question; the original destination is kept on the question.
 func (c *Coordinator) Ask(asker, to, taskRef, currentTask, turnID, text, key string) (*model.Question, bool, error) {
 	var out *model.Question
 	var dup bool
@@ -195,8 +229,17 @@ func (c *Coordinator) Ask(asker, to, taskRef, currentTask, turnID, text, key str
 				return fmt.Errorf("asking %s would create a wait cycle (%s is already waiting on an answer that depends on you); answer your open questions first or ask the human", to, to)
 			}
 		}
+		routedFrom, note := "", ""
+		dest := to
+		if to == model.HumanName {
+			if d, why := t.delegateFor(asker); d != "" {
+				dest, routedFrom = d, model.HumanName
+			} else if why != "" {
+				note = " (not delegated: " + why + ")"
+			}
+		}
 		qid := ids.New("q")
-		m, isDup, err := t.postMessage(&model.Message{TaskID: task.ID, Sender: asker, Recipient: to, Type: model.MsgQuestion,
+		m, isDup, err := t.postMessage(&model.Message{TaskID: task.ID, Sender: asker, Recipient: dest, Type: model.MsgQuestion,
 			Body: text, QuestionID: qid, IdempotencyKey: key})
 		if err != nil {
 			return err
@@ -206,8 +249,8 @@ func (c *Coordinator) Ask(asker, to, taskRef, currentTask, turnID, text, key str
 			out, err = t.GetQuestion(m.QuestionID)
 			return err
 		}
-		q := &model.Question{ID: qid, RunID: c.RunID, TaskID: task.ID, Asker: asker, Addressee: to, Text: m.Body,
-			Status: model.QuestionOpen, MessageID: m.ID, AskerTurnID: turnID, CreatedAt: time.Now().UTC()}
+		q := &model.Question{ID: qid, RunID: c.RunID, TaskID: task.ID, Asker: asker, Addressee: dest, Text: m.Body,
+			Status: model.QuestionOpen, MessageID: m.ID, AskerTurnID: turnID, CreatedAt: time.Now().UTC(), RoutedFrom: routedFrom}
 		// With no question timeout a question waits until it is answered.
 		if lim := c.Cfg.Limits.QuestionTimeoutMinutes; !lim.Unlimited() {
 			deadline := q.CreatedAt.Add(lim.Minutes())
@@ -216,7 +259,11 @@ func (c *Coordinator) Ask(asker, to, taskRef, currentTask, turnID, text, key str
 		if err := t.InsertQuestion(q); err != nil {
 			return err
 		}
-		t.Emit(model.EvQuestion, task.ID, "", asker, fmt.Sprintf("%s asked %s: %s", asker, to, firstLine(text, 120)), q)
+		summary := fmt.Sprintf("%s asked %s: %s", asker, to, firstLine(text, 120))
+		if routedFrom != "" {
+			summary = fmt.Sprintf("%s asked %s; routed to %s (workflow.human_question_agent): %s", asker, to, dest, firstLine(text, 120))
+		}
+		t.Emit(model.EvQuestion, task.ID, "", asker, summary+note, q)
 		out = q
 		return nil
 	})
@@ -272,9 +319,100 @@ func (t *Txn) reply(by string, q *model.Question, text, key string, artifacts []
 	if err := t.AnswerQuestion(q.ID, m.Body, by, m.ID, model.QuestionAnswered); err != nil {
 		return nil, err
 	}
-	t.Emit(model.EvQuestionAnswered, q.TaskID, "", by, fmt.Sprintf("%s answered %s: %s", by, q.ID, firstLine(text, 100)),
-		map[string]any{"question_id": q.ID, "answer": m.Body, "asker": q.Asker})
+	summary := fmt.Sprintf("%s answered %s: %s", by, q.ID, firstLine(text, 100))
+	if q.RoutedFrom != "" {
+		// The question was delegated: say who decided and what it replaced.
+		if by == model.HumanName {
+			summary = fmt.Sprintf("human answered %s (delegated to %s): %s", q.ID, t.c.delegate(), firstLine(text, 100))
+		} else {
+			summary = fmt.Sprintf("%s answered %s in place of the human (delegated): %s", by, q.ID, firstLine(text, 100))
+		}
+		// The delegate no longer needs the question in its inbox.
+		if err := t.DropDelivery(t.c.RunID, q.MessageID, t.c.delegate()); err != nil {
+			return nil, err
+		}
+	}
+	t.Emit(model.EvQuestionAnswered, q.TaskID, "", by, summary,
+		map[string]any{"question_id": q.ID, "answer": m.Body, "asker": q.Asker, "routed_from": q.RoutedFrom, "escalated": q.Escalated})
 	return m, t.maybeResume(q.TaskID, q.Asker)
+}
+
+// Escalate returns a question that was routed to the delegate to the human,
+// with the delegate's reason. It happens once per question: the question keeps
+// its id, gets a fresh deadline for the human, and shows in the human's inbox.
+func (c *Coordinator) Escalate(by, questionID, reason, key string) (*model.Question, error) {
+	var out *model.Question
+	err := c.Update(func(t *Txn) error {
+		q, err := t.GetQuestion(questionID)
+		if err != nil || q.RunID != c.RunID {
+			return fmt.Errorf("unknown question %q", questionID)
+		}
+		if q.Status != model.QuestionOpen {
+			return fmt.Errorf("question %s is %s", questionID, q.Status)
+		}
+		if q.Addressee != by {
+			return fmt.Errorf("question %s is addressed to %s, not you", questionID, q.Addressee)
+		}
+		if q.RoutedFrom == "" {
+			return fmt.Errorf("question %s was asked of you directly, not delegated from the human; answer it with reply or report_blocked", questionID)
+		}
+		if strings.TrimSpace(reason) == "" {
+			return errors.New("a reason is required so the human knows what to decide")
+		}
+		out, err = t.escalate(q, reason, by)
+		return err
+	})
+	return out, err
+}
+
+// maxEscalationBytes bounds each part (reason, question) quoted in the
+// notice that an escalation sends the human.
+const maxEscalationBytes = 8 << 10
+
+func clipUTF8(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "… (shortened)"
+}
+
+// escalate hands an open delegated question to the human. Callers hold the
+// transaction, so concurrent replies and escalations resolve to one outcome.
+func (t *Txn) escalate(q *model.Question, reason, actor string) (*model.Question, error) {
+	// Check the question as it is in this transaction before writing anything,
+	// so nothing is half done.
+	cur, err := t.GetQuestion(q.ID)
+	if err != nil || cur.Status != model.QuestionOpen || cur.Escalated || cur.RoutedFrom == "" || cur.Addressee == model.HumanName {
+		return nil, fmt.Errorf("question %s can no longer be escalated", q.ID)
+	}
+	var deadline *time.Time
+	if lim := t.c.Cfg.Limits.QuestionTimeoutMinutes; !lim.Unlimited() {
+		d := time.Now().Add(lim.Minutes()).UTC()
+		deadline = &d
+	}
+	reason = clipUTF8(t.c.Red.String(reason), maxEscalationBytes)
+	// The full question stays on its record; the notice quotes a bounded part
+	// so it always fits a message.
+	body := fmt.Sprintf("Question %s from %s needs a human decision (returned by %s): %s\n\nQuestion: %s", clipUTF8(q.ID, 64), clipUTF8(q.Asker, 128), clipUTF8(actor, 128), reason, clipUTF8(q.Text, maxEscalationBytes))
+	// Redact first (it can change the length), then bound the whole notice
+	// well inside the message limit, whatever the names and texts hold.
+	body = clipUTF8(t.c.Red.String(body), maxMessageBytes-2048)
+	if _, _, err := t.postMessage(&model.Message{TaskID: q.TaskID, Sender: actor, Recipient: model.HumanName, Type: model.MsgMessage,
+		Body: body, QuestionID: q.ID, IdempotencyKey: "escalate-" + q.ID}); err != nil {
+		return nil, err
+	}
+	if err := t.EscalateQuestion(q.ID, reason, deadline); err != nil {
+		return nil, err
+	}
+	if err := t.DropDelivery(t.c.RunID, q.MessageID, t.c.delegate()); err != nil {
+		return nil, err
+	}
+	q.Addressee, q.Escalated, q.EscalationReason, q.Deadline = model.HumanName, true, reason, deadline
+	t.Emit(model.EvQuestion, q.TaskID, "", actor, fmt.Sprintf("%s returned %s to the human: %s", actor, q.ID, firstLine(reason, 140)), q)
+	return q, nil
 }
 
 // maybeResume moves a waiting task back to the queue when nothing it waits

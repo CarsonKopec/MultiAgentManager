@@ -50,6 +50,12 @@ const apiVersion = 1
 //	                          change values in place (a null value removes the key);
 //	                          comments and formatting stay. Refused when the result
 //	                          is invalid or the file changed since if_hash.
+//	keys {repo?, team?}       API keys saved in the system keychain and the ones the
+//	                          repository's team reads: {keychain, keys: [{name, saved,
+//	                          saved_at, env, team, …}], team, problem}. Never values.
+//	set_key {name, value}     save a key in the keychain: {name, keychain, warning};
+//	                          runners started afterwards get it
+//	delete_key {name}         remove a saved key
 //	<method> {run, …}         forwarded to the run's runner: snapshot, timeline, events,
 //	                          diff, artifact, create_task, message, reply, decide, pause,
 //	                          resume, cancel, retry, reassign, extend, config, export.
@@ -137,6 +143,12 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.team(params)
 	case "set_team":
 		return s.setTeam(params)
+	case "keys":
+		return s.keys(params)
+	case "set_key":
+		return s.setKey(params)
+	case "delete_key":
+		return s.deleteKey(params)
 	case "artifacts":
 		return s.artifacts(p.Run)
 	case "watch":

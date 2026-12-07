@@ -4,6 +4,8 @@ package redact
 
 import (
 	"os"
+
+	"crew/internal/keys"
 	"regexp"
 	"sort"
 	"strings"
@@ -50,6 +52,10 @@ func New(explicit ...string) *Redactor {
 		if secretEnvName.MatchString(kv[:i]) {
 			r.Add(kv[i+1:])
 		}
+	}
+	// Keys saved in crew are secret whatever their names.
+	for _, name := range keys.Names() {
+		r.Add(os.Getenv(name))
 	}
 	for _, s := range explicit {
 		r.Add(s)

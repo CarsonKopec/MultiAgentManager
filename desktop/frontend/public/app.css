@@ -1246,6 +1246,59 @@ ul.checks .detail {
   color: var(--muted);
 }
 
+/* API keys (Setup page) */
+.keys-intro {
+  margin: -4px 0 10px;
+}
+ul.checks.keys li {
+  grid-template-columns: 22px minmax(150px, 240px) minmax(0, 1fr) auto;
+  align-items: center;
+}
+ul.checks.keys .name,
+ul.checks.keys .detail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+ul.checks.keys .name .mono {
+  overflow-wrap: anywhere;
+}
+ul.checks.keys .label,
+ul.checks.keys .why {
+  color: var(--muted);
+  font-size: 0.88em;
+  font-weight: 400;
+}
+ul.checks.keys .state {
+  color: var(--fg);
+}
+ul.checks.keys li.tone-warn .state {
+  color: var(--warn);
+}
+ul.checks.keys li.tone-muted {
+  --tone: var(--muted);
+}
+ul.checks.keys li.tone-muted .state {
+  color: var(--muted);
+}
+ul.checks.keys .row-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+@media (max-width: 760px) {
+  ul.checks.keys li {
+    grid-template-columns: 22px minmax(0, 1fr);
+  }
+  ul.checks.keys .detail,
+  ul.checks.keys .row-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+}
+
 /* documents */
 .doc-page {
   max-width: 860px;

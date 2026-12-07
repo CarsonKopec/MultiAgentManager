@@ -1,10 +1,12 @@
 // crew doctor for a repository: backends, auth readiness, git, containers and
-// policy, grouped by area. Offers container mode when Docker is available.
+// policy, grouped by area, under the API keys card. Offers container mode
+// when Docker is available.
 
 import { app } from "../bridge";
 import type { Crumb, Ctx, View } from "../context";
 import { baseName } from "../paths";
 import { confirm, fill, guard, h, icon, showOutput, toast } from "../ui";
+import { KeysCard } from "./keys";
 
 interface Check {
   area: string;
@@ -20,10 +22,11 @@ interface Report {
 
 export class DoctorView implements View {
   private body?: HTMLElement;
+  private keys?: KeysCard;
   private busy = false;
 
   constructor(
-    _ctx: Ctx,
+    private readonly ctx: Ctx,
     private readonly repo = "",
   ) {}
 
@@ -37,12 +40,37 @@ export class DoctorView implements View {
   }
 
   actions(): Node[] {
-    return [h("button", { class: "btn ghost small", onclick: () => void this.run() }, icon("refresh"), "Check again")];
+    return [
+      h(
+        "button",
+        {
+          class: "btn ghost small",
+          onclick: () => {
+            void this.keys?.load();
+            void this.run();
+          },
+        },
+        icon("refresh"),
+        "Check again",
+      ),
+    ];
   }
 
   mount(el: HTMLElement): void {
     this.body = h("div", { class: "doctor" });
-    fill(el, h("div", { class: "page" }, h("header", { class: "page-head" }, h("h1", {}, "Check setup"), h("p", { class: "muted" }, "crew doctor checks the backends, their versions and sign-in (never showing credentials), git, the container runtime and policy.")), this.body));
+    // Saving or removing a key changes what the backends' sign-in checks find.
+    this.keys = new KeysCard(this.ctx, this.repo, () => void this.run());
+    fill(
+      el,
+      h(
+        "div",
+        { class: "page" },
+        h("header", { class: "page-head" }, h("h1", {}, "Check setup"), h("p", { class: "muted" }, "Save the API keys your agents use, then let crew doctor check the backends, their versions and sign-in (never showing credentials), git, the container runtime and policy.")),
+        this.keys.el,
+        this.body,
+      ),
+    );
+    void this.keys.load();
     void this.run();
   }
 
@@ -140,5 +168,6 @@ export class DoctorView implements View {
 
   dispose(): void {
     this.body = undefined;
+    this.keys = undefined;
   }
 }

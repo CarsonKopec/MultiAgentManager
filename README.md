@@ -119,6 +119,12 @@ The second line follows the run through its stages, tasks are grouped by stage, 
 
 State is always shown as text labels, not only color. Untrusted output (model text, tool output, check logs) is stripped of escape sequences, control characters and bidi overrides before rendering. Scrollback is bounded.
 
+## Saving API keys
+
+Backends and MCP servers read their credentials from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, an agent's `api_key_env`, the `${NAME}` references of an MCP server, `publish.token_env`). Instead of setting them in your shell, save them in crew: on the desktop app's **Check setup** page under **API keys**, or with `crew keys set NAME`, which reads the key from the terminal without showing it (or from stdin), never from the command line.
+
+crew keeps saved keys in the system keychain: Windows Credential Manager, the macOS Keychain, or the Secret Service (GNOME Keyring, KWallet) on Linux. It lists only their names, in `crew/keys.json` in your user config folder. Every crew command that can start agents puts the saved keys in its environment, so they work wherever an environment variable would; a saved key is used instead of a value the environment also has. Each backend still receives only the variables it asks for, and saved values are redacted from logs and exports whatever their names. Runs started after you save a key get it; running runs keep the keys they started with. `crew keys` shows which keys the team in the current repository reads and whether each is saved, set in the environment, or missing; it never shows a value. Set `CREW_KEYS=off` to make crew ignore saved keys.
+
 ## Commands
 
 | Command | Purpose |
@@ -136,6 +142,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 | `crew inbox / reply / approve / message / task / retry / reassign / extend` | Operator actions without the TUI |
 | `crew apply <run>` | Merge a finished run's approved work into the branch checked out in your folder; see [Getting the work into your folder](#getting-the-work-into-your-folder) |
 | `crew automate list\|once\|watch [--repo DIR] [--team f] [--poll 30s]` | Run the team file's recurring jobs; see [Running a company](#running-a-company) |
+| `crew keys [list] [--repo DIR] [--json]`, `crew keys set NAME`, `crew keys remove NAME` | API keys saved in the system keychain, and the ones the team reads; see [Saving API keys](#saving-api-keys) |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |

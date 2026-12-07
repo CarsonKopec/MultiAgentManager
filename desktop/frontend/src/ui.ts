@@ -236,6 +236,8 @@ export interface PromptOptions {
   placeholder?: string;
   ok?: string;
   multiline?: boolean;
+  /** A password field: the text is hidden and never autocompleted or spell-checked. */
+  secret?: boolean;
   /** Returns why the value is not acceptable, or "" when it is. */
   validate?: (v: string) => string;
 }
@@ -243,7 +245,9 @@ export interface PromptOptions {
 /** Asks for text; resolves undefined when cancelled. Ctrl/Cmd+Enter submits. */
 export function prompt(o: PromptOptions): Promise<string | undefined> {
   return modal<string>(({ box, close }) => {
-    const input = o.multiline ? h("textarea", { rows: 6, placeholder: o.placeholder ?? "" }) : h("input", { type: "text", placeholder: o.placeholder ?? "" });
+    const input = o.multiline
+      ? h("textarea", { rows: 6, placeholder: o.placeholder ?? "" })
+      : h("input", { type: o.secret ? "password" : "text", placeholder: o.placeholder ?? "", autocomplete: o.secret ? "off" : undefined, spellcheck: o.secret ? "false" : undefined });
     input.value = o.value ?? "";
     const err = h("p", { class: "error hidden" });
     const submit = () => {

@@ -4,6 +4,7 @@
 import { SAVE_BAR, teamPage } from "../../../../editors/vscode/src/html";
 import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
+import type { KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
 import { PageFrame, type FrameMessage } from "../frame";
 import { baseName } from "../paths";
@@ -176,25 +177,35 @@ export class TeamView implements View {
     }
   }
 
-  /** Says which environment variables a new server needs, by name only. */
+  /** Says which keys a new server needs, by name only, and offers to save the missing ones. */
   private async announce(name: string, server: MCPServer): Promise<void> {
     const refs = serverEnvRefs(server);
     let missing: string[] = [];
     if (refs.length) {
       try {
-        const set = await app().EnvSet(refs);
-        missing = refs.filter((r) => !set[r]);
+        // Set in the app's environment, or saved in crew's keychain.
+        const [set, keys] = await Promise.all([app().EnvSet(refs), this.ctx.client.request<KeyList>("keys", { repo: this.repo })]);
+        const saved = new Set((keys.keys ?? []).filter((k) => k.saved).map((k) => k.name.toUpperCase()));
+        missing = refs.filter((r) => !set[r] && !saved.has(r.toUpperCase()));
       } catch {
         missing = [];
       }
     }
-    const needs = refs.length ? ` It reads ${refs.join(" and ")} from the environment crew runs in.` : "";
+    const needs = refs.length ? ` It reads ${refs.join(" and ")}.` : "";
+    const one = missing.length === 1;
     const unset = missing.length
-      ? ` ${missing.join(" and ")} ${missing.length === 1 ? "is" : "are"} not set in this app's environment; set ${missing.length === 1 ? "it" : "them"} and restart the app so the runs it starts see ${missing.length === 1 ? "it" : "them"}.`
+      ? ` ${missing.join(" and ")} ${one ? "is" : "are"} not set yet: save ${one ? "it" : "them"} under API keys on the Setup page, and runs started afterwards get ${one ? "it" : "them"}.`
       : "";
-    const pick = await confirm({ title: `Added the ${name} server`, detail: `${needs}${unset}`.trim() || undefined, ok: "List tools" });
+    const pick = await confirm({
+      title: `Added the ${name} server`,
+      detail: `${needs}${unset}`.trim() || undefined,
+      ok: "List tools",
+      extra: missing.length ? "Save keys…" : undefined,
+    });
     if (pick === "ok") {
       await this.listTools(name);
+    } else if (pick === "extra") {
+      this.ctx.nav({ view: "doctor", repo: this.repo });
     }
   }
 

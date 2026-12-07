@@ -14,6 +14,7 @@ import (
 	"crew/internal/config"
 	"crew/internal/coord"
 	"crew/internal/integrations"
+	"crew/internal/keys"
 	"crew/internal/mcpbridge"
 	"crew/internal/model"
 	"crew/internal/runner"
@@ -37,6 +38,14 @@ func run(args []string) int {
 		args = []string{"home"}
 	}
 	cmd, rest := args[0], args[1:]
+	if loadsKeys(cmd) {
+		// Keys saved in the system keychain (the desktop app's Setup page,
+		// crew keys) join the environment, so everything below reads them
+		// like any environment variable.
+		if err := keys.Load(); err != nil {
+			eprintf("crew: %v\n", err)
+		}
+	}
 	var err error
 	switch cmd {
 	case "home":
@@ -85,6 +94,8 @@ func run(args []string) int {
 		os.Stdout.Write(config.JSONSchema)
 	case "automate":
 		err = cmdAutomate(rest)
+	case "keys":
+		err = cmdKeys(rest)
 	case "mcp":
 		err = cmdMCP(rest)
 	case "api":
@@ -123,6 +134,17 @@ func run(args []string) int {
 		return exitFailure
 	}
 	return exitOK
+}
+
+// loadsKeys says whether a command gets the saved keys: everything that may
+// start agents, MCP servers or publishing does. The bridge an agent starts
+// does not, nor do answers that need no credentials.
+func loadsKeys(cmd string) bool {
+	switch cmd {
+	case "mcp-bridge", "agy-hook", "version", "--version", "-v", "help", "--help", "-h", "schema", "keys":
+		return false
+	}
+	return true
 }
 
 func printHelp() {
@@ -176,6 +198,12 @@ Set up
   crew init [--preset claude|antigravity|mixed|grok-ollama|local|company|company-mock|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
   crew config [--team team.yaml]        effective configuration and where each value comes from
+  crew keys [list] [--repo DIR] [--json]
+                                        API keys saved in the system keychain, and which
+                                        ones the team needs (names only, never values)
+  crew keys set NAME                    save a key: crew reads it from the terminal without
+                                        showing it, or from stdin; agents get it from then on
+  crew keys remove NAME
   crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into
                                         their repositories' .crew folders
   crew schema                           team configuration JSON Schema

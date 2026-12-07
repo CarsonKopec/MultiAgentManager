@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"crew/internal/config"
+	"crew/internal/keys"
 	"crew/internal/model"
 	"crew/internal/tools"
 )
@@ -243,6 +244,8 @@ func Get(backend string) (Adapter, error) {
 
 // FilterEnv returns the environment without secret-bearing variables except
 // the named ones. Backend processes receive only the credentials they need.
+//
+// Keys the operator saved in crew count as secret whatever their names.
 func FilterEnv(keep ...string) []string {
 	keepSet := map[string]bool{}
 	for _, k := range keep {
@@ -264,7 +267,7 @@ func FilterEnv(keep ...string) []string {
 			continue
 		}
 		name := kv[:i]
-		if secret(name) && !keepSet[strings.ToUpper(name)] {
+		if (secret(name) || keys.IsSaved(name)) && !keepSet[strings.ToUpper(name)] {
 			continue
 		}
 		out = append(out, kv)

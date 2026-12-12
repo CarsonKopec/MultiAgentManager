@@ -76,6 +76,37 @@ crew session end <session>                                      # close it; the 
 
 `crew session start` takes `--supervisor NAME`, `--team FILE`, `--base REF` and `--title TEXT`. `crew session chat <session>` reopens the conversation in the terminal; an empty line leaves it, and the session stays open.
 
+### Sessions in Discord
+
+`crew discord` runs a Discord bot, so you can talk to sessions and manage them away from your computer. It runs on the computer that has your repositories and crew, and stays connected until you stop it.
+
+- **Each project gets a category** named after it (as in the crew app's sidebar), and **each open session gets a text channel** in it.
+- **The agents post through the channel's webhook under their own names**: the supervisor's replies and questions, crew's "Done" and "Not finished" notes, plans, and the messages the agents send each other. The team's progress (tasks, reviews, checks, commits) goes in an **activity** thread under the channel.
+- **What you write in a session's channel goes to its supervisor.** Every agent also has a role of the same name; mention it (`@worker-1 how is it going?`) to talk to that agent. A ✅ reaction means crew has your message. Reply to a question to answer it, or press **Answer**.
+- **Plan and publish approvals come with Approve and Reject buttons.** Reject asks what should change. Questions and approvals mention the **crew operator** role, so you get a notification.
+- **`#control`** (in the **crew** category) is where you start and manage sessions with slash commands:
+
+| Command | What it does |
+|---|---|
+| `/crew start project: message: supervisor:` | Start a session; its channel appears and the command links to it |
+| `/crew sessions`, `/crew projects` | List the open sessions, or the projects crew knows |
+| `/crew status`, `/crew pr`, `/crew apply` | Show where a session is, open or update its draft pull request, apply its work to your folder |
+| `/crew pause`, `/crew resume`, `/crew cancel`, `/crew end` | Control a session |
+
+In a session's channel the commands act on that session; in `#control`, choose it with `session:`.
+
+- **When a session ends**, its channel moves to the **"&lt;project&gt; · ended"** category, where it stays read-only.
+- **Only the server owner and members with the crew operator role are obeyed.** The bot makes the role; give it to yourself and anyone else who should be able to talk to the sessions and start them. The crew categories are hidden from everyone else.
+
+To set it up:
+
+1. Make an application in the [Discord Developer Portal](https://discord.com/developers/applications) and give it a bot. Under **Bot**, turn on **Message Content Intent** so the bot can read what you write.
+2. Save the bot's token in your keychain: `crew keys set DISCORD_BOT_TOKEN` (or on the crew app's Keys page). crew never prints it.
+3. Run `crew discord invite` and open the link it prints to add the bot to your server. The bot asks to manage roles, channels, webhooks and threads, and to read and send messages.
+4. Run `crew discord`. The first time, it makes the operator role, the **crew** category and `#control`, then a channel for each open session. Give yourself the **crew operator** role.
+
+`crew discord --guild ID` chooses the server when the bot is in several. The bot remembers its channels in `discord.json` in your user config folder (`%APPDATA%\crew` on Windows); delete a channel by hand and the bot makes it again. Sessions that ended before the bot first saw them get no channel. To keep the bot running, start `crew discord` at login (for example with Task Scheduler on Windows); while your computer sleeps, the bot is offline.
+
 ## Running a company
 
 crew can run on its own: an **operations agent** answers the questions agents would put to you, and **automations** start recurring runs, for example marketing and engineering jobs. Everything still goes through crew's runs, reviews, checks, limits and controls.
@@ -158,6 +189,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew doctor [--team f] [--online] [--json] [--use-containers [--image IMG]]` | Check backends, versions, auth readiness (never prints credentials), git, container runtime, policy; `--use-containers` switches the team to container mode |
 | `crew run --task … \| --issue N [--headless] [--detach] [--json] [--set k=v]` | Create a durable run, then attach, detach, or run headless |
 | `crew session start\|chat\|say\|pr\|end …` | Talk with a supervisor instead of starting a run with a fixed goal; see [Talking with a supervisor](#talking-with-a-supervisor-sessions) |
+| `crew discord [--guild ID]`, `crew discord invite` | Run the Discord bot: a channel per session, `/crew` commands in `#control`; see [Sessions in Discord](#sessions-in-discord) |
 | `crew status [run] [--json]` | List runs or show one |
 | `crew attach <run>` | Reconnect the TUI (starts a runner if needed) |
 | `crew logs <run> [--follow] [--json] [--task N]` | Ordered event log |

@@ -76,6 +76,8 @@ func run(args []string) int {
 		err = cmdMessage(rest)
 	case "session":
 		err = cmdSession(rest)
+	case "discord":
+		err = cmdDiscord(rest)
 	case "task":
 		err = cmdTask(rest)
 	case "retry", "reassign":
@@ -170,6 +172,10 @@ sends the work to its workers and reports back, until you end it)
   crew session pr <session>             push the reviewed work and open or update the
                                         draft pull request (approval as the team says)
   crew session end <session>
+
+Discord (talk to sessions away from your computer: a channel per session)
+  crew discord [--guild ID]             run the crew bot until Ctrl+C
+  crew discord invite                   print the link that adds the bot to a server
 
 Watch
   crew status [run] [--json]            list runs, or show one

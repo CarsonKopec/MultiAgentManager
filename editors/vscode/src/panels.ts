@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
 import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, taskTitle, tlsFingerprint } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -681,6 +681,9 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   if (kind === "jenkins") {
     tpl = "jenkins";
     suggested = "jenkins";
+  } else if (kind === "proxmox") {
+    tpl = "proxmox";
+    suggested = "proxmox";
   } else if (kind === "github") {
     const pick = await vscode.window.showQuickPick(
       [
@@ -765,8 +768,48 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
       return undefined;
     }
     target = cmd.trim();
+  } else if (tpl === "proxmox") {
+    return askProxmox(name);
   }
   return { name, server: serverTemplate(tpl, target) };
+}
+
+/** Asks for the Proxmox node, the token's user and the node's certificate fingerprint. */
+async function askProxmox(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
+  const host = await vscode.window.showInputBox({
+    title: "Proxmox VE host",
+    prompt: "The node agents reach the Proxmox API on, as in the web UI's address (port 8006 unless you add another).",
+    placeHolder: "pve.lan or 192.168.1.10:8006",
+    ignoreFocusOut: true,
+    validateInput: (v) => {
+      const a = proxmoxAddress(v);
+      return typeof a === "string" ? a : undefined;
+    },
+  });
+  if (!host) {
+    return undefined;
+  }
+  const user = await vscode.window.showInputBox({
+    title: "Proxmox user",
+    prompt: "The user the API token belongs to (Datacenter > Permissions > API Tokens). Its token name and secret go under Environment as PROXMOX_TOKEN_NAME and PROXMOX_API_TOKEN.",
+    value: "crew@pve",
+    ignoreFocusOut: true,
+    validateInput: (v) => proxmoxUserProblem(v) || undefined,
+  });
+  if (!user) {
+    return undefined;
+  }
+  const fp = await vscode.window.showInputBox({
+    title: "Node certificate fingerprint (SHA-256)",
+    prompt: "From the node's System > Certificates, or pvenode cert info on the node. The server sends the token only to a node with this certificate. Leave empty to set PROXMOX_TLS_FINGERPRINT under Environment later.",
+    placeHolder: "AB:CD:…",
+    ignoreFocusOut: true,
+    validateInput: (v) => (!v.trim() || tlsFingerprint(v) ? undefined : "Paste the SHA-256 fingerprint: 32 pairs of hex digits, such as AB:CD:…"),
+  });
+  if (fp === undefined) {
+    return undefined;
+  }
+  return { name, server: serverTemplate("proxmox", host, { user, fingerprint: fp }) };
 }
 
 /** Says which environment variables a new server needs, by name only, and offers to set the missing ones. */

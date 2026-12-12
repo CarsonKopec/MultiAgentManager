@@ -901,11 +901,16 @@ function toolsSection(team: Team, info: TeamInfo): string {
   const servers = team.mcp_servers ?? {};
   const names = Object.keys(servers).sort();
   const cards = names.map((n) => serverCard(n, servers[n] ?? {}, team, info));
-  const add = [button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }), button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }), button("Add another server…", "addServer", { arg: "other", kind: "ghost" })];
+  const add = [
+    button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }),
+    button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }),
+    button("Add Proxmox…", "addServer", { arg: "proxmox", kind: "secondary" }),
+    button("Add another server…", "addServer", { arg: "other", kind: "ghost" }),
+  ];
   return `<section class="card settings" id="tools"><h2>Tools (MCP servers) <span class="count">${names.length}</span></h2>
   <p class="muted small">Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>; they never go in the file.</p>
   <div class="toolbar">${add.join("")}</div>
-  ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, or GitHub for issues, pull requests and Actions.</p>`}
+  ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, GitHub for issues, pull requests and Actions, or Proxmox for your VMs and containers.</p>`}
 </section>`;
 }
 

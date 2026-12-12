@@ -564,13 +564,83 @@ export interface MCPServer {
 /** Server names as crew accepts them. */
 export const MCP_SERVER_NAME = /^[a-z][a-z0-9-]{0,15}$/;
 
-export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "http" | "stdio";
+export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "proxmox" | "http" | "stdio";
+
+/**
+ * The Proxmox VE MCP server the template runs (https://github.com/ry-ops/proxmox-mcp-server),
+ * pinned to a release. Its images are signed; check one with
+ * gh attestation verify oci://<image> --repo ry-ops/proxmox-mcp-server.
+ */
+export const PROXMOX_IMAGE = "ghcr.io/ry-ops/proxmox-mcp-server:3.1.2";
+
+/** The Proxmox template's settings besides the host. */
+export interface ProxmoxOptions {
+  /** The Proxmox user the API token belongs to, such as crew@pve. */
+  user?: string;
+  /** The SHA-256 fingerprint of the node's certificate. */
+  fingerprint?: string;
+}
+
+/**
+ * Reads a Proxmox host as typed: pve.lan, pve.lan:8006 or the web UI's
+ * https://pve.lan:8006/. Returns the host and port, or why it is not one.
+ */
+export function proxmoxAddress(input: string): { host: string; port: string } | string {
+  let v = input.trim();
+  if (!v) {
+    return "Enter the host name or address of a Proxmox VE node, such as pve.lan";
+  }
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) {
+    v = "https://" + v;
+  }
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return "Enter a host name or address, such as pve.lan or 192.168.1.10:8006";
+  }
+  if (u.protocol !== "https:") {
+    return "Proxmox VE's API is served over https";
+  }
+  if (u.username || u.password) {
+    return "Leave credentials out; crew sends the API token from an environment variable";
+  }
+  // The web UI's address ends in #v1:…, which says nothing about the API.
+  if ((u.pathname !== "/" && u.pathname !== "") || u.search) {
+    return "Enter only the host and port, without a path";
+  }
+  const host = u.hostname.replace(/^\[(.*)\]$/, "$1");
+  return host ? { host, port: u.port || "8006" } : "Enter a host name or address";
+}
+
+/**
+ * A certificate fingerprint as the Proxmox server expects it (AB:CD:…, 32
+ * pairs), from either form Proxmox and openssl print; undefined when it is
+ * not a SHA-256 fingerprint.
+ */
+export function tlsFingerprint(input: string): string | undefined {
+  let hex = input.trim().replace(/^sha256 fingerprint=/i, "");
+  hex = hex.replace(/[:\s]/g, "");
+  if (!/^[0-9a-f]{64}$/i.test(hex)) {
+    return undefined;
+  }
+  return hex.toUpperCase().match(/../g)!.join(":");
+}
+
+/** Why a Proxmox user name cannot be used, or "" when it can. */
+export function proxmoxUserProblem(user: string): string {
+  const v = user.trim();
+  if (v.includes("!")) {
+    return "Enter the user without the token name: crew@pve, not crew@pve!crew";
+  }
+  return /^[^\s@:]+@[^\s@:]+$/.test(v) ? "" : "Enter a user with its realm, such as crew@pve or root@pam";
+}
 
 /**
  * A new server's settings. Credentials are only ever ${NAME} references to
  * environment variables, which crew resolves when it connects.
  */
-export function serverTemplate(kind: ServerTemplate, target = ""): MCPServer {
+export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxOptions = {}): MCPServer {
   switch (kind) {
     case "jenkins":
       // Jenkins' "MCP Server" plugin; read-type tools run without asking.
@@ -593,6 +663,32 @@ export function serverTemplate(kind: ServerTemplate, target = ""): MCPServer {
         args: ["run", "-i", "--rm", "-e", "GITHUB_PERSONAL_ACCESS_TOKEN", "ghcr.io/github/github-mcp-server"],
         env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}" },
       };
+    case "proxmox": {
+      // Agents read nodes, guests, storage and tasks without asking; every
+      // change (start, stop, snapshot, backup, …) waits for the human. The
+      // server itself refuses deletes, commands inside guests and
+      // credential changes, and checks the node's certificate before it
+      // sends the token. The token's name and secret are variables because
+      // crew treats every *TOKEN* setting as a credential.
+      const addr = proxmoxAddress(target);
+      const env: Record<string, string> = {
+        PROXMOX_HOST: typeof addr === "string" ? "pve.example.lan" : addr.host,
+        PROXMOX_PORT: typeof addr === "string" ? "8006" : addr.port,
+        PROXMOX_USER: opts.user?.trim() || "crew@pve",
+        PROXMOX_TOKEN_NAME: "${PROXMOX_TOKEN_NAME}",
+        PROXMOX_TOKEN_VALUE: "${PROXMOX_API_TOKEN}",
+        PROXMOX_TLS_FINGERPRINT: tlsFingerprint(opts.fingerprint ?? "") ?? "${PROXMOX_TLS_FINGERPRINT}",
+        PROXMOX_TOOLSETS: "nodes,qemu,lxc,storage,cluster",
+        PROXMOX_NO_DELETE: "true",
+        PROXMOX_NO_GUEST_EXEC: "true",
+        PROXMOX_NO_SECRETS: "true",
+        // Long tasks report "running" before crew's call timeout ends the call.
+        PROXMOX_WAIT_TIMEOUT: "240",
+      };
+      // docker passes a container only the variables named with -e.
+      const forward = Object.keys(env).flatMap((k) => ["-e", k]);
+      return { command: "docker", args: ["run", "-i", "--rm", ...forward, PROXMOX_IMAGE], env, timeout_seconds: 300 };
+    }
     case "http":
       return { url: target };
     case "stdio": {

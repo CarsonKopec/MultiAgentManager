@@ -4,7 +4,7 @@
 // to crew api set_key; the page only ever sees names.
 
 import { SAVE_BAR, envSection, modelCatalogHtml, teamPage } from "../../../../editors/vscode/src/html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
@@ -362,6 +362,9 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   if (kind === "jenkins") {
     tpl = "jenkins";
     suggested = "jenkins";
+  } else if (kind === "proxmox") {
+    tpl = "proxmox";
+    suggested = "proxmox";
   } else if (kind === "github") {
     tpl = await choose<ServerTemplate>("Add GitHub", [
       { label: "GitHub's hosted server", description: "api.githubcopilot.com, nothing to install", value: "github-hosted" },
@@ -435,6 +438,43 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
       return undefined;
     }
     target = cmd.trim();
+  } else if (tpl === "proxmox") {
+    return askProxmox(name);
   }
   return { name, server: serverTemplate(tpl, target) };
+}
+
+/** Asks for the Proxmox node, the token's user and the node's certificate fingerprint. */
+async function askProxmox(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
+  const host = await prompt({
+    title: "Proxmox VE host",
+    prompt: "The node agents reach the Proxmox API on, as in the web UI's address (port 8006 unless you add another).",
+    placeholder: "pve.lan or 192.168.1.10:8006",
+    validate: (v) => {
+      const a = proxmoxAddress(v);
+      return typeof a === "string" ? a : "";
+    },
+  });
+  if (!host) {
+    return undefined;
+  }
+  const user = await prompt({
+    title: "Proxmox user",
+    prompt: "The user the API token belongs to (Datacenter > Permissions > API Tokens). Its token name and secret go under Environment as PROXMOX_TOKEN_NAME and PROXMOX_API_TOKEN.",
+    value: "crew@pve",
+    validate: proxmoxUserProblem,
+  });
+  if (!user) {
+    return undefined;
+  }
+  const fp = await prompt({
+    title: "Node certificate fingerprint (SHA-256)",
+    prompt: "From the node's System > Certificates, or pvenode cert info on the node. The server sends the token only to a node with this certificate. Leave empty to set PROXMOX_TLS_FINGERPRINT under Environment later.",
+    placeholder: "AB:CD:…",
+    validate: (v) => (!v.trim() || tlsFingerprint(v) ? "" : "Paste the SHA-256 fingerprint: 32 pairs of hex digits, such as AB:CD:…"),
+  });
+  if (fp === undefined) {
+    return undefined;
+  }
+  return { name, server: serverTemplate("proxmox", host, { user, fingerprint: fp }) };
 }

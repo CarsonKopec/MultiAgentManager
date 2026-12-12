@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, NO_LIMIT, agentStateLabel, extendChoices, limitOf, matchFiles, serverChanges, serverEnvRefs, serverTemplate, splitCommand } from "../model";
+import { MCP_SERVER_NAME, NO_LIMIT, PROXMOX_IMAGE, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, splitCommand, tlsFingerprint } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -20,6 +20,55 @@ test("server templates reference credentials by name only", () => {
   assert.deepEqual(serverTemplate("http", "http://localhost:9000/mcp"), { url: "http://localhost:9000/mcp" });
   assert.deepEqual(serverTemplate("stdio", `my-server --root "C:\\My Repo" --verbose`), { command: "my-server", args: ["--root", "C:\\My Repo", "--verbose"] });
   assert.deepEqual(serverTemplate("stdio", "solo"), { command: "solo" });
+});
+
+test("the Proxmox template runs the pinned server in Docker with the token by reference", () => {
+  const fp = "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89";
+  const s = serverTemplate("proxmox", "https://pve.lan:8443/#v1:0:18:4", { user: " ops@pve ", fingerprint: fp });
+  assert.equal(s.command, "docker");
+  assert.equal(s.url, undefined);
+  assert.equal(s.args?.at(-1), PROXMOX_IMAGE);
+  assert.match(PROXMOX_IMAGE, /^ghcr\.io\/ry-ops\/proxmox-mcp-server:\d+\.\d+\.\d+$/, "a released version, not latest");
+  const env = s.env ?? {};
+  // docker hands the container only the variables named with -e: every one the template sets.
+  const forwarded = (s.args ?? []).filter((_, i, a) => a[i - 1] === "-e");
+  assert.deepEqual(forwarded.sort(), Object.keys(env).sort());
+  assert.equal(env.PROXMOX_HOST, "pve.lan");
+  assert.equal(env.PROXMOX_PORT, "8443");
+  assert.equal(env.PROXMOX_USER, "ops@pve");
+  assert.equal(env.PROXMOX_TLS_FINGERPRINT, fp.toUpperCase());
+  assert.equal(env.PROXMOX_TOKEN_VALUE, "${PROXMOX_API_TOKEN}");
+  assert.deepEqual(serverEnvRefs(s), ["PROXMOX_TOKEN_NAME", "PROXMOX_API_TOKEN"]);
+  for (const sw of ["PROXMOX_NO_DELETE", "PROXMOX_NO_GUEST_EXEC", "PROXMOX_NO_SECRETS"]) {
+    assert.equal(env[sw], "true", sw);
+  }
+  // A wait inside the server ends before crew's call timeout does.
+  assert.ok(Number(env.PROXMOX_WAIT_TIMEOUT) < (s.timeout_seconds ?? 60));
+  assert.equal(s.allow, undefined, "writes wait for approval: the server marks its read tools read-only");
+
+  const later = serverTemplate("proxmox", "192.168.1.10");
+  assert.equal(later.env?.PROXMOX_PORT, "8006");
+  assert.equal(later.env?.PROXMOX_USER, "crew@pve");
+  assert.deepEqual(serverEnvRefs(later), ["PROXMOX_TOKEN_NAME", "PROXMOX_API_TOKEN", "PROXMOX_TLS_FINGERPRINT"]);
+});
+
+test("Proxmox hosts, users and fingerprints as people type them", () => {
+  assert.deepEqual(proxmoxAddress("pve.lan"), { host: "pve.lan", port: "8006" });
+  assert.deepEqual(proxmoxAddress(" 192.168.1.10:8443 "), { host: "192.168.1.10", port: "8443" });
+  assert.deepEqual(proxmoxAddress("https://pve.lan:8006/"), { host: "pve.lan", port: "8006" });
+  assert.deepEqual(proxmoxAddress("[fd00::10]:8006"), { host: "fd00::10", port: "8006" });
+  for (const bad of ["", "http://pve.lan:8006", "https://root:pw@pve.lan", "pve.lan/api2/json", "https://pve.lan:8006/?x=1"]) {
+    assert.equal(typeof proxmoxAddress(bad), "string", bad);
+  }
+  assert.equal(proxmoxUserProblem("crew@pve"), "");
+  assert.equal(proxmoxUserProblem("root@pam"), "");
+  assert.match(proxmoxUserProblem("crew@pve!crew"), /without the token name/);
+  assert.notEqual(proxmoxUserProblem("crew"), "");
+  const hex = "0123456789abcdef".repeat(4);
+  assert.equal(tlsFingerprint(hex), hex.toUpperCase().match(/../g)?.join(":"));
+  assert.equal(tlsFingerprint(`sha256 Fingerprint=${hex.match(/../g)?.join(":")}`), hex.toUpperCase().match(/../g)?.join(":"), "openssl's output");
+  assert.equal(tlsFingerprint("AB:CD"), undefined, "too short");
+  assert.equal(tlsFingerprint("zz".repeat(32)), undefined);
 });
 
 test("a server is written one field at a time", () => {

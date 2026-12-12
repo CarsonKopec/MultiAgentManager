@@ -39,9 +39,16 @@ test("the Proxmox template runs the pinned server in Docker with the token by re
   assert.equal(env.PROXMOX_TLS_FINGERPRINT, fp.toUpperCase());
   assert.equal(env.PROXMOX_TOKEN_VALUE, "${PROXMOX_API_TOKEN}");
   assert.deepEqual(serverEnvRefs(s), ["PROXMOX_TOKEN_NAME", "PROXMOX_API_TOKEN"]);
-  for (const sw of ["PROXMOX_NO_DELETE", "PROXMOX_NO_GUEST_EXEC", "PROXMOX_NO_SECRETS"]) {
+  for (const sw of ["PROXMOX_NO_DELETE", "PROXMOX_NO_GUEST_EXEC"]) {
     assert.equal(env[sw], "true", sw);
   }
+  // crew refuses a plain value for any setting named like a credential, so
+  // the template must not set one (PROXMOX_NO_SECRETS would be refused).
+  const credentialName = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH/i;
+  for (const [k, v] of Object.entries(env)) {
+    assert.ok(!credentialName.test(k) || /^\$\{[A-Z_]+\}$/.test(v), `${k} needs a \${NAME} reference`);
+  }
+  assert.deepEqual(s.deny, ["set_node_subscription_key"]);
   // A wait inside the server ends before crew's call timeout does.
   assert.ok(Number(env.PROXMOX_WAIT_TIMEOUT) < (s.timeout_seconds ?? 60));
   assert.equal(s.allow, undefined, "writes wait for approval: the server marks its read tools read-only");

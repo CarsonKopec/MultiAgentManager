@@ -666,10 +666,13 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
     case "proxmox": {
       // Agents read nodes, guests, storage and tasks without asking; every
       // change (start, stop, snapshot, backup, …) waits for the human. The
-      // server itself refuses deletes, commands inside guests and
-      // credential changes, and checks the node's certificate before it
-      // sends the token. The token's name and secret are variables because
-      // crew treats every *TOKEN* setting as a credential.
+      // server itself refuses deletes and commands inside guests (consoles
+      // and guest passwords too), and checks the node's certificate before
+      // it sends the token. crew treats every setting named like a
+      // credential (TOKEN, SECRET, …) as one: the token's name and secret
+      // are variables, and PROXMOX_NO_SECRETS cannot be set to a plain
+      // value, so the one credential tool it would add in these toolsets
+      // is denied instead.
       const addr = proxmoxAddress(target);
       const env: Record<string, string> = {
         PROXMOX_HOST: typeof addr === "string" ? "pve.example.lan" : addr.host,
@@ -681,13 +684,12 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
         PROXMOX_TOOLSETS: "nodes,qemu,lxc,storage,cluster",
         PROXMOX_NO_DELETE: "true",
         PROXMOX_NO_GUEST_EXEC: "true",
-        PROXMOX_NO_SECRETS: "true",
         // Long tasks report "running" before crew's call timeout ends the call.
         PROXMOX_WAIT_TIMEOUT: "240",
       };
       // docker passes a container only the variables named with -e.
       const forward = Object.keys(env).flatMap((k) => ["-e", k]);
-      return { command: "docker", args: ["run", "-i", "--rm", ...forward, PROXMOX_IMAGE], env, timeout_seconds: 300 };
+      return { command: "docker", args: ["run", "-i", "--rm", ...forward, PROXMOX_IMAGE], env, deny: ["set_node_subscription_key"], timeout_seconds: 300 };
     }
     case "http":
       return { url: target };

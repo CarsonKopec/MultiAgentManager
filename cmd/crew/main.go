@@ -74,6 +74,8 @@ func run(args []string) int {
 		err = cmdApprove(rest)
 	case "message":
 		err = cmdMessage(rest)
+	case "session":
+		err = cmdSession(rest)
 	case "task":
 		err = cmdTask(rest)
 	case "retry", "reassign":
@@ -159,6 +161,15 @@ Start
            [--team team.yaml] [--repo DIR] [--base REF] [--headless] [--detach] [--json] [--set key=value]
   crew attach <run>                     reopen a run in the TUI (starts its runner if needed)
   crew demo [--headless]                sample repository with scripted agents
+
+Talk with a supervisor (a session: no fixed goal; it takes your requests on,
+sends the work to its workers and reports back, until you end it)
+  crew session start [--supervisor NAME] [--team team.yaml] [--chat] [message]
+  crew session chat <session>           talk in the terminal; an empty line leaves
+  crew session say <session> <text>
+  crew session pr <session>             push the reviewed work and open or update the
+                                        draft pull request (approval as the team says)
+  crew session end <session>
 
 Watch
   crew status [run] [--json]            list runs, or show one

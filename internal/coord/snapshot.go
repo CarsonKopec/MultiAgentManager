@@ -33,6 +33,9 @@ type Snapshot struct {
 	// Apply: a finished run's approved work and whether the operator's
 	// repository has it.
 	Apply *ApplyState `json:"apply,omitempty"`
+	// Conversation is a session's messages to and from the human, oldest
+	// first (the latest 400).
+	Conversation []*model.Message `json:"conversation,omitempty"`
 }
 
 // BuildSnapshot reads the current state of a run from the store.
@@ -52,6 +55,18 @@ func BuildSnapshot(q *store.Q, runID string) (*Snapshot, error) {
 	s.Reviews, _ = q.ListReviews(runID)
 	s.CI = LatestCI(q, runID)
 	s.Apply = LatestApply(q, s.Run, s.Tasks)
+	if s.Run.IsSession() {
+		if msgs, err := q.ListRunMessages(runID); err == nil {
+			for _, m := range msgs {
+				if m.Recipient == model.HumanName || m.Sender == model.HumanName {
+					s.Conversation = append(s.Conversation, m)
+				}
+			}
+			if n := len(s.Conversation); n > 400 {
+				s.Conversation = s.Conversation[n-400:]
+			}
+		}
+	}
 	var cfg struct {
 		DataPolicy string `json:"data_policy"`
 		Execution  struct {

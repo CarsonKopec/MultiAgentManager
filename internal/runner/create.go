@@ -34,6 +34,10 @@ type CreateOptions struct {
 	// Planner names the planner agent that gets the first task. Empty: the
 	// first planner that is not the agent answering the human's questions.
 	Planner string
+	// Session makes the run a session with the Planner supervisor: a
+	// conversation with no plan task; Goal, if any, is its title. The
+	// human's messages start the work (see model.SessionPrefix).
+	Session bool
 	// InTx runs inside the transaction that records the run, so a caller can
 	// tie the run to its own records atomically. An error cancels the run.
 	InTx func(tx *store.Tx, run *model.Run) error
@@ -48,7 +52,7 @@ type Created struct {
 // CreateRun validates inputs, prepares the worktree and records a durable
 // run with its agents and root planning task before any work is dispatched.
 func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOptions) (*Created, error) {
-	if strings.TrimSpace(opt.Goal) == "" {
+	if strings.TrimSpace(opt.Goal) == "" && !opt.Session {
 		return nil, fmt.Errorf("a task description or issue is required")
 	}
 	if err := opt.Team.Validate(); err != nil {
@@ -58,6 +62,18 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RoleSupervisor || a.Permissions != config.PermPlan {
 			return nil, fmt.Errorf("supervisor %q is not a supervisor with the plan profile in the team", opt.Planner)
 		}
+	}
+	if opt.Session {
+		if opt.Planner == "" {
+			opt.Planner = opt.Team.DefaultPlanner()
+		}
+		if opt.Planner == "" {
+			return nil, fmt.Errorf("a session needs a supervisor with the plan profile; the team has none")
+		}
+		if strings.TrimSpace(opt.Goal) == "" {
+			opt.Goal = "Session with " + opt.Planner
+		}
+		opt.Source = model.SessionPrefix + opt.Planner
 	}
 	runID := ids.Run()
 	dir := RunDir(home, runID)
@@ -100,6 +116,22 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		}
 		if planner == nil {
 			planner = fallback
+		}
+		if opt.Session {
+			// A session waits for the human's first message.
+			if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvRunCreated, AgentID: planner.ID, Actor: "human",
+				Summary: fmt.Sprintf("session with %s created on %s from %s", planner.Name, prep.Branch, prep.Base[:10]), CreatedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+			for _, w := range prep.Warnings {
+				if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvWorkspace, Actor: "coordinator", Summary: w, CreatedAt: time.Now().UTC()}); err != nil {
+					return err
+				}
+			}
+			if opt.InTx != nil {
+				return opt.InTx(tx, run)
+			}
+			return nil
 		}
 		task := &model.Task{ID: ids.New("t"), RunID: runID, Seq: 1, Kind: model.KindPlan, Title: "Plan: " + firstLine(opt.Goal, 80),
 			Description: opt.Goal, State: model.TaskQueued, OwnerAgentID: planner.ID}

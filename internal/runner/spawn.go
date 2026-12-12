@@ -189,7 +189,7 @@ func LoadStatus(st *store.Store, home string, run *model.Run, detail bool) *Stat
 	}
 	aps, _ := st.ListApprovals(run.ID, true)
 	s.Approvals = len(aps)
-	s.Interrupted = s.Runner != "running" && run.Interrupted(time.Now(), s.Questions+s.Approvals > 0)
+	s.Interrupted = s.Runner != "running" && run.Interrupted(time.Now(), s.Questions+s.Approvals > 0 || st.SessionWaiting(run))
 	if detail {
 		s.Tasks, _ = st.ListTasks(run.ID)
 	}

@@ -141,6 +141,17 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 			return nil, errors.New(coord.ApplyMessage(st, err))
 		}
 		return st, nil
+	case "end_session":
+		err := r.C.EndSession(actor)
+		r.wake()
+		return nil, err
+	case "publish":
+		msg, err := r.C.PublishSession(actor)
+		r.wake()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"message": msg}, nil
 	case "active":
 		return r.activeInfo(), nil
 	case "config":

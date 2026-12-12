@@ -43,6 +43,7 @@ func scriptName(a config.Agent) string {
 var (
 	reQuestion   = regexp.MustCompile(`QUESTION (q-[a-z0-9]+) from`)
 	reGoal       = regexp.MustCompile(`(?s)## Goal\n(.*?)\n\n`)
+	reHumanSaid  = regexp.MustCompile(`MESSAGE from human \(task [^)]*\): (.*)`)
 	reRevision   = regexp.MustCompile(`Changes were requested on revision (\d+)`)
 	reReply      = regexp.MustCompile(`REPLY to q-[a-z0-9]+ from [^:]+: (.*)`)
 	reCommitLine = regexp.MustCompile(`^\w+ \d{4}-\d{2}-\d{2} `)
@@ -165,6 +166,37 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		default:
 			t.call("reply", map[string]any{"question_id": mm[1], "text": fmt.Sprintf("%s here: proceed with the simplest approach that satisfies the acceptance criteria.", req.AgentName)})
 		}
+	}
+	if req.Purpose == "inbox" && strings.Contains(req.Prompt, "Purpose: answer the human in your session.") {
+		// A session: answer the human's latest message. "build" asks for
+		// work, which the supervisor plans; "pull request" publishes.
+		said := ""
+		if all := reHumanSaid.FindAllStringSubmatch(req.Prompt, -1); len(all) > 0 {
+			said = strings.TrimSpace(all[len(all)-1][1])
+		}
+		low := strings.ToLower(said)
+		reply := fmt.Sprintf("%s here. You said: %q. I can answer questions or plan work for the team.", req.AgentName, said)
+		switch {
+		case strings.Contains(low, "pull request"):
+			out, ok := t.call("open_pull_request", map[string]any{})
+			reply = "Pull request: " + out
+			if !ok {
+				reply = "I could not publish: " + out
+			}
+		case strings.Contains(low, "build"):
+			if out, ok := t.call("submit_plan", map[string]any{
+				"request":             said,
+				"summary":             "Record the request in CREW_MOCK.md and verify it.",
+				"plan":                fmt.Sprintf("1. Create or update CREW_MOCK.md describing: %s\n2. Verify the file with a check.\n3. Submit for review.", said),
+				"acceptance_criteria": []string{"CREW_MOCK.md exists at the repository root", "CREW_MOCK.md describes the request"},
+			}); ok {
+				reply = "I've planned it and sent it to the workers; I'll tell you when it is done."
+			} else {
+				reply = "I could not start that: " + out
+			}
+		}
+		res.FinalText = reply
+		return res, ctx.Err()
 	}
 	if req.Purpose == "inbox" {
 		t.say("Processed my inbox.")

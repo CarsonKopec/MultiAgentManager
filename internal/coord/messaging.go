@@ -129,12 +129,17 @@ func (c *Coordinator) SendMessage(sender, to, taskRef, currentTask, text, key st
 		if err := t.validateRecipient(to, sender); err != nil {
 			return err
 		}
-		task, err := c.resolveTask(&t.Q, taskRef, currentTask)
-		if err != nil {
-			return err
+		taskID := ""
+		// A session's conversation need not be about a task.
+		if !(c.session() && taskRef == "" && currentTask == "" && (sender == model.HumanName || to == model.HumanName)) {
+			task, err := c.resolveTask(&t.Q, taskRef, currentTask)
+			if err != nil {
+				return err
+			}
+			taskID = task.ID
 		}
 		typ := model.MsgMessage
-		m, _, err := t.postMessage(&model.Message{TaskID: task.ID, Sender: sender, Recipient: to, Type: typ, Body: text, IdempotencyKey: key})
+		m, _, err := t.postMessage(&model.Message{TaskID: taskID, Sender: sender, Recipient: to, Type: typ, Body: text, IdempotencyKey: key})
 		out = m
 		return err
 	})

@@ -145,6 +145,8 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.runs(p.Repo, p.Limit)
 	case "start":
 		return s.start(params)
+	case "start_session":
+		return s.startSession(params)
 	case "team":
 		return s.team(params)
 	case "set_team":

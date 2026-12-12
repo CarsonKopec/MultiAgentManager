@@ -186,7 +186,9 @@ func (t *Txn) applyOnFinish(st model.RunStatus) {
 // operator's repository has it; nil while the run is going, or when it
 // changed no files.
 func LatestApply(q *store.Q, run *model.Run, tasks []*model.Task) *ApplyState {
-	if !run.Status.Terminal() || run.RepoPath == "" {
+	// A session's work can be applied between requests.
+	finished := run.Status.Terminal() || (run.IsSession() && inFlight(tasks) == nil)
+	if !finished || run.RepoPath == "" {
 		return nil
 	}
 	if _, err := os.Stat(run.RepoPath); err != nil {

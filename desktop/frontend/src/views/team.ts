@@ -3,7 +3,7 @@
 // of environment variables are typed into the app's own password box and go
 // to crew api set_key; the page only ever sees names.
 
-import { SAVE_BAR, envSection, teamPage } from "../../../../editors/vscode/src/html";
+import { SAVE_BAR, envSection, modelCatalogHtml, teamPage } from "../../../../editors/vscode/src/html";
 import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
@@ -19,6 +19,7 @@ export class TeamView implements View {
   private saving = false;
   private poll?: ReturnType<typeof setInterval>;
   private pendingJump?: string;
+  private modelsAsked = false;
 
   constructor(
     private readonly ctx: Ctx,
@@ -74,8 +75,30 @@ export class TeamView implements View {
       }
       this.post(keepBanner);
       this.ctx.refreshBar();
+      if (!this.modelsAsked) {
+        this.modelsAsked = true;
+        void this.loadModels(false);
+      }
     } catch (err) {
       this.frame?.post({ type: "error", text: (err as Error).message });
+    }
+  }
+
+  /**
+   * Asks each backend for its models (the page opens with the lists crew
+   * already had) and gives the page the new lists; values stay as they are.
+   */
+  private async loadModels(refresh: boolean): Promise<void> {
+    try {
+      const models = await this.ctx.client.models(this.repo, this.info?.path ?? this.file, refresh);
+      if (this.info) {
+        this.info.choices.models = models;
+        this.frame?.post({ type: "models", html: modelCatalogHtml(models, this.info.choices.backends) });
+      }
+    } catch (err) {
+      if (refresh) {
+        toast(`Could not list models: ${(err as Error).message}`, "bad");
+      }
     }
   }
 
@@ -146,6 +169,8 @@ export class TeamView implements View {
         return;
       case "reload":
         return this.load();
+      case "refreshModels":
+        return this.loadModels(true);
       case "save":
         if (changes.length) {
           await this.save(changes, hash, `Saved ${changes.length} change${changes.length === 1 ? "" : "s"}`);

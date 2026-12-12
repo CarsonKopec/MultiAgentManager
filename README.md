@@ -143,6 +143,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew apply <run>` | Merge a finished run's approved work into the branch checked out in your folder; see [Getting the work into your folder](#getting-the-work-into-your-folder) |
 | `crew automate list\|once\|watch [--repo DIR] [--team f] [--poll 30s]` | Run the team file's recurring jobs; see [Running a company](#running-a-company) |
 | `crew keys [list] [--repo DIR] [--json]`, `crew keys set NAME`, `crew keys remove NAME` | API keys saved in the system keychain, and the ones the team reads; see [Saving API keys](#saving-api-keys) |
+| `crew models [backend…] [--refresh] [--team f] [--json]` | The models each backend offers on this machine, with context, prices and the roles each suits; see [Choosing models](#choosing-models) |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
@@ -237,6 +238,23 @@ agents:
 workflow:
   review_quorum: all
 ```
+
+### Choosing models
+
+In Team settings (desktop app and VS Code), each agent's **Model** is a list of the models its backend offers here. Pick one to see its context window, output limit, prices, reasoning efforts and what it is for. **Suits** names the parts of a team it fits: supervisors, large workers, small workers, reviewers or researchers. The part the agent plays is ticked. **default** leaves the choice to the backend. **Other…** takes any model name the backend accepts, and `crew doctor` checks that the backend can use it. When you change an agent's backend, a model the new backend does not list goes back to its default.
+
+Each backend gives its own list:
+
+| Backend | Where the list comes from |
+|---|---|
+| `claude-code` | Claude Code has no command that lists models, so crew lists its aliases (`fable`, `opus`, `sonnet`, `haiku`), which follow the newest model of each family |
+| `codex` | `codex app-server`, with each model's description and reasoning efforts |
+| `gemini-cli` | `gemini models`, with context and output limits |
+| `antigravity` | `agy models` |
+| `ollama` | The models installed at the agent's endpoint, with size, quantization, context length and whether each can call tools; one that cannot call tools cannot fill a crew role |
+| `grok` | The xAI API, with the key in the agent's `api_key_env` (`XAI_API_KEY` by default) |
+
+Prices are API prices per million input / output tokens. With a subscription (a Claude or ChatGPT plan, for example), use counts against your plan's limits instead. The "Suits" marks are a guide drawn from each provider's description, the effort in a model's name or a local model's size; any model can fill any role. crew keeps the lists for six hours in `~/.crew/cache/models.json` (`$CREW_HOME/cache` when it is set). Press ↻ beside a model, or run `crew models --refresh`, to list them again, for example after installing an Ollama model or saving a key.
 
 ### Supervisors, workers and a researcher
 

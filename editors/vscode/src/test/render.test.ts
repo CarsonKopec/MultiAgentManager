@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, applyCard, ciCard, composerData, envSection, esc, runPage, teamPage } from "../html";
+import { COMPOSER, applyCard, ciCard, composerData, envSection, esc, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
 import { AgentEvent, Snapshot, Task, TeamInfo, agentChanges, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
@@ -456,6 +456,62 @@ test("workers get a size and a supervisor; agents can be added and removed", () 
   }
   assert.ok(html.includes('data-path="[&quot;workflow&quot;,&quot;supervisor_check&quot;]"'));
   assert.ok(html.includes('data-path="[&quot;limits&quot;,&quot;max_followup_rounds&quot;]"'));
+});
+
+test("each agent picks a model from its backend's list, with what the model suits", () => {
+  const info = teamInfo();
+  info.choices.models = {
+    "claude-code": {
+      source: "Claude Code's model aliases",
+      models: [
+        { id: "opus", name: "Claude Opus 5.5", default: true, context: 1_000_000, output: 128_000, price_in: 4, price_out: 20, fit: ["supervisor", "reviewer", "worker"] },
+        { id: "haiku", name: "Claude Haiku 5.5", context: 1_000_000, price_in: 0.1, price_out: 0.5, fit: ["small"], note: "Up to 100K-token prompts." },
+      ],
+    },
+    codex: { models: null, problem: "codex is not installed" },
+  };
+  info.team!.agents.worker = { role: "worker", backend: "claude-code", model: "my-fine-tune", size: "small" };
+  info.team!.agent_order = ["planner", "worker", "reviewer"];
+  const html = teamPage(info);
+  const field = (...path: string[]) => {
+    const i = html.indexOf(`data-path="${esc(JSON.stringify(path))}"`);
+    assert.ok(i >= 0, `no field ${path.join(".")}`);
+    return html.slice(html.lastIndexOf("<div", i), html.indexOf('<p class="error-text">', i));
+  };
+  const planner = field("agents", "planner", "model");
+  assert.match(planner, /data-kind="model"/);
+  assert.match(planner, /<option value="opus"[^>]* selected[^>]*>Claude Opus 5\.5 \(opus\)<\/option>/);
+  assert.match(planner, /<option value="haiku"/);
+  assert.match(planner, />default \(Claude Opus 5\.5 \(opus\)\)<\/option>/, "default names the backend's default model");
+  assert.match(planner, /class="model-other hidden"/, "a listed model needs no name box");
+  assert.match(planner, /From Claude Code&#39;s model aliases/);
+  assert.match(planner, /data-cmd="refreshModels"/);
+  // A name the list does not have stays, under Other….
+  const worker = field("agents", "worker", "model");
+  assert.match(worker, /<option value="__other"[^>]* selected[^>]*>Other…<\/option>/);
+  assert.match(worker, /class="model-other" aria-label="Model name" value="my-fine-tune"/);
+  assert.match(html, /data-fit-role="small" data-agent="worker"/);
+  assert.match(html, /data-fit-role="planner" data-agent="planner"/);
+
+  const spec = modelSpec(info.choices.models["claude-code"].models![1]);
+  assert.match(spec, /<b>Claude Haiku 5\.5<\/b>/);
+  assert.match(spec, /1M context/);
+  assert.match(spec, /\$0\.10 \/ \$0\.50 per M tokens/);
+  assert.match(spec, /Suits <span class="fit" data-fit="small">small workers<\/span>/);
+  assert.match(spec, /spec-note">Up to 100K-token prompts\./);
+  assert.match(modelSpec({ id: "llama3", params: "8.0B", quant: "Q4_0", disk: "4.7 GB", tools: false }), /spec-chip bad">no tool calling/);
+  assert.equal(tokenCount(128_000), "128K");
+  assert.equal(tokenCount(65_536), "64K");
+  assert.equal(tokenCount(1_048_576), "1M");
+
+  // Every backend's options travel with the page, for switching backends.
+  const cat = modelCatalogHtml(info.choices.models, info.choices.backends);
+  assert.match(cat, /^<div id="model-catalog" hidden>/);
+  assert.match(cat, /<template data-backend="claude-code"[^>]*><option value=""[^>]*>default \(Claude Opus 5\.5 \(opus\)\)<\/option><option value="opus"/);
+  assert.match(cat, /<template data-backend="codex" data-source="codex is not installed">/);
+  assert.match(cat, /<template data-backend="mock" data-source="Listing this backend&#39;s models…">/);
+  assert.ok(!/<option value="opus"[^>]* selected/.test(cat), "the catalog selects nothing");
+  assert.ok(html.includes('<div id="model-catalog" hidden>'), "the page carries the catalog");
 });
 
 test("a new agent is named after its role and copies a teammate's backend", () => {

@@ -406,11 +406,49 @@ export interface Team {
   sources?: Record<string, string>;
 }
 
+/** One model a backend offers (crew api models). Unknown numbers are absent. */
+export interface ModelInfo {
+  /** The value written to an agent's model field. */
+  id: string;
+  name?: string;
+  /** What the model is for: the provider's description, or crew's. */
+  about?: string;
+  context?: number;
+  output?: number;
+  /** API prices in USD per million input / output tokens. */
+  price_in?: number;
+  price_out?: number;
+  efforts?: string[];
+  /** Local models: parameter count, quantization, size on disk. */
+  params?: string;
+  quant?: string;
+  disk?: string;
+  /** False when the model cannot call tools; absent when unknown. */
+  tools?: boolean;
+  /** Team parts it suits: supervisor, worker, small, reviewer, researcher. */
+  fit?: string[];
+  default?: boolean;
+  note?: string;
+}
+
+/** A backend's model list and where it came from. */
+export interface BackendModels {
+  models: ModelInfo[] | null;
+  source?: string;
+  fetched_at?: string;
+  /** Why the list could not be read; any model name is still accepted. */
+  problem?: string;
+}
+
+export type ModelCatalog = Record<string, BackendModels>;
+
 export interface TeamChoices {
   backends: string[];
   roles: string[];
   /** Worker sizes; absent from crew versions before supervisors. */
   sizes?: string[];
+  /** Each backend's models, as far as crew knows them when the page opens. */
+  models?: ModelCatalog;
   data_policy: string[];
   review_quorum: string[];
   on_failure: string[];

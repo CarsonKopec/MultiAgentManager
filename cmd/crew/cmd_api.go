@@ -56,6 +56,12 @@ const apiVersion = 1
 //	set_key {name, value}     save a key in the keychain: {name, keychain, warning};
 //	                          runners started afterwards get it
 //	delete_key {name}         remove a saved key
+//	models {repo?, path?, refresh?}
+//	                          the models each backend offers: {<backend>: {models:
+//	                          [{id, name, about, context, output, price_in, price_out,
+//	                          efforts, params, quant, disk, tools, fit, default, note}],
+//	                          source, fetched_at, problem}}. Lists are cached for 6
+//	                          hours; refresh lists every backend again.
 //	<method> {run, …}         forwarded to the run's runner: snapshot, timeline, events,
 //	                          diff, artifact, create_task, message, reply, decide, pause,
 //	                          resume, cancel, retry, reassign, extend, config, export.
@@ -145,6 +151,8 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.setTeam(params)
 	case "keys":
 		return s.keys(params)
+	case "models":
+		return s.models(params)
 	case "set_key":
 		return s.setKey(params)
 	case "delete_key":

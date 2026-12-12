@@ -4,6 +4,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -90,6 +91,9 @@ func readTeam(path string) (*teamInfo, error) {
 	if team != nil {
 		info.Env = teamEnv(team, path)
 	}
+	// The model lists already known, so the page opens at once; the editor
+	// asks for fresh ones with the models method.
+	info.Choices["models"] = modelCatalog(context.Background(), team, false, true)
 	return info, nil
 }
 

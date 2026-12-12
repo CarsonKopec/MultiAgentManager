@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
-import { COMPOSER, SAVE_BAR, composerData, envSection, esc, runPage, teamPage } from "./html";
+import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
 import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
@@ -372,6 +372,8 @@ class TeamPanel {
   private saving = false;
   private watcher?: vscode.FileSystemWatcher;
   private diskTimer?: NodeJS.Timeout;
+  /** Whether the page has asked crew for fresh model lists yet. */
+  private modelsAsked = false;
 
   constructor(
     readonly panel: vscode.WebviewPanel,
@@ -419,8 +421,28 @@ class TeamPanel {
     try {
       this.info = await this.state.client.team(this.repo, this.file);
       this.post(keepBanner);
+      if (!this.modelsAsked) {
+        this.modelsAsked = true;
+        void this.loadModels(false);
+      }
     } catch (err) {
       void this.panel.webview.postMessage({ type: "error", text: (err as Error).message });
+    }
+  }
+
+  /**
+   * Asks each backend for its models (the page opens with the lists crew
+   * already had) and gives the page the new lists; values stay as they are.
+   */
+  private async loadModels(refresh: boolean): Promise<void> {
+    try {
+      const models = await this.state.client.models(this.repo, this.info?.path ?? this.file, refresh);
+      if (this.info) {
+        this.info.choices.models = models;
+        void this.panel.webview.postMessage({ type: "models", html: modelCatalogHtml(models, this.info.choices.backends) });
+      }
+    } catch (err) {
+      this.log(`team: listing models: ${(err as Error).message}`);
     }
   }
 
@@ -477,6 +499,9 @@ class TeamPanel {
         return;
       case "reload":
         await this.load();
+        return;
+      case "refreshModels":
+        await this.loadModels(true);
         return;
       case "save":
         if (m.changes?.length) {

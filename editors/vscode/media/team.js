@@ -39,10 +39,90 @@
     return /** @type {string[]} */ (JSON.parse(f.dataset.path || "[]"));
   }
 
+  // ---- model picker ----
+
+  const OTHER_MODEL = "__other";
+
+  /** A backend's model options, kept in the page's #model-catalog. @param {string} backend */
+  function modelTemplate(backend) {
+    const all = /** @type {HTMLTemplateElement[]} */ (Array.from(document.querySelectorAll("#model-catalog template")));
+    return all.find((t) => t.dataset.backend === backend);
+  }
+
+  /**
+   * Fills a model field with its backend's list. A name not in the list stays
+   * under Other…, unless the backend changed: another backend's model would
+   * not run, so the field goes back to the default.
+   * @param {HTMLElement} f @param {string} backend @param {boolean} [switched]
+   */
+  function fillModels(f, backend, switched) {
+    const sel = /** @type {HTMLSelectElement | null} */ (f.querySelector("select[data-model-select]"));
+    const other = /** @type {HTMLInputElement | null} */ (f.querySelector("input.model-other"));
+    const tpl = modelTemplate(backend);
+    if (!sel || !other || !tpl) {
+      return;
+    }
+    const cur = /** @type {string | null} */ (read(f)) ?? "";
+    sel.textContent = "";
+    for (const o of Array.from(tpl.content.querySelectorAll("option"))) {
+      sel.add(/** @type {HTMLOptionElement} */ (o.cloneNode(true)));
+    }
+    const known = cur === "" || Array.from(sel.options).some((o) => o.value === cur && o.value !== OTHER_MODEL);
+    if (!known && switched) {
+      sel.value = "";
+      other.value = "";
+    } else {
+      sel.value = known ? cur : OTHER_MODEL;
+      other.value = known ? "" : cur;
+    }
+    const src = f.querySelector("[data-model-source]");
+    if (src) {
+      src.innerHTML = tpl.dataset.source || "";
+    }
+    showModel(f);
+  }
+
+  /** Shows the chosen model's spec, and the name box for Other…. @param {HTMLElement} f */
+  function showModel(f) {
+    const sel = /** @type {HTMLSelectElement | null} */ (f.querySelector("select[data-model-select]"));
+    const other = f.querySelector("input.model-other");
+    const spec = f.querySelector("[data-model-spec]");
+    if (!sel || !other || !spec) {
+      return;
+    }
+    other.classList.toggle("hidden", sel.value !== OTHER_MODEL);
+    const opt = sel.selectedOptions[0];
+    spec.innerHTML = opt ? opt.dataset.spec || "" : "";
+  }
+
+  /** The team part a card's agent plays, for the model specs' "Suits" marks. @param {HTMLElement} card */
+  function applyFitRole(card) {
+    const size = fields(card).find((f) => pathOf(f).slice(-1)[0] === "size");
+    if (size && card.dataset.fitRole && ["worker", "small"].includes(card.dataset.fitRole)) {
+      card.dataset.fitRole = read(size) === "small" ? "small" : "worker";
+    }
+  }
+
+  function initModels() {
+    for (const f of fields()) {
+      if (f.dataset.kind === "model") {
+        showModel(f);
+      }
+    }
+  }
+
   /** The field's value as it would be written; null removes the key. @param {HTMLElement} f */
   function read(f) {
     const el = inputOf(f);
     switch (f.dataset.kind) {
+      case "model": {
+        const sel = /** @type {HTMLSelectElement} */ (f.querySelector("select[data-model-select]"));
+        if (sel.value !== OTHER_MODEL) {
+          return sel.value === "" ? null : sel.value;
+        }
+        const t = /** @type {HTMLInputElement} */ (f.querySelector("input.model-other")).value.trim();
+        return t === "" ? null : t;
+      }
       case "bool":
         return el.checked;
       case "int":
@@ -130,6 +210,9 @@
 
   /** @param {HTMLElement} f */
   function update(f) {
+    if (f.dataset.kind === "model") {
+      showModel(f);
+    }
     if (f.classList.contains("reset") || removed(f)) {
       return;
     }
@@ -201,6 +284,10 @@
         setReset(f, true, true);
       } else if (!hide && st && st.reset && st.auto) {
         setReset(f, false);
+      }
+      if (f.dataset.kind === "model" && !hide && !f.classList.contains("reset")) {
+        fillModels(f, backend, true);
+        update(f);
       }
       if (f.dataset.effort !== undefined && !hide && !f.classList.contains("reset")) {
         const sel = /** @type {HTMLSelectElement} */ (inputOf(f));
@@ -388,12 +475,30 @@
             fi.value = filter;
           }
         }
+        initModels();
         applyFilter();
         refreshBar();
         if (pendingJump) {
           jumpTo(pendingJump);
         }
         break;
+      case "models": {
+        // Fresh model lists: each picker keeps its value, so nothing turns
+        // into an unsaved change.
+        const old = document.getElementById("model-catalog");
+        if (old && typeof m.html === "string") {
+          old.outerHTML = m.html;
+          for (const card of /** @type {HTMLElement[]} */ (Array.from(main.querySelectorAll(".agent-card[data-agent]")))) {
+            const bf = fields(card).find((f) => pathOf(f).slice(-1)[0] === "backend");
+            const mf = fields(card).find((f) => f.dataset.kind === "model");
+            if (bf && mf && !mf.classList.contains("hidden") && !mf.classList.contains("reset")) {
+              fillModels(mf, /** @type {string} */ (read(bf) ?? ""));
+              update(mf);
+            }
+          }
+        }
+        break;
+      }
       case "jump":
         jumpTo(m.section || "");
         break;
@@ -476,6 +581,9 @@
       applyBackend(card);
       applyFilter();
     }
+    if (card instanceof HTMLElement && pathOf(f).slice(-1)[0] === "size") {
+      applyFitRole(card);
+    }
   });
 
   document.addEventListener("click", (e) => {
@@ -526,6 +634,11 @@
       if (cmd.dataset.cmd === "reload" && dirty.size > 0) {
         showBanner(`Reloading discards ${dirty.size} unsaved change${dirty.size === 1 ? "" : "s"}.`, "warn", { label: "Discard and reload", cmd: "reload" });
         return;
+      }
+      if (cmd.dataset.cmd === "refreshModels") {
+        for (const src of Array.from(main.querySelectorAll("[data-model-source]"))) {
+          src.textContent = "Listing this machine's models…";
+        }
       }
       if (cmd.dataset.cmd === "addServer" || cmd.dataset.cmd === "addAgent") {
         // Unsaved edits are saved together with the new server or agent.

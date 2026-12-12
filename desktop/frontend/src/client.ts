@@ -1,7 +1,7 @@
 // Client for `crew api` through the Go side, with the same methods as the VS
 // Code extension's CrewClient (editors/vscode/src/api.ts).
 
-import type { AgentEvent, ApplyState, Artifact, DiffView, RemovedRun, RunSummary, Snapshot, StartResult, TeamChange, TeamInfo, VersionInfo } from "../../../editors/vscode/src/model";
+import type { AgentEvent, ApplyState, Artifact, DiffView, ModelCatalog, RemovedRun, RunSummary, Snapshot, StartResult, TeamChange, TeamInfo, VersionInfo } from "../../../editors/vscode/src/model";
 import { app, asError, on } from "./bridge";
 
 /** The protocol version this client speaks; see `crew api`. */
@@ -173,6 +173,14 @@ export class CrewClient {
   /** Changes values in the team file in place; see `crew api` set_team. */
   setTeam(repo: string, changes: TeamChange[], ifHash = "", path = ""): Promise<TeamInfo> {
     return this.request("set_team", { repo, path, changes, if_hash: ifHash });
+  }
+
+  /**
+   * The models each backend offers, with their specs. Lists come from a
+   * cache of a few hours unless refresh asks every backend again.
+   */
+  models(repo: string, path = "", refresh = false): Promise<ModelCatalog> {
+    return this.request("models", { repo, path, refresh });
   }
 }
 

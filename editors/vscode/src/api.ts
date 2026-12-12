@@ -10,6 +10,7 @@ import type {
   ApplyState,
   Artifact,
   DiffView,
+  ModelCatalog,
   RemovedRun,
   RunSummary,
   Snapshot,
@@ -305,6 +306,14 @@ export class CrewClient extends EventEmitter {
    */
   setTeam(repo: string, changes: TeamChange[], ifHash = "", path = ""): Promise<TeamInfo> {
     return this.request("set_team", { repo, path, changes, if_hash: ifHash });
+  }
+
+  /**
+   * The models each backend offers, with their specs. Lists come from a
+   * cache of a few hours unless refresh asks every backend again.
+   */
+  models(repo: string, path = "", refresh = false): Promise<ModelCatalog> {
+    return this.request("models", { repo, path, refresh });
   }
 
   dispose(): void {

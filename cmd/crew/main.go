@@ -96,6 +96,8 @@ func run(args []string) int {
 		err = cmdAutomate(rest)
 	case "keys":
 		err = cmdKeys(rest)
+	case "models":
+		err = cmdModels(rest)
 	case "mcp":
 		err = cmdMCP(rest)
 	case "api":
@@ -195,7 +197,7 @@ Clean up
                                         kept unless --delete-branches.
 
 Set up
-  crew init [--preset claude|antigravity|mixed|grok-ollama|local|company|company-mock|mock] [--file team.yaml]
+  crew init [--preset claude|supervised|antigravity|mixed|grok-ollama|local|company|company-mock|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
   crew config [--team team.yaml]        effective configuration and where each value comes from
   crew keys [list] [--repo DIR] [--json]
@@ -204,6 +206,9 @@ Set up
   crew keys set NAME                    save a key: crew reads it from the terminal without
                                         showing it, or from stdin; agents get it from then on
   crew keys remove NAME
+  crew models [backend...] [--refresh] [--team team.yaml] [--json]
+                                        the models each backend offers here, with context,
+                                        prices and the team roles each suits
   crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into
                                         their repositories' .crew folders
   crew schema                           team configuration JSON Schema

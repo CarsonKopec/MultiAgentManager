@@ -5,6 +5,9 @@
 
 import {
   Agent,
+  BackendModels,
+  ModelCatalog,
+  ModelInfo,
   Approval,
   CIStatus,
   MCPServer,
@@ -411,7 +414,7 @@ function agentRow(s: Snapshot, a: Agent): string {
 
 // ---- team settings -----------------------------------------------------------
 
-type FieldKind = "bool" | "int" | "number" | "enum" | "text" | "list" | "textarea" | "map";
+type FieldKind = "bool" | "int" | "number" | "enum" | "text" | "list" | "textarea" | "map" | "model";
 
 interface Field {
   path: string[];
@@ -552,7 +555,13 @@ function agentFields(name: string, role: string, info: TeamInfo): Field[] {
   return [
     ...worker,
     { path: p("backend"), label: "Backend", kind: "enum", choices: backends, required: true },
-    { path: p("model"), label: "Model", kind: "text", placeholder: "the backend's default", not: ["coderabbit"] },
+    {
+      path: p("model"),
+      label: "Model",
+      kind: "model",
+      not: ["coderabbit", "mock"],
+      help: "The models this backend offers here, with what each suits. Prices are API prices per million input / output tokens; with a subscription, use counts against your plan instead. Other… takes any name the backend accepts.",
+    },
     { path: p("effort"), label: "Reasoning effort", kind: "enum", blank: true, effort: true, only: effortBackends },
     { path: p("options", "gate"), label: "Request changes at", kind: "enum", choices: c.gate, blank: true, only: ["coderabbit"], help: "Findings at or above this severity request changes (default major)." },
     { path: p("max_turn_minutes"), label: "Turn minutes", kind: "int", min: 1, unlimited: true, placeholder: "the team's limit", help: "Overrides the team's turn limit for this agent." },
@@ -630,6 +639,9 @@ function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): stri
     case "text":
       input = `<input type="text" id="${esc(id)}"${attrs({ placeholder: f.placeholder, value: typeof value === "string" ? value : value === undefined || value === null ? "" : String(value), spellcheck: "false" })}>`;
       break;
+    case "model":
+      input = modelInput(id, typeof value === "string" ? value : "", info.choices.models?.[backend ?? ""]);
+      break;
     case "list": {
       const lines = Array.isArray(value) ? value.map(String) : [];
       input = `<textarea id="${esc(id)}" rows="${Math.max(2, Math.min(8, lines.length + 1))}" spellcheck="false"${attrs({ placeholder: f.placeholder ?? "one per line" })}>${esc(lines.join("\n"))}</textarea>`;
@@ -672,6 +684,116 @@ function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): stri
   </div>`;
 }
 
+// ---- models -------------------------------------------------------------------
+
+/** The select's value for a model name that is not in the list. */
+const OTHER_MODEL = "__other";
+
+const FIT_WORDS: Record<string, string> = { supervisor: "supervisors", worker: "large workers", small: "small workers", reviewer: "reviewers", researcher: "researchers" };
+
+/** A token count the way providers write it: 1M, 128K, 64K. */
+export function tokenCount(n: number): string {
+  if (n >= 1 << 20 && n % (1 << 20) === 0) {
+    return `${n / (1 << 20)}M`;
+  }
+  if (n >= 1_000_000) {
+    return `${+(n / 1_000_000).toFixed(1)}M`;
+  }
+  if (n >= 1000 && n % 1000 === 0) {
+    return `${n / 1000}K`;
+  }
+  if (n >= 1024 && n % 1024 === 0) {
+    return `${n / 1024}K`;
+  }
+  return n >= 1000 ? `${Math.round(n / 1000)}K` : String(n);
+}
+
+function dollars(p: number): string {
+  return Number.isInteger(p) ? `$${p}` : `$${p.toFixed(2)}`;
+}
+
+/** What a model is: its numbers, what it is for and the team parts it suits. */
+export function modelSpec(m: ModelInfo, prefix = ""): string {
+  const chips: string[] = [];
+  if (m.context) {
+    chips.push(`${tokenCount(m.context)} context`);
+  }
+  if (m.output) {
+    chips.push(`${tokenCount(m.output)} output`);
+  }
+  if (m.price_in || m.price_out) {
+    chips.push(`${dollars(m.price_in ?? 0)} / ${dollars(m.price_out ?? 0)} per M tokens`);
+  }
+  if (m.params) {
+    chips.push([m.params, m.quant].filter(Boolean).join(" · "));
+  }
+  if (m.disk) {
+    chips.push(`${m.disk} on disk`);
+  }
+  if (m.efforts?.length) {
+    chips.push(`effort ${m.efforts[0]}–${m.efforts[m.efforts.length - 1]}`);
+  }
+  if (m.tools === false) {
+    chips.push("no tool calling");
+  }
+  const name = m.name && m.name !== m.id ? m.name : m.id;
+  const fit = (m.fit ?? []).filter((f) => FIT_WORDS[f]);
+  return [
+    `<p class="spec-name">${prefix ? `${esc(prefix)} ` : ""}<b>${esc(name)}</b>${m.default && !prefix ? ` <span class="muted">· the backend's default</span>` : ""}</p>`,
+    chips.length ? `<div class="spec-chips">${chips.map((c) => `<span class="spec-chip${c === "no tool calling" ? " bad" : ""}">${esc(c)}</span>`).join("")}</div>` : "",
+    m.about ? `<p class="spec-about">${esc(m.about)}</p>` : "",
+    fit.length ? `<p class="spec-fit">Suits ${fit.map((f) => `<span class="fit" data-fit="${esc(f)}">${esc(FIT_WORDS[f])}</span>`).join("")}</p>` : "",
+    m.note ? `<p class="spec-note">${esc(m.note)}</p>` : "",
+  ].join("");
+}
+
+function modelLabel(m: ModelInfo): string {
+  return m.name && m.name !== m.id ? `${m.name} (${m.id})` : m.id;
+}
+
+/** A backend's models as options, each carrying its spec. */
+function modelOptions(bm: BackendModels | undefined, cur: string): string {
+  const models = bm?.models ?? [];
+  const def = models.find((m) => m.default);
+  const known = models.some((m) => m.id === cur);
+  const opts = [
+    `<option value=""${attrs({ selected: cur === "", "data-spec": def ? modelSpec(def, "Default:") : `<p class="spec-name">The backend's own default model.</p>` })}>default${def ? ` (${esc(modelLabel(def))})` : ""}</option>`,
+    ...models.map((m) => `<option${attrs({ value: m.id, selected: m.id === cur, "data-spec": modelSpec(m) })}>${esc(modelLabel(m))}</option>`),
+    `<option value="${OTHER_MODEL}"${attrs({ selected: cur !== "" && !known, "data-spec": `<p class="spec-name">A model name this backend accepts.</p><p class="spec-about">crew doctor checks that the backend can use it.</p>` })}>Other…</option>`,
+  ];
+  return opts.join("");
+}
+
+function modelInput(id: string, cur: string, bm: BackendModels | undefined): string {
+  const other = cur !== "" && !(bm?.models ?? []).some((m) => m.id === cur);
+  return `<div class="model-pick"><select id="${esc(id)}" data-model-select>${modelOptions(bm, cur)}</select>
+    <button type="button" class="icon-btn" data-cmd="refreshModels" title="List this machine's models again">↻</button></div>
+    <input type="text" class="model-other${other ? "" : " hidden"}" aria-label="Model name"${attrs({ value: other ? cur : "", placeholder: "model name", spellcheck: "false" })}>
+    <div class="model-spec" data-model-spec></div>
+    <p class="model-source muted small" data-model-source>${modelSourceText(bm)}</p>`;
+}
+
+function modelSourceText(bm: BackendModels | undefined): string {
+  if (!bm) {
+    return "Listing this backend's models…";
+  }
+  if (bm.problem) {
+    return `${esc(bm.problem)}${bm.models?.length ? ` · showing the list from ${esc(bm.source ?? "before")}` : ""}`;
+  }
+  return bm.source ? `From ${esc(bm.source)}` : "";
+}
+
+/**
+ * Every backend's model options, for the page's script to switch a card's
+ * list when its backend changes. Hosts replace it on its own (a "models"
+ * message) once fresh lists arrive.
+ */
+export function modelCatalogHtml(cat: ModelCatalog | undefined, backends: string[]): string {
+  return `<div id="model-catalog" hidden>${backends
+    .map((b) => `<template${attrs({ "data-backend": b, "data-source": modelSourceText(cat?.[b]) })}>${modelOptions(cat?.[b], "")}</template>`)
+    .join("")}</div>`;
+}
+
 /** The variable a placeholder such as ${JENKINS_API_TOKEN} names. */
 function refName(placeholder?: string): string | undefined {
   return /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/.exec(placeholder ?? "")?.[1];
@@ -699,6 +821,7 @@ function origValue(f: Field, value: unknown): unknown {
     case "enum":
     case "text":
     case "textarea":
+    case "model":
       return typeof value === "string" && value !== "" ? value : null;
     case "map": {
       const m = mapOf(value);
@@ -854,7 +977,8 @@ export function teamPage(info: TeamInfo): string {
       const a = team.agents[n];
       const kind = a.role === "worker" ? `${a.size === "small" ? "small" : "large"} worker` : a.role;
       const lead = a.role === "worker" ? (a.supervisor ? `in ${a.supervisor}'s group` : "shared") : "";
-      return `<div class="agent-card removable" data-agent="${esc(n)}" data-path="${esc(JSON.stringify(["agents", n]))}">
+      const fitRole = a.role === "worker" ? (a.size === "small" ? "small" : "worker") : a.role;
+      return `<div class="agent-card removable" data-fit-role="${esc(fitRole)}" data-agent="${esc(n)}" data-path="${esc(JSON.stringify(["agents", n]))}">
       <div class="agent-head"><span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? n.slice(0, 1).toUpperCase())}</span><b>${esc(n)}</b><span class="muted">${esc(kind)}</span>${lead ? `<span class="pill small tone-none">${esc(lead)}</span>` : ""}<span class="grow"></span>
       <button class="btn danger small" data-remove title="Remove this agent from the team file">Remove</button></div>
       <p class="removed-note">Removed from the team file when you save.</p>
@@ -873,7 +997,7 @@ export function teamPage(info: TeamInfo): string {
   body.push(`<section class="card settings" id="agents"><h2>Agents <span class="count">${cards.length}</span></h2>
   <p class="muted small">Supervisors plan each request, split it into parts for their workers and check the combined result. Workers build: large ones the core of the work, small ones contained parts, which move to a large worker when a small one gets stuck. A worker in a supervisor's group works for that supervisor; shared workers work for all of them.</p>
   <div class="toolbar">${addAgent.join("")}</div>
-  <div class="agents">${cards.join("\n")}</div></section>`);
+  <div class="agents">${cards.join("\n")}</div>${modelCatalogHtml(info.choices.models, info.choices.backends)}</section>`);
   body.push(toolsSection(team, info));
   body.push(envSection(info.env));
   for (const s of sections) {

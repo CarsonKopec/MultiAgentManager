@@ -488,19 +488,49 @@ To let agents act, remove both read-only settings and give the token the rights:
 
 A laptop that sleeps misses scheduled jobs, and a session stops when its computer does. Run crew on an always-on machine instead, such as a container on a Proxmox cluster, and reach it from anywhere: the desktop app shows it over SSH, the Discord bot runs there, and your PC links to it whenever it is on, so work that needs the PC waits for it.
 
-**A container.** On a node, make a Debian container:
+**Your SSH key.** The desktop app and `crew link` log in to the server with an SSH key, never a password. On your PC, in PowerShell, make a key if you have none and copy its public half to the node:
+
+```powershell
+ssh-keygen -t ed25519            # only if you have no key yet; Enter takes the defaults
+scp $env:USERPROFILE\.ssh\id_ed25519.pub root@<node>:/root/pc.pub
+```
+
+**A container.** On the node, make an unprivileged Debian container that has your key:
 
 ```sh
 pveam update
-pveam available --section system | grep debian       # pick the newest debian-…-standard
+pveam available --section system | grep debian       # pick the newest debian-13-standard
 pveam download local debian-13-standard_<version>_amd64.tar.zst
-pct create 210 local:vztmpl/debian-13-standard_<version>_amd64.tar.zst --hostname crew \
-  --cores 2 --memory 4096 --rootfs local-lvm:32 --net0 name=eth0,bridge=vmbr0,ip=dhcp \
-  --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1
+pct create 210 local:vztmpl/debian-13-standard_<version>_amd64.tar.zst \
+  --hostname crew --unprivileged 1 --features nesting=1,keyctl=1 \
+  --cores 4 --memory 8192 --swap 2048 --rootfs local-lvm:64 \
+  --net0 name=eth0,bridge=vmbr0,ip=dhcp --onboot 1 \
+  --ssh-public-keys /root/pc.pub
 pct start 210
 ```
 
-`nesting` and `keyctl` let Docker run inside the container, which the Proxmox MCP server and `execution.mode: container` need. Proxmox recommends a VM for Docker; a VM works the same way.
+| Setting | Value | Why |
+| --- | --- | --- |
+| Template | Debian 13 standard (12 works too) | `crew server install` sets up a systemd service |
+| Unprivileged | yes | root in the container is not root on the node |
+| Features | `nesting=1,keyctl=1` | Docker inside the container, for the Proxmox MCP server and `execution.mode: container`; Debian 13's systemd wants nesting too |
+| Cores | 4 (2 at least) | every agent is a CLI process of its own, and builds and tests run here |
+| Memory | 8 GB and 2 GB swap (4 GB at least) | a Claude Code agent takes about 0.5 GB; a team of three or four and a build fit |
+| Disk | 64 GB (32 at least) | every run gets a git worktree of its own, besides package caches and Docker images |
+| Network | `vmbr0`, an address that does not change | the app and `crew link` connect to it by its SSH address |
+| Start at boot | yes | crew's service starts with the container |
+| SSH key | your PC's public key | the app and `crew link` log in with it |
+
+- **A fixed address.** Reserve the container's address on your router (`pct config 210` shows its MAC address), or give it one in `--net0`: `ip=192.168.1.50/24,gw=192.168.1.1`.
+- **Storage.** `local-lvm` is the node's default storage; use yours (`local-zfs`, …).
+- **Large builds.** Gradle builds and other memory-hungry projects want 12–16 GB. Or keep those projects on your PC: work for them waits on the server until the PC is on (see Linking your PC below).
+- **Without Docker** (no Proxmox MCP server, `execution.mode: local`), `keyctl=1` can go; keep `nesting=1`. Proxmox recommends a VM for Docker: if Docker misbehaves in the container, a VM with the same sizes works the same way.
+- **Tailscale in the container** needs the tunnel device. Add these lines to `/etc/pve/lxc/210.conf` and restart the container, or run Tailscale on the node as a subnet router instead:
+
+  ```
+  lxc.cgroup2.devices.allow: c 10:200 rwm
+  lxc.mount.entry: /dev/net/tun dev/net/tun none bind,create=file
+  ```
 
 **crew as a service.** Build crew for Linux (`$env:GOOS="linux"; $env:GOARCH="amd64"; go build -o crew ./cmd/crew` in PowerShell), copy it in from the node with `pct push 210 crew /root/crew --perms 0755`, and in the container run:
 
@@ -527,12 +557,16 @@ systemctl restart crew
 
 **Discord.** Save the bot token on the server (`crew keys set DISCORD_BOT_TOKEN`) and restart the service; the bot then runs there day and night, and shows the sessions of every linked computer too. Stop `crew discord` on your other computers: one bot per token.
 
-**The desktop app.** The app reaches the server over SSH with your SSH key; nothing new listens on the network. From outside your home network, reach the node through a VPN such as Tailscale or WireGuard. Set up the key once, in PowerShell:
+**The desktop app.** The app reaches the server over SSH with your key; nothing new listens on the network. From outside your home network, reach the node through a VPN such as Tailscale or WireGuard. Connect once from PowerShell to accept the server's host key (use the container's address):
 
 ```powershell
-ssh-keygen -t ed25519            # only if you have no key yet; Enter takes the defaults
+ssh root@crew.lan crew version
+```
+
+A server made without `--ssh-public-keys` needs your key added once (this asks for its password):
+
+```powershell
 type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh root@crew.lan "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
-ssh root@crew.lan crew version   # once, to accept the server's host key
 ```
 
 Then, in the app, the server button at the bottom of the sidebar (next to **Check setup**) adds the server and switches between **This computer** and it. On the server, the app shows the server's projects and runs, starts sessions there, and adds projects by path or git URL. Each place keeps its own sidebar, drafts and open page.

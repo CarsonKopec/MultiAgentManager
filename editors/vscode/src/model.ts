@@ -39,6 +39,21 @@ export interface Run {
   input_tokens: number;
   output_tokens: number;
   pr_url?: string;
+  /** Who started the run when not by hand; "session:<supervisor>" for a session. */
+  source?: string;
+}
+
+/** A message between agents, or between an agent and the human. */
+export interface Message {
+  id: string;
+  task_id?: string;
+  sender: string;
+  recipient: string;
+  /** message, question, reply, handoff or system (crew's own notes). */
+  type: string;
+  body: string;
+  question_id?: string;
+  created_at: string;
 }
 
 export interface Task {
@@ -189,6 +204,8 @@ export interface Snapshot {
   elapsed_ms?: number;
   /** A finished run's approved work and whether the repository has it. */
   apply?: ApplyState | null;
+  /** A session's messages to and from the human, oldest first. */
+  conversation?: Message[] | null;
 }
 
 /**
@@ -867,6 +884,58 @@ export interface VersionInfo {
 }
 
 export const HUMAN = "human";
+
+// ---- sessions ------------------------------------------------------------------
+
+const SESSION_PREFIX = "session:";
+
+/** Whether the run is a session: a conversation with one supervisor rather than a fixed goal. */
+export function isSession(r: Pick<Run, "source">): boolean {
+  return (r.source ?? "").startsWith(SESSION_PREFIX);
+}
+
+/** The supervisor a session talks with; "" for a run. */
+export function sessionLead(r: Pick<Run, "source">): string {
+  return isSession(r) ? (r.source ?? "").slice(SESSION_PREFIX.length) : "";
+}
+
+/** A session's requests (the top-level plan tasks), oldest first. */
+export function sessionRequests(s: Snapshot): Task[] {
+  return (s.tasks ?? []).filter((t) => t.kind === "plan" && !t.parent_id).sort((a, b) => a.seq - b.seq);
+}
+
+/** The tasks of a session's request: those made from it on, until the next request. */
+export function requestTasks(s: Snapshot, req: Task): Task[] {
+  const next = sessionRequests(s).find((r) => r.seq > req.seq);
+  return (s.tasks ?? []).filter((t) => t.seq >= req.seq && (!next || t.seq < next.seq));
+}
+
+/** Whether a session's team is still working on a request. */
+export function sessionBusy(s: Snapshot): boolean {
+  return (s.tasks ?? []).some((t) => !taskDone(t.state));
+}
+
+/** The supervisors a session can be started with, in the team file's order. */
+export function teamSupervisors(team: Team | null | undefined): string[] {
+  if (!team) {
+    return [];
+  }
+  const order = team.agent_order ?? Object.keys(team.agents ?? {});
+  return order.filter((n) => {
+    const a = team.agents?.[n];
+    return !!a && a.role === "supervisor" && (!a.permissions || a.permissions === "plan");
+  });
+}
+
+export interface StartSessionResult {
+  run_id: string;
+  branch: string;
+  base: string;
+  supervisor: string;
+  warnings: string[];
+  /** Set when the session started but the first message was not sent. */
+  message_error?: string;
+}
 
 export function isTerminal(s: RunStatus): boolean {
   return s === "cancelled" || s === "completed" || s === "failed";

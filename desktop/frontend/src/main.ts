@@ -8,6 +8,7 @@ import { CrewClient } from "./client";
 import { DEFAULT_SETTINGS, type Ctx, type Route, type Settings, type View, routeKey } from "./context";
 import { newPending, pendingKey } from "./notify";
 import { baseName, pathKey, setPlatform } from "./paths";
+import { startSession } from "./session";
 import { runState } from "./status";
 import { Store } from "./store";
 import { brandMark, fill, guard, h, hueFor, icon, toast } from "./ui";
@@ -318,6 +319,7 @@ class Shell implements Ctx {
                       }),
                       runs.length > shown.length ? h("button", { class: "side-more", onclick: () => (this.expanded.add(k), this.drawSidebar()) }, `${runs.length - shown.length} more…`) : null,
                       h("button", { class: "side-new", onclick: () => this.nav({ view: "project", repo }) }, icon("plus", "icon small"), "New run"),
+                      h("button", { class: "side-new", title: "Talk with the team's supervisor", onclick: () => void guard(() => startSession(this, repo)) }, icon("users", "icon small"), "New session"),
                     )
                   : null,
               );

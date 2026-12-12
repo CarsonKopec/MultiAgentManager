@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
 import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, taskTitle, tlsFingerprint } from "./model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, taskTitle, tlsFingerprint } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -131,6 +131,17 @@ export class RunPanels implements vscode.Disposable {
       state.onDidChange((run) => {
         for (const id of run ? [run] : [...this.views.keys()]) {
           this.schedule(id);
+        }
+      }),
+    );
+    // In a session, what the supervisor writes streams under its typing dots.
+    this.subs.push(
+      state.onEvent(({ run, event }) => {
+        const v = this.views.get(run);
+        const s = this.state.snapshots.get(run);
+        const lead = s ? sessionLead(s.run) : "";
+        if (v?.ready && lead && event.type === "turn.text" && event.actor === lead) {
+          void v.panel.webview.postMessage({ type: "stream", text: String(event.payload?.text ?? event.summary ?? "") });
         }
       }),
     );
@@ -333,6 +344,28 @@ export class RunPanels implements vscode.Disposable {
       case "settings": {
         const s = this.state.snapshots.get(run);
         await vscode.commands.executeCommand("crew.editTeam", s?.run.repo_path);
+        return;
+      }
+      case "publish": {
+        const res = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "crew: publishing the session's work…" }, () =>
+          this.state.client.publish(run),
+        );
+        void vscode.window.showInformationMessage(`crew: ${res.message}`);
+        await this.state.afterAction(run);
+        return;
+      }
+      case "endSession": {
+        const ok = await vscode.window.showWarningMessage(
+          "End this session?",
+          { modal: true, detail: "The supervisor stops taking requests. The session's branch and reviewed work stay, and so does its pull request if it has one." },
+          "End Session",
+        );
+        if (ok !== "End Session") {
+          return;
+        }
+        await this.state.client.endSession(run);
+        vscode.window.setStatusBarMessage("crew: session ended", 3000);
+        await this.state.afterAction(run);
         return;
       }
     }

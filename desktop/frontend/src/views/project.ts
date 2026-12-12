@@ -6,6 +6,7 @@ import { RunSummary, TeamInfo, firstLine, matchFiles } from "../../../../editors
 import { app } from "../bridge";
 import type { Crumb, Ctx, View } from "../context";
 import { baseName } from "../paths";
+import { sessionButton } from "../session";
 import { runState } from "../status";
 import { choose, confirm, fill, guard, h, icon, toast } from "../ui";
 
@@ -126,6 +127,14 @@ export class ProjectView implements View {
     });
     this.ta.addEventListener("keydown", (e) => this.onKey(e));
     this.ta.addEventListener("blur", () => setTimeout(() => this.hideSuggest(), 150));
+    // A session: what is written above becomes the first message to the supervisor.
+    const cleared = () => {
+      if (this.ta) {
+        this.ta.value = "";
+      }
+      this.saveDraft();
+    };
+    this.startBtn?.before(sessionButton(this.ctx, this.repo, () => this.ta?.value ?? "", cleared));
     this.renderRuns();
     void this.loadTeam();
     setTimeout(() => this.ta?.focus());

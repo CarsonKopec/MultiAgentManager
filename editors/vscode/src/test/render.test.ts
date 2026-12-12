@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, applyCard, ciCard, composerData, envSection, esc, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
-import { AgentEvent, Snapshot, Task, TeamInfo, agentChanges, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
+import { COMPOSER, applyCard, chatText, ciCard, composerData, envSection, esc, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
+import { AgentEvent, Message, Snapshot, Task, TeamInfo, agentChanges, isSession, requestTasks, sessionBusy, sessionLead, sessionRequests, teamSupervisors, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
 function task(seq: number, kind: Task["kind"], state: Task["state"], extra: Partial<Task> = {}): Task {
@@ -547,4 +547,121 @@ test("a new agent is named after its role and copies a teammate's backend", () =
   team.agents = { rabbit: { role: "reviewer", backend: "coderabbit" } };
   team.agent_order = ["rabbit"];
   assert.equal(asMap(agentChanges("worker", "worker", undefined, team))["agents.worker.backend"], "claude-code");
+});
+
+
+// ---- sessions ------------------------------------------------------------------
+
+function msg(id: string, sender: string, recipient: string, body: string, extra: Partial<Message> = {}): Message {
+  return { id, sender, recipient, type: "message", body, created_at: "2026-12-01T10:04:00Z", ...extra };
+}
+
+function sessionSnap(tasks: Task[], conversation: Message[]): Snapshot {
+  const s = snap(tasks);
+  s.run = { ...s.run, source: "session:lead", goal: "Session with lead" };
+  s.agents = [
+    { id: "a0", name: "lead", role: "supervisor", backend: "mock", location: "local", permissions: "plan", state: "idle", turn_count: 2, cost_usd: 0, cost_known: false, tokens: 0 },
+    { id: "a1", name: "builder", role: "worker", backend: "mock", location: "local", permissions: "develop", state: "idle", turn_count: 1, cost_usd: 0, cost_known: false, tokens: 0 },
+  ];
+  s.conversation = conversation;
+  return s;
+}
+
+test("a session is a run whose source names its supervisor", () => {
+  const s = sessionSnap([], []);
+  assert.ok(isSession(s.run));
+  assert.equal(sessionLead(s.run), "lead");
+  assert.equal(sessionLead(snap([]).run), "");
+  assert.ok(!isSession({ source: "automation:nightly" }));
+});
+
+test("a session's requests and the tasks of each", () => {
+  const ts = [
+    task(1, "plan", "completed", { title: "Plan: add a greeting" }),
+    task(2, "implement", "completed", { parent_id: "t1" }),
+    task(3, "review", "completed"),
+    task(4, "plan", "completed", { title: "Plan: add a farewell" }),
+    task(5, "implement", "running", { parent_id: "t4" }),
+  ];
+  const s = sessionSnap(ts, []);
+  assert.deepEqual(sessionRequests(s).map((t) => t.seq), [1, 4]);
+  assert.deepEqual(requestTasks(s, ts[0]!).map((t) => t.seq), [1, 2, 3]);
+  assert.deepEqual(requestTasks(s, ts[3]!).map((t) => t.seq), [4, 5]);
+  assert.ok(sessionBusy(s));
+  assert.ok(!sessionBusy(sessionSnap(ts.slice(0, 3), [])));
+});
+
+test("the session page is a conversation with the supervisor", () => {
+  const now = Date.parse("2026-12-01T10:05:00Z");
+  const s = sessionSnap(
+    [task(1, "plan", "completed", { title: "Plan: add a greeting" }), task(2, "implement", "completed")],
+    [
+      msg("m1", "human", "lead", "Please add a <b>greeting</b>"),
+      msg("m2", "lead", "human", "I've planned it; see `GREETING.md`."),
+      msg("m3", "coordinator", "human", "Done: add a greeting. The reviewed work is on crew/r-1.", { type: "system" }),
+      msg("m4", "human", "builder", "Thanks!"),
+    ],
+  );
+  const page = runPage(s, { live: true, now });
+  assert.ok(page.includes(`class="chat"`), "a chat, not the run dashboard");
+  assert.ok(page.indexOf(`class="pipeline`) > page.indexOf(`id="session-work"`), "the request's steps are in the work panel, not at the top");
+  assert.ok(page.includes(`<div class="msg me"><div class="bubble">Please add a &lt;b&gt;greeting&lt;/b&gt;</div>`), "the human's message, escaped");
+  assert.ok(page.includes("<code>GREETING.md</code>"), "the supervisor's reply with code");
+  assert.ok(page.includes(`class="msg note tone-good"`), "crew's done note");
+  assert.ok(page.includes("to builder · "), "a message to another agent says so");
+  assert.ok(page.includes(`data-cmd="publish"`), "the reviewed work can be published");
+  assert.ok(page.includes(`data-cmd="endSession"`), "an idle session can be ended");
+  assert.ok(!page.includes(`data-cmd="cancel"`), "nothing to cancel while idle");
+  assert.ok(page.includes("your turn"));
+  assert.ok(page.includes(`id="session-work"`) && !page.includes(`id="session-work" open`), "the finished request is folded away");
+  const c = composerData(s);
+  assert.equal(c.preferred, "lead");
+  assert.ok(c.session);
+  assert.match(c.placeholder ?? "", /^Message lead/);
+});
+
+test("while the team works, the session shows the request and the supervisor's typing", () => {
+  const now = Date.parse("2026-12-01T10:05:00Z");
+  const s = sessionSnap([task(1, "plan", "completed", { title: "Plan: add a farewell" }), task(2, "implement", "running")], [msg("m1", "human", "lead", "How is it going?")]);
+  s.agents![0]!.state = "running";
+  const page = runPage(s, { live: true, now });
+  assert.ok(page.includes(`id="session-work" open`), "the request in progress is open");
+  assert.ok(page.includes("add a farewell"));
+  assert.ok(page.includes(`id="typing"`), "the supervisor owes an answer");
+  assert.ok(page.includes(`data-cmd="cancel"`) && !page.includes(`data-cmd="endSession"`), "busy: cancel, not end");
+  assert.ok(!page.includes(`data-cmd="publish"`), "nothing to publish mid-request");
+  // An answer that never came stops showing as typing after a while.
+  s.agents![0]!.state = "idle";
+  assert.ok(!runPage(s, { live: true, now: now + 10 * 60_000 }).includes(`id="typing"`));
+});
+
+test("an empty session explains what the supervisor does", () => {
+  const page = runPage(sessionSnap([], []), { live: false });
+  assert.ok(page.includes("chat-intro") && page.includes("Talk with lead."));
+  assert.ok(page.includes("your next message wakes lead"), "an idle session without a runner says the next message wakes it");
+});
+
+test("an open question in the conversation can be answered from it", () => {
+  const s = sessionSnap([], [msg("m1", "builder", "human", "Which heading?", { type: "question", question_id: "q-1" })]);
+  s.questions = [{ id: "q-1", asker: "builder", addressee: "human", text: "Which heading?", status: "open", created_at: "2026-12-01T10:04:00Z" }];
+  const page = runPage(s, { live: true });
+  assert.ok(page.includes(`data-cmd="reply" data-arg="q-1"`));
+  assert.ok(page.includes("asks"));
+});
+
+test("message text: code blocks, inline code, bold and links, all escaped", () => {
+  assert.equal(chatText("a **b** <c>"), "a <b>b</b> &lt;c&gt;");
+  assert.equal(chatText("run `go test` now"), "run <code>go test</code> now");
+  assert.equal(chatText("```go\nfmt.Println(\"<x>\")\n```\nafter"), `<pre><code>fmt.Println(&quot;&lt;x&gt;&quot;)</code></pre>after`);
+  assert.equal(
+    chatText("PR: https://github.com/o/r/pull/7."),
+    `PR: <a href="#" data-cmd="openUrl" data-arg="https://github.com/o/r/pull/7" title="https://github.com/o/r/pull/7">https://github.com/o/r/pull/7</a>.`,
+  );
+  assert.ok(!chatText("`https://x.y`").includes("<a "), "no links inside code");
+});
+
+test("a team's supervisors, in the file's order", () => {
+  const agents = { b: { role: "supervisor", backend: "mock" }, w: { role: "worker", backend: "mock" }, a: { role: "supervisor", backend: "mock", permissions: "plan" }, r: { role: "reviewer", backend: "mock" } };
+  assert.deepEqual(teamSupervisors({ agents, agent_order: ["b", "w", "a", "r"] } as unknown as TeamInfo["team"]), ["b", "a"]);
+  assert.deepEqual(teamSupervisors(undefined), []);
 });

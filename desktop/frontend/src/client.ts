@@ -1,7 +1,7 @@
 // Client for `crew api` through the Go side, with the same methods as the VS
 // Code extension's CrewClient (editors/vscode/src/api.ts).
 
-import type { AgentEvent, ApplyState, Artifact, DiffView, ModelCatalog, RemovedRun, RunSummary, Snapshot, StartResult, TeamChange, TeamInfo, VersionInfo } from "../../../editors/vscode/src/model";
+import type { AgentEvent, ApplyState, Artifact, DiffView, ModelCatalog, RemovedRun, RunSummary, Snapshot, StartResult, StartSessionResult, TeamChange, TeamInfo, VersionInfo } from "../../../editors/vscode/src/model";
 import { app, asError, on } from "./bridge";
 
 /** The protocol version this client speaks; see `crew api`. */
@@ -92,6 +92,25 @@ export class CrewClient {
   /** Creates a run in repo and starts its runner. @path in task attaches files. */
   start(repo: string, task: string): Promise<StartResult> {
     return this.request("start", { repo, task }, 180_000);
+  }
+
+  /**
+   * Starts a session in repo: a conversation with one of the team's
+   * supervisors (the team's default when supervisor is empty). message, if
+   * any, is the first thing said to it.
+   */
+  startSession(repo: string, opts: { supervisor?: string; message?: string; title?: string } = {}): Promise<StartSessionResult> {
+    return this.request("start_session", { repo, supervisor: opts.supervisor ?? "", message: opts.message ?? "", title: opts.title ?? "" }, 180_000);
+  }
+
+  /** Closes a session the human is done with; refused while work is going. */
+  endSession(run: string): Promise<void> {
+    return this.request("end_session", { run });
+  }
+
+  /** Asks to push a session's reviewed work and open or update its draft pull request. */
+  publish(run: string): Promise<{ message: string }> {
+    return this.request("publish", { run }, 180_000);
   }
 
   /** Streams a run's events. With start, a stopped unfinished run gets a runner. */

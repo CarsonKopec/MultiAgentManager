@@ -6,7 +6,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { API_VERSION, CrewClient } from "./api";
 import { CrewDocuments, GIT_SCHEME, GitContent, SCHEME, docUri, gitUri, openMarkdown } from "./docs";
-import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, extendChoices, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle } from "./model";
+import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, extendChoices, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle, teamSupervisors } from "./model";
 import { RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
 import { CrewState } from "./state";
 import { InboxProvider, Node, RunsProvider, runLabel } from "./tree";
@@ -315,6 +315,52 @@ export function activate(ctx: vscode.ExtensionContext): void {
   }
 
   reg("crew.newRun", async () => newRun(""));
+
+  /** Starts a session: a conversation with one of the team's supervisors. */
+  reg("crew.newSession", async () => {
+    const folder = folderFor();
+    if (!folder) {
+      throw new Error("open a folder inside a git repository to start a session");
+    }
+    let supervisor = "";
+    try {
+      const info = await state.client.team(folder.uri.fsPath);
+      const names = teamSupervisors(info.team);
+      if (names.length > 1) {
+        const pick = await vscode.window.showQuickPick(
+          names.map((n) => ({ label: n, description: [info.team?.agents[n]?.backend, info.team?.agents[n]?.model].filter(Boolean).join(" · ") })),
+          { title: `New crew session in ${folder.name}`, placeHolder: "Talk with which supervisor?" },
+        );
+        if (!pick) {
+          return;
+        }
+        supervisor = pick.label;
+      }
+    } catch {
+      // crew says what is wrong with the team file when the session starts.
+    }
+    const message = await vscode.window.showInputBox({
+      title: `New crew session in ${folder.name}`,
+      prompt: "Your first message to the supervisor (optional). It answers questions, and plans work for the team when you ask for changes.",
+      ignoreFocusOut: true,
+    });
+    if (message === undefined) {
+      return;
+    }
+    const res = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: "crew: starting session…" }, () =>
+      state.client.startSession(folder.uri.fsPath, { supervisor, message }),
+    );
+    log(`started session ${res.run_id} with ${res.supervisor} on ${res.branch}`);
+    for (const w of res.warnings ?? []) {
+      log(`warning: ${w}`);
+    }
+    if (res.message_error) {
+      void vscode.window.showWarningMessage(`crew: the session started, but your message was not sent: ${res.message_error}`);
+    }
+    await state.refreshRuns();
+    await state.load(res.run_id);
+    runPanels.show(res.run_id);
+  });
 
   reg("crew.newRunWithFile", async (uri?: vscode.Uri) => {
     uri ??= vscode.window.activeTextEditor?.document.uri;

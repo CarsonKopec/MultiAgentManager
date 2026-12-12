@@ -55,7 +55,7 @@
     "viewsWelcome": [
       {
         "view": "crew.runs",
-        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun)\nA run needs a team file. [Create team.yaml](command:crew.init) · [Edit team settings](command:crew.editTeam) · [Check setup](command:crew.doctor)"
+        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun) · [Talk with a supervisor](command:crew.newSession)\nA run needs a team file. [Create team.yaml](command:crew.init) · [Edit team settings](command:crew.editTeam) · [Check setup](command:crew.doctor)"
       },
       {
         "view": "crew.inbox",
@@ -64,6 +64,7 @@
     ],
     "commands": [
       { "command": "crew.newRun", "title": "Start a Run…", "category": "crew", "icon": "$(add)" },
+      { "command": "crew.newSession", "title": "Start a Session…", "category": "crew", "icon": "$(comment-discussion)" },
       { "command": "crew.newRunWithFile", "title": "Start a crew Run with This File…", "category": "crew" },
       { "command": "crew.refresh", "title": "Refresh", "category": "crew", "icon": "$(refresh)" },
       { "command": "crew.showRun", "title": "Show Run Overview", "category": "crew", "icon": "$(dashboard)" },
@@ -101,6 +102,7 @@
     "menus": {
       "view/title": [
         { "command": "crew.newRun", "when": "view == crew.runs", "group": "navigation@1" },
+        { "command": "crew.newSession", "when": "view == crew.runs", "group": "navigation@1" },
         { "command": "crew.refresh", "when": "view == crew.runs || view == crew.inbox", "group": "navigation@2" },
         { "command": "crew.editTeam", "when": "view == crew.runs", "group": "navigation@3" }
       ],

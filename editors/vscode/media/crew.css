@@ -1353,3 +1353,234 @@ body.has-composer {
     transition: none !important;
   }
 }
+
+/* ---- sessions: a conversation with a supervisor ---- */
+
+.session-hero h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.session-hero h1 .avatar {
+  width: 30px;
+  height: 30px;
+  font-size: 0.6em;
+}
+
+.session-work {
+  margin-bottom: 14px;
+  padding: 0;
+}
+
+.session-work > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.session-work > summary::-webkit-details-marker {
+  display: none;
+}
+
+.session-work > summary::before {
+  content: "▸";
+  color: var(--muted);
+  transition: transform 0.15s;
+}
+
+.session-work[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.session-work .request-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-work[open] {
+  padding-bottom: 14px;
+}
+
+.session-work > :not(summary) {
+  margin-right: 16px;
+  margin-left: 16px;
+}
+
+.session-work .grid {
+  margin-top: 12px;
+}
+
+.chat {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 6px 0 16px;
+}
+
+.chat-intro {
+  padding: 14px 18px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.chat-intro p {
+  margin: 0 0 6px;
+}
+
+.msg {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: min(780px, 86%);
+}
+
+.msg.me {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+
+.msg.them {
+  align-self: flex-start;
+}
+
+.msg .who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.msg .who .when {
+  margin-left: 4px;
+  font-weight: 400;
+}
+
+.msg .when,
+.msg .meta-line {
+  color: var(--muted);
+  font-size: 0.82em;
+}
+
+.msg .meta-line {
+  margin-top: 3px;
+}
+
+.bubble {
+  padding: 9px 13px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.msg.them .bubble {
+  border-top-left-radius: 4px;
+}
+
+.msg.me .bubble {
+  border-color: color-mix(in srgb, var(--active) 45%, var(--border));
+  border-top-right-radius: 4px;
+  background: color-mix(in srgb, var(--active) 14%, var(--card));
+}
+
+.bubble pre {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.bubble code {
+  font-family: var(--vscode-editor-font-family, ui-monospace, Consolas, monospace);
+  font-size: 0.95em;
+}
+
+.bubble :not(pre) > code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--vscode-textCodeBlock-background, rgba(128, 128, 128, 0.15));
+}
+
+.bubble a {
+  color: var(--vscode-textLink-foreground, #3794ff);
+}
+
+.msg-actions {
+  margin-top: 6px;
+}
+
+.msg.note {
+  flex-direction: row;
+  align-self: center;
+  align-items: baseline;
+  gap: 10px;
+  max-width: 92%;
+  padding: 6px 14px;
+  border: 1px solid color-mix(in srgb, var(--tone) 40%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--tone) 8%, transparent);
+  font-size: 0.92em;
+}
+
+.note-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.typing .stream {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.typing .stream:empty {
+  display: none;
+}
+
+.dots {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px 0;
+}
+
+.dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  animation: typing 1.2s ease-in-out infinite;
+}
+
+.dots i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.dots i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes typing {
+  0%,
+  80%,
+  100% {
+    opacity: 0.25;
+  }
+  40% {
+    opacity: 1;
+  }
+}
+
+@media (max-width: 640px) {
+  .msg {
+    max-width: 100%;
+  }
+}

@@ -52,6 +52,30 @@ The run still completes. Its page shows **The work is not in your folder yet** w
 
 To keep the work on the run's branch until you apply it yourself, set `workflow.apply: off`. That is the default when crew opens a draft pull request, so the work reaches your branch through the pull request. A run that only answered a question or wrote a report has no files to apply.
 
+### Talking with a supervisor: sessions
+
+A run starts from one goal and ends when that goal is done. A **session** is a conversation with one of the team's supervisors instead. You talk with it as long as you like, and it does its job:
+
+- **It answers questions itself.** Ask how something works or what it would change, and the supervisor reads the code and replies in the chat.
+- **It takes work on when you ask for a change.** The supervisor writes a plan from the conversation (with `submit_plan`), and the plan follows `workflow.approve_plan`: you approve it in the chat, or it goes straight to the workers. Workers build, reviewers review, and the supervisor checks the combined result, as in a run. One request is worked on at a time.
+- **crew reports each outcome in the chat:** done, published, cancelled, or not finished and why. Then the session waits for your next message.
+- **The work stays on the session's branch** (`crew/<session>`); each request builds on the last. With `workflow.apply: auto` (the default) each finished request is applied to your folder, as a finished run is. Ask the supervisor for a pull request (it has an `open_pull_request` tool), or press **Open draft pull request**, when you want one; publishing follows `workflow.approve_publication`.
+- **Limits count per request.** `max_total_turns` and `max_cost_usd` bound each request rather than the whole session, and sessions have no time limit.
+- **Sessions survive closing the app.** A session that is only waiting for you stops its runner after 10 minutes; your next message starts it again, and backends that keep their own sessions (Claude Code, Codex) resume the supervisor's memory. A waiting session is not shown as interrupted.
+
+In the desktop app, press **Start session** next to **Start run** (what you wrote becomes your first message), or **New session** under a repository in the sidebar. In VS Code, run **crew: Start a Session…**. When the team has several supervisors, you choose one. The session's page is a chat with the supervisor; while it answers, what it has written so far shows under its typing dots. Plan approvals and questions appear under the conversation, and the request in progress folds out above it.
+
+From a terminal:
+
+```sh
+crew session start --chat "Why is the status command slow?"   # start and talk here
+crew session say <session> "Please make it faster"              # one message
+crew session pr <session>                                       # open or update the draft pull request
+crew session end <session>                                      # close it; the branch stays
+```
+
+`crew session start` takes `--supervisor NAME`, `--team FILE`, `--base REF` and `--title TEXT`. `crew session chat <session>` reopens the conversation in the terminal; an empty line leaves it, and the session stays open.
+
 ## Running a company
 
 crew can run on its own: an **operations agent** answers the questions agents would put to you, and **automations** start recurring runs, for example marketing and engineering jobs. Everything still goes through crew's runs, reviews, checks, limits and controls.
@@ -133,6 +157,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew init [--preset …]` | Write a team file |
 | `crew doctor [--team f] [--online] [--json] [--use-containers [--image IMG]]` | Check backends, versions, auth readiness (never prints credentials), git, container runtime, policy; `--use-containers` switches the team to container mode |
 | `crew run --task … \| --issue N [--headless] [--detach] [--json] [--set k=v]` | Create a durable run, then attach, detach, or run headless |
+| `crew session start\|chat\|say\|pr\|end …` | Talk with a supervisor instead of starting a run with a fixed goal; see [Talking with a supervisor](#talking-with-a-supervisor-sessions) |
 | `crew status [run] [--json]` | List runs or show one |
 | `crew attach <run>` | Reconnect the TUI (starts a runner if needed) |
 | `crew logs <run> [--follow] [--json] [--task N]` | Ordered event log |

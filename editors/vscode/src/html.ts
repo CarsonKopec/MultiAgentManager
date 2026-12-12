@@ -12,6 +12,7 @@ import {
   CIStatus,
   MCPServer,
   Mark,
+  Message,
   Question,
   Snapshot,
   TASK_SYM,
@@ -30,7 +31,12 @@ import {
   groupByStage,
   NO_LIMIT,
   isAnswer,
+  isSession,
   limitOf,
+  requestTasks,
+  sessionBusy,
+  sessionLead,
+  sessionRequests,
   stageName,
   isTerminal,
   prLabel,
@@ -106,8 +112,212 @@ export interface RunPageOptions {
 
 /** The run dashboard's content (the part inside <main>). */
 export function runPage(s: Snapshot, opts: RunPageOptions): string {
+  if (isSession(s.run)) {
+    return sessionPage(s, opts);
+  }
   const now = opts.now ?? Date.now();
   return [hero(s, opts, now), pipelineSteps(s), decisions(s, now), applyCard(s, now), `<div class="grid">`, tasksCard(s), ciCard(s, now), usageCard(s, now), agentsCard(s), `</div>`].join("\n");
+}
+
+// ---- sessions ------------------------------------------------------------------
+
+/**
+ * A session's page: the conversation with its supervisor, what the team is
+ * working on, and what waits for the human (plan approvals, questions, the
+ * finished work to apply).
+ */
+export function sessionPage(s: Snapshot, opts: RunPageOptions): string {
+  const now = opts.now ?? Date.now();
+  return [sessionHero(s, opts, now), sessionWork(s, now), chat(s, now), decisions(s, now), applyCard(s, now)].join("\n");
+}
+
+function sessionHero(s: Snapshot, opts: RunPageOptions, now: number): string {
+  const r = s.run;
+  const lead = sessionLead(r);
+  const active = !isTerminal(r.status);
+  const live = opts.live && active;
+  const stuck = !!opts.interrupted && active && !live;
+  const busy = sessionBusy(s);
+  const built = (s.tasks ?? []).some((t) => t.kind === "implement" && t.state === "completed");
+  const actions: string[] = [];
+  if (r.pr_url) {
+    actions.push(button("Pull request", "openUrl", { arg: r.pr_url, kind: "ghost", title: r.pr_url }));
+  }
+  if (built) {
+    actions.push(button("Changes", "diff", { kind: "ghost", title: "Show the session's changes" }));
+  }
+  actions.push(button("Terminal UI", "terminal", { kind: "ghost", title: "Open crew attach in a terminal" }));
+  if (active) {
+    actions.push(`<span class="sep"></span>`);
+    if (built && !busy) {
+      actions.push(
+        button(r.pr_url ? "Update pull request" : "Open draft pull request", "publish", {
+          kind: "ghost",
+          title: "Push the reviewed work and open or update a draft pull request (with approval if the team asks for it)",
+        }),
+      );
+    }
+    if (stuck || r.status === "paused" || r.status === "blocked") {
+      actions.push(button("Resume", "resume", { kind: "primary", title: "Start a runner and continue the work" }));
+    } else if (busy) {
+      actions.push(button("Pause", "pause", { kind: "ghost" }));
+    }
+    if (busy) {
+      actions.push(button("Extend…", "extend", { kind: "ghost", title: "Give this request more turns, review rounds or budget" }));
+      actions.push(button("Cancel…", "cancel", { kind: "danger", title: "Stop the work and end the session" }));
+    } else {
+      actions.push(button("End session…", "endSession", { kind: "ghost", title: "Close the session; its branch and work stay" }));
+    }
+  }
+  const usage = [`${r.total_turns} turn${r.total_turns === 1 ? "" : "s"}`];
+  if (r.cost_known) {
+    usage.push(`$${r.cost_usd.toFixed(2)}`);
+  }
+  if (r.input_tokens + r.output_tokens > 0) {
+    usage.push(`${compact(r.input_tokens + r.output_tokens)} tokens`);
+  }
+  const started = r.started_at ?? r.created_at;
+  let state: string;
+  if (stuck) {
+    state = `${pill("interrupted", "warn", "!")}<span class="muted">its runner stopped while the team was working; resume or cancel it</span>`;
+  } else if (!active) {
+    state = pill(r.status === "completed" ? "ended" : r.status, runTone(r.status));
+  } else if (busy) {
+    state = `${pill("working", "active", "●")}${live ? `<span class="live" title="A runner is serving this session; it updates live">live</span>` : ""}`;
+  } else {
+    state = `${pill("your turn", "good", "○")}<span class="muted">${live ? "" : `idle; your next message wakes ${esc(lead)}`}</span>`;
+  }
+  return `<header class="hero session-hero">
+  <div class="hero-top">
+    ${state}
+    <span class="grow"></span>
+    <button class="btn ghost small" data-cmd="settings" title="Edit the team settings for this repository">Team settings</button>
+  </div>
+  <h1 title="${esc(r.goal)}"><span class="avatar role-supervisor" aria-hidden="true">${esc(agentSym({ name: lead, role: "supervisor" }))}</span>${esc(firstLine(r.goal, 160) || `Session with ${lead}`)}</h1>
+  <div class="meta">
+    <span>Session with <b>${esc(lead)}</b></span>
+    <span class="chip" data-cmd="copy" data-arg="${esc(r.id)}" title="Copy the session ID">${esc(r.id)}</span>
+    <span title="The session's branch: every request's reviewed work builds on it">⎇ <code>${esc(r.branch)}</code> from <code>${esc(shortRev(r.base_commit))}</code></span>
+    <span title="${esc(started)}">started ${esc(ago(started, now))}</span>
+    <span>${esc(usage.join(" · "))}</span>
+  </div>
+  ${r.status_reason && !active ? `<p class="reason tone-${runTone(r.status)}">${esc(r.status_reason)}</p>` : ""}
+  <div class="toolbar">${actions.join("")}</div>
+</header>`;
+}
+
+/** The request the team is on (or did last), its steps and tasks, and the requests before it. */
+function sessionWork(s: Snapshot, now: number): string {
+  const reqs = sessionRequests(s);
+  const cur = reqs[reqs.length - 1];
+  if (!cur) {
+    return "";
+  }
+  const busy = sessionBusy(s);
+  const sub: Snapshot = { ...s, tasks: requestTasks(s, cur) };
+  const m = stageMark(stageState(sub.tasks ?? []));
+  const title = (t: Task) => firstLine(t.title.replace(/^Plan: /, ""), 90);
+  const earlier = reqs
+    .slice(0, -1)
+    .reverse()
+    .slice(0, 12)
+    .map((t) => {
+      const st = stageMark(stageState(requestTasks(s, t)));
+      return `<div class="row" role="button" tabindex="0" data-cmd="timeline" data-arg="${esc(t.id)}" title="Open the conversation"><span class="mark tone-${st.tone}">${esc(st.sym)}</span><span class="row-main"><span class="row-title">${esc(title(t))}</span><span class="row-sub">${esc(ago(t.created_at, now))}</span></span><span class="pill small tone-${st.tone}">${esc(st.word)}</span></div>`;
+    });
+  return `<details class="card session-work" id="session-work"${busy ? " open" : ""}>
+  <summary><b>${busy ? "Working on" : "Last request"}</b><span class="request-title">${esc(title(cur))}</span><span class="grow"></span><span class="pill small tone-${m.tone}">${esc(m.word)}</span></summary>
+  ${pipelineSteps(sub)}
+  <div class="grid">${tasksCard(sub)}${agentsCard(s)}${ciCard(s, now)}</div>
+  ${earlier.length ? `<h3>Earlier requests</h3>${earlier.join("\n")}` : ""}
+</details>`;
+}
+
+/** Whether the supervisor owes the human an answer: the human spoke last. */
+function awaitingReply(s: Snapshot, now: number): boolean {
+  const lead = sessionLead(s.run);
+  const msgs = s.conversation ?? [];
+  const last = msgs[msgs.length - 1];
+  if (isTerminal(s.run.status) || !last || last.sender !== "human" || last.recipient !== lead) {
+    return false;
+  }
+  const a = (s.agents ?? []).find((x) => x.name === lead);
+  // A turn that ended without an answer leaves nothing to wait for.
+  return a?.state === "running" || now - new Date(last.created_at).getTime() < 120_000;
+}
+
+function chat(s: Snapshot, now: number): string {
+  const lead = sessionLead(s.run);
+  const msgs = s.conversation ?? [];
+  const items = msgs.map((m) => chatItem(s, m, now));
+  if (awaitingReply(s, now)) {
+    const running = (s.agents ?? []).find((x) => x.name === lead)?.state === "running";
+    items.push(`<div class="msg them typing" id="typing">
+  <div class="who"><span class="avatar mini role-supervisor">${esc(agentSym({ name: lead, role: "supervisor" }))}</span>${esc(lead)} <span class="muted small">${running ? "is answering" : "will answer next"}</span></div>
+  <div class="bubble"><span class="dots" aria-label="${esc(lead)} is answering"><i></i><i></i><i></i></span><div class="stream"></div></div>
+</div>`);
+  }
+  if (items.length === 0) {
+    items.push(`<div class="chat-intro">
+  <p><b>Talk with ${esc(lead)}.</b> Ask a question and ${esc(lead)} answers it. Ask for a change and ${esc(lead)} plans it and sends it to the workers. You approve the plan if the team asks for that, and crew tells you here when the reviewed work is ready.</p>
+  <p class="muted small">Type @ to mention another agent, or @path to attach a file. Ask ${esc(lead)} for a pull request when you want one.</p>
+</div>`);
+  }
+  return `<section class="chat" aria-label="Conversation with ${esc(lead)}">${items.join("\n")}</section>`;
+}
+
+function chatItem(s: Snapshot, m: Message, now: number): string {
+  const when = `<span class="when" title="${esc(m.created_at)}">${esc(ago(m.created_at, now))}</span>`;
+  if (m.sender === "human") {
+    const lead = sessionLead(s.run);
+    const to = m.recipient !== lead ? `to ${esc(m.recipient)} · ` : "";
+    return `<div class="msg me"><div class="bubble">${chatText(m.body)}</div><div class="meta-line">${to}${when}</div></div>`;
+  }
+  if (m.sender === "coordinator" || m.type === "system") {
+    const tone = /^(Done|Published)\b/.test(m.body) ? "good" : /^Cancelled\b/.test(m.body) ? "dim" : /^Not finished\b/.test(m.body) ? "warn" : "none";
+    return `<div class="msg note tone-${tone}"><span class="note-body">${chatText(m.body)}</span>${when}</div>`;
+  }
+  const a = (s.agents ?? []).find((x) => x.name === m.sender);
+  const role = a?.role ?? "";
+  const q = m.type === "question" ? (s.questions ?? []).find((x) => x.id === m.question_id) : undefined;
+  const asks = m.type === "question" ? ` <span class="muted small">asks</span>` : "";
+  const answer = q && q.status === "open" ? `<div class="msg-actions">${button("Reply…", "reply", { arg: q.id, kind: "primary", small: true })}</div>` : "";
+  return `<div class="msg them">
+  <div class="who"><span class="avatar mini role-${esc(role)}">${esc(a ? agentSym(a) : "?")}</span>${esc(m.sender)}${asks}${when}</div>
+  <div class="bubble">${chatText(m.body)}</div>${answer}
+</div>`;
+}
+
+/**
+ * A message's text as HTML: escaped, with ``` blocks and `code`, **bold**
+ * and links. Line breaks are kept by the stylesheet.
+ */
+export function chatText(text: string): string {
+  const out: string[] = [];
+  const parts = (text ?? "").replace(/\s+$/, "").split(/^```[^\n]*\n?/m);
+  parts.forEach((part, i) => {
+    if (i % 2 === 1) {
+      out.push(`<pre><code>${esc(part.replace(/\n$/, ""))}</code></pre>`);
+      return;
+    }
+    out.push(
+      part
+        .split(/(`[^`\n]+`)/)
+        .map((seg) => (seg.length > 2 && seg.startsWith("`") && seg.endsWith("`") ? `<code>${esc(seg.slice(1, -1))}</code>` : inline(seg)))
+        .join(""),
+    );
+  });
+  return out.join("");
+}
+
+function inline(seg: string): string {
+  return esc(seg)
+    .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/https?:\/\/[^\s<]+/g, (url) => {
+      const tail = /((?:[.,;:!?)\]]|&quot;|&#39;|&gt;)+)$/.exec(url)?.[1] ?? "";
+      const href = tail ? url.slice(0, -tail.length) : url;
+      return `<a href="#" data-cmd="openUrl" data-arg="${href}" title="${href}">${href}</a>${tail}`;
+    });
 }
 
 function hero(s: Snapshot, opts: RunPageOptions, now: number): string {
@@ -1022,12 +1232,26 @@ export interface ComposerData {
   /** Whether the run still takes messages. */
   active: boolean;
   agents: { id: string; name: string; role: string; backend: string; state: string; sym: string }[];
-  /** Who an unaddressed message goes to: the agent at work, if any. */
+  /** Who an unaddressed message goes to: the agent at work, if any (a session's supervisor). */
   preferred: string;
+  /** A session: the page is a conversation with its supervisor. */
+  session?: boolean;
+  /** The message box's placeholder, when not the default. */
+  placeholder?: string;
 }
 
 export function composerData(s: Snapshot): ComposerData {
   const agents = s.agents ?? [];
+  const lead = sessionLead(s.run);
+  if (lead) {
+    return {
+      active: !isTerminal(s.run.status) && agents.length > 0,
+      agents: agents.map((a) => ({ id: a.id, name: a.name, role: a.role, backend: a.backend, state: a.state, sym: agentSym(a) })),
+      preferred: lead,
+      session: true,
+      placeholder: `Message ${lead}… type @ to mention another agent, or @path to attach a file`,
+    };
+  }
   const preferred = agents.find((a) => a.state === "running") ?? agents.find((a) => a.current_task) ?? agents[0];
   return {
     active: !isTerminal(s.run.status) && agents.length > 0,

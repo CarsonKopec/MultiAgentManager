@@ -32,6 +32,8 @@
   let agents = [];
   let agentsSig = "";
   let active = false;
+  /** A session page: a conversation with its supervisor. */
+  let session = false;
   let sending = false;
   let error = "";
   /** @type {any} A compose request that came before the agents did. */
@@ -54,10 +56,14 @@
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   let fileTimer;
 
-  /** @param {{active: boolean, agents: AgentInfo[], preferred: string}} c */
+  /** @param {{active: boolean, agents: AgentInfo[], preferred: string, session?: boolean, placeholder?: string}} c */
   function setComposer(c) {
     agents = c.agents || [];
     active = !!c.active;
+    session = !!c.session;
+    if (c.placeholder && ta.placeholder !== c.placeholder) {
+      ta.placeholder = c.placeholder;
+    }
     composer.classList.toggle("hidden", !active);
     document.body.classList.toggle("has-composer", active);
     if (!active) {
@@ -303,6 +309,43 @@
     }
   });
 
+  // ---- sessions: the conversation ----------------------------------------------
+
+  /** Text the supervisor is writing, shown under its typing dots until its answer arrives. */
+  let streamText = "";
+  /** Scroll to the newest message on the next redraw (after sending). */
+  let stick = false;
+  let seenChat = false;
+  /** Panels the user opened or closed by hand, by id: redraws keep them so. @type {Record<string, boolean>} */
+  const opened = {};
+
+  function nearBottom() {
+    const d = document.documentElement;
+    return window.innerHeight + window.scrollY >= d.scrollHeight - 140;
+  }
+
+  function toBottom() {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  }
+
+  function showStream() {
+    const el = main.querySelector("#typing .stream");
+    if (el) {
+      el.textContent = streamText;
+    } else {
+      streamText = "";
+    }
+  }
+
+  // Only the user's clicks count: redraws also fire toggle events.
+  document.addEventListener("click", (e) => {
+    const sum = e.target instanceof Element ? e.target.closest("summary") : null;
+    const d = sum ? sum.parentElement : null;
+    if (d instanceof HTMLDetailsElement && d.id && main.contains(d)) {
+      opened[d.id] = !d.open;
+    }
+  });
+
   // ---- messages from the extension --------------------------------------------
 
   window.addEventListener("message", (e) => {
@@ -315,7 +358,21 @@
         // Keep keyboard focus on the same control across redraws.
         const activeEl = document.activeElement;
         const key = activeEl instanceof HTMLElement && main.contains(activeEl) && activeEl.dataset.cmd ? [activeEl.dataset.cmd, activeEl.dataset.arg ?? ""] : undefined;
+        const bottom = nearBottom();
         main.innerHTML = m.html;
+        for (const d of main.querySelectorAll("details[id]")) {
+          if (d instanceof HTMLDetailsElement && d.id in opened) {
+            d.open = opened[d.id];
+          }
+        }
+        if (main.querySelector(".chat")) {
+          showStream();
+          if (bottom || stick || !seenChat) {
+            toBottom();
+          }
+          seenChat = true;
+          stick = false;
+        }
         if (key) {
           const q = `[data-cmd="${CSS.escape(key[0])}"]` + (key[1] ? `[data-arg="${CSS.escape(key[1])}"]` : "");
           const again = main.querySelector(q);
@@ -335,12 +392,28 @@
           pending = m;
         }
         return;
+      case "stream": {
+        const bottom = nearBottom();
+        streamText = (streamText ? `${streamText}\n\n` : "") + String(m.text || "");
+        if (streamText.length > 6000) {
+          streamText = `…${streamText.slice(-6000)}`;
+        }
+        showStream();
+        if (bottom) {
+          toBottom();
+        }
+        return;
+      }
       case "sendResult":
         sending = false;
         if (m.ok) {
           ta.value = "";
           task = undefined;
-          toast(`Sent to ${names(m.sent || [])}`);
+          if (session) {
+            stick = true;
+          } else {
+            toast(`Sent to ${names(m.sent || [])}`);
+          }
         } else {
           error = m.error || "Not sent.";
         }

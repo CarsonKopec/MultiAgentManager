@@ -2,13 +2,13 @@
 // run.js) in a frame, with its commands handled here.
 
 import { COMPOSER, composerData, runPage } from "../../../../editors/vscode/src/html";
-import { firstLine, isTerminal, matchFiles, taskTitle } from "../../../../editors/vscode/src/model";
+import { type AgentEvent, firstLine, isTerminal, matchFiles, sessionLead, taskTitle } from "../../../../editors/vscode/src/model";
 import * as act from "../actions";
 import { app } from "../bridge";
 import type { Crumb, Ctx, Route, View } from "../context";
 import { PageFrame, type FrameMessage } from "../frame";
 import { baseName } from "../paths";
-import { guard, h, icon, toast } from "../ui";
+import { confirm, guard, h, icon, toast } from "../ui";
 
 function names(list: string[]): string {
   return list.length <= 1 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
@@ -19,6 +19,7 @@ export class RunView implements View {
   private ready = false;
   private timer?: ReturnType<typeof setTimeout>;
   private compose?: { agent?: string; task?: string };
+  private offEvents?: () => void;
 
   constructor(
     private readonly ctx: Ctx,
@@ -87,6 +88,7 @@ export class RunView implements View {
       },
     });
     el.appendChild(this.frame.el);
+    this.offEvents = this.ctx.store.onEvent((run, ev) => this.onEvent(run, ev));
     if (!this.ctx.store.snapshots.has(this.run)) {
       void this.ctx.store.load(this.run);
     }
@@ -117,6 +119,38 @@ export class RunView implements View {
     }
     const sum = this.ctx.store.summary(this.run);
     this.frame.post({ type: "render", html: runPage(s, { live: this.ctx.store.live.has(this.run), interrupted: sum?.interrupted }), composer: composerData(s) });
+  }
+
+  /** In a session, what the supervisor writes streams under its typing dots. */
+  private onEvent(run: string, ev: AgentEvent): void {
+    if (run !== this.run || ev.type !== "turn.text" || !this.ready) {
+      return;
+    }
+    const s = this.ctx.store.snapshots.get(this.run);
+    const lead = s ? sessionLead(s.run) : "";
+    if (lead && ev.actor === lead) {
+      this.frame?.post({ type: "stream", text: String(ev.payload?.text ?? ev.summary ?? "") });
+    }
+  }
+
+  private async publish(): Promise<void> {
+    const res = await this.ctx.client.publish(this.run);
+    toast(res.message, "good", 8000);
+    await this.ctx.store.afterAction(this.run);
+  }
+
+  private async endSession(): Promise<void> {
+    const ok = await confirm({
+      title: "End this session?",
+      detail: "The supervisor stops taking requests. The session's branch and reviewed work stay, and so does its pull request if it has one.",
+      ok: "End session",
+    });
+    if (ok !== "ok") {
+      return;
+    }
+    await this.ctx.client.endSession(this.run);
+    toast("Session ended");
+    await this.ctx.store.afterAction(this.run);
   }
 
   /** Opens the composer addressed to an agent or about a task. */
@@ -243,10 +277,15 @@ export class RunView implements View {
         return act.reassign(ctx, run, arg);
       case "addTask":
         return act.addTask(ctx, run);
+      case "publish":
+        return this.publish();
+      case "endSession":
+        return this.endSession();
     }
   }
 
   dispose(): void {
+    this.offEvents?.();
     clearTimeout(this.timer);
     this.frame?.dispose();
   }

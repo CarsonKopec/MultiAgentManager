@@ -82,7 +82,7 @@ automations:
 
 `@path` files are copied into each run, relative to the repository. A new job is due on the first dispatch; after that it is due every interval from its last due time, and missed intervals collapse into one run. A job has at most one unfinished run: while its run is running, paused, blocked or waiting for you, the job is skipped (other jobs still start), and it continues once that run ends. Progress is stored per repository, team file and job, so repeated, concurrent or restarted `crew automate` commands do not start an occurrence twice, and a run recorded but not launched is started on the next dispatch. Runs are labelled `automation:<job>` and are ordinary runs: use `crew status`, `crew attach`, `crew pause|cancel`, `crew extend`, the desktop app or VS Code to manage them.
 
-**Start and stop.** `crew automate once` starts what is due and returns; run it from cron or Task Scheduler for a schedule outside crew. `crew automate watch` keeps checking every `--poll` (default 30s) and rereads the team file each time; stop it with ctrl+c (or by ending its process), which stops future launches while started runs keep going. Budgets (`limits.*`, including `max_cost_usd`) apply to each run, not to the whole company.
+**Start and stop.** `crew automate once` starts what is due and returns; run it from cron or Task Scheduler for a schedule outside crew. `crew automate watch` keeps checking every `--poll` (default 30s) and rereads the team file each time; stop it with ctrl+c (or by ending its process), which stops future launches while started runs keep going. To keep jobs running while this computer sleeps, run `crew automate watch` on an always-on machine, such as a container on a Proxmox cluster ([Running crew's automations on Proxmox](#running-crews-automations-on-proxmox)). Budgets (`limits.*`, including `max_cost_usd`) apply to each run, not to the whole company.
 
 **Extending it.** Give agents your company brief by attaching it in a job's task (`@docs/company-brief.md`) and in the operations agent's `instructions`. Add another department by adding a supervisor and a job that names it. Connect a marketing or other service through an MCP server in `mcp_servers`, limited to the agents that need it with `agents:` and gated with `allow`, `approve` and `deny` tool patterns (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)); put anything that publishes under `approve` so it waits for you.
 
@@ -365,6 +365,105 @@ Run `crew mcp` to connect and list every tool with its policy (`run`, `ask` or `
       CF-Access-Client-Id: ${CF_ACCESS_CLIENT_ID}
       CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}
 ```
+
+## Proxmox VE
+
+Agents can read a Proxmox VE cluster and, with your approval, manage it through [ry-ops/proxmox-mcp-server](https://github.com/ry-ops/proxmox-mcp-server), an MCP server that crew runs in Docker. Add it to a team from team settings (**Tools**, **Add Proxmox…**), or start a team that reports on a cluster with `crew init --preset proxmox`.
+
+**A token for crew.** On a node, create a user for crew and an API token for it. Proxmox shows the token's secret only once:
+
+```sh
+pveum user add crew@pve --comment "crew agents"
+pveum acl modify / --users crew@pve --roles PVEAuditor
+pveum user token add crew@pve crew --privsep 0
+```
+
+PVEAuditor lets agents read everything and change nothing. Before agents can ask for changes, give the user a role with those rights on the guests concerned, for example `pveum acl modify /pool/lab --users crew@pve --roles PVEVMUser`. Proxmox decides what the token may do; crew's policy decides what waits for you. Save the token's name and secret with `crew keys set PROXMOX_TOKEN_NAME` (here `crew`) and `crew keys set PROXMOX_API_TOKEN`, or set them under **Environment** in team settings. The name is a variable too, because crew treats every setting named like a credential (TOKEN, SECRET, KEY, …) as one.
+
+**The node's certificate.** The server sends the token only to a node whose certificate it can check. Add Proxmox asks for the certificate's SHA-256 fingerprint, which the node's **System > Certificates** page and `pvenode cert info` show (`pveproxy-ssl.pem` if the node has one, otherwise `pve-ssl.pem`). Leave it empty to set `PROXMOX_TLS_FINGERPRINT` under Environment later.
+
+**What Add Proxmox writes:**
+
+```yaml
+mcp_servers:
+  proxmox:
+    command: docker
+    args: [run, -i, --rm, -e, PROXMOX_HOST, -e, PROXMOX_PORT, -e, PROXMOX_USER, -e, PROXMOX_TOKEN_NAME,
+      -e, PROXMOX_TOKEN_VALUE, -e, PROXMOX_TLS_FINGERPRINT, -e, PROXMOX_TOOLSETS, -e, PROXMOX_NO_DELETE,
+      -e, PROXMOX_NO_GUEST_EXEC, -e, PROXMOX_WAIT_TIMEOUT, ghcr.io/ry-ops/proxmox-mcp-server:3.1.2]
+    env:
+      PROXMOX_HOST: pve.lan
+      PROXMOX_PORT: "8006"
+      PROXMOX_USER: crew@pve
+      PROXMOX_TOKEN_NAME: ${PROXMOX_TOKEN_NAME}
+      PROXMOX_TOKEN_VALUE: ${PROXMOX_API_TOKEN}
+      PROXMOX_TLS_FINGERPRINT: "AB:CD:…"
+      PROXMOX_TOOLSETS: nodes,qemu,lxc,storage,cluster
+      PROXMOX_NO_DELETE: "true"
+      PROXMOX_NO_GUEST_EXEC: "true"
+      PROXMOX_WAIT_TIMEOUT: "240"
+    deny: [set_node_subscription_key]
+    timeout_seconds: 300
+```
+
+- **Settings reach the container only with `-e`.** Docker passes a container only the variables named with `-e`, so add `-e NAME` to `args` for every setting you add to `env`.
+- **Reads run, changes wait for you.** The server marks its read tools read-only, so agents list nodes, guests, storage, tasks and logs without asking. Starting, stopping, snapshots, backups and every other change wait for your approval. The server itself refuses deletes and commands inside guests, including consoles and guest passwords. Add `PROXMOX_PROTECTED_VMIDS: "100,101"` to keep guests out of reach altogether, or `PROXMOX_NO_POWER: "true"` to hide power actions. `PROXMOX_NO_SECRETS` cannot be used, because crew requires a `${NAME}` value for any setting named like a credential; the one credential tool in these toolsets is denied instead.
+- **Every tool costs context.** These toolsets hold about 190 tools, roughly 27k tokens in each turn of every agent that may use the server. Give the server only to the agents that need it (`agents: [supervisor]`), and narrow `PROXMOX_TOOLSETS` (`nodes`, `qemu`, `lxc`, `storage`, `cluster`, `access`, `firewall`, `disks`, `ceph`, …). `crew mcp proxmox` lists the tools agents see, with their policy.
+- **Long tasks.** Clones, backups and migrations return a task ID; with `wait: true` the server waits for the task, up to `PROXMOX_WAIT_TIMEOUT` seconds, then reports it as still running. Keep that below `timeout_seconds`, so crew never cuts a call off and marks it uncertain.
+- **A pinned release.** The image is a release, not `latest`. To update, change the tag; check an image with `gh attestation verify oci://ghcr.io/ry-ops/proxmox-mcp-server:<tag> --repo ry-ops/proxmox-mcp-server`.
+
+### Scheduled Proxmox reports
+
+`crew init --preset proxmox` writes a team that reports on the cluster on a schedule and changes nothing. Keep it in the repository that describes your infrastructure (Ansible, Terraform, notes), so agents can compare what runs with what is written down.
+
+- **health**, daily: quorum and offline nodes, high CPU, memory or load, storage over 85% full, tasks that failed in the last 24 hours (with the end of their logs), and guests set to start at boot that are not running.
+- **backups**, weekly: guests no backup job covers, guests with no successful backup in the last 7 days, failed backup tasks, and snapshots older than 30 days.
+
+The `ops-lead` supervisor answers each job with a report, and the reviewer spot-checks it against the cluster; only those two may use the server. Both `read_only: true` (crew shows agents only the read tools) and `PROXMOX_READ_ONLY` (the server refuses every write) are set. Set `PROXMOX_HOST` in the file, save `PROXMOX_TOKEN_NAME`, `PROXMOX_API_TOKEN` and `PROXMOX_TLS_FINGERPRINT`, check with `crew mcp`, try the jobs with `crew automate once`, then schedule them with `crew automate watch`.
+
+To let agents act, remove both read-only settings and give the token the rights: every change then waits for your approval in the TUI, `crew inbox` or `crew approve`, unless an `allow` glob such as `create_vm_snapshot` lets it run. The file has a commented-out weekly snapshot job to start from.
+
+### Running crew's automations on Proxmox
+
+Jobs start only while `crew automate watch` runs, so a laptop that sleeps misses them. Run it on the cluster instead, in a Debian container:
+
+```sh
+pveam update
+pveam available --section system | grep debian       # pick the newest debian-…-standard
+pveam download local debian-13-standard_<version>_amd64.tar.zst
+pct create 210 local:vztmpl/debian-13-standard_<version>_amd64.tar.zst --hostname crew \
+  --cores 2 --memory 4096 --rootfs local-lvm:32 --net0 name=eth0,bridge=vmbr0,ip=dhcp \
+  --unprivileged 1 --features nesting=1,keyctl=1 --onboot 1
+pct start 210
+```
+
+`nesting` and `keyctl` let Docker run inside the container, which the Proxmox server and `execution.mode: container` need. Proxmox recommends a VM for Docker; a VM works the same way.
+
+1. **crew.** Build it for Linux (`$env:GOOS="linux"; $env:GOARCH="amd64"; go build -o crew ./cmd/crew` in PowerShell) and copy it in from the node with `pct push 210 crew /usr/local/bin/crew --perms 0755`.
+2. **Its tools.** In the container, install git and Docker, and the backends the team uses (Claude Code for the presets). Add a user `crew` to the `docker` group, and clone the repository with the team file into its home, for example `/home/crew/infra`.
+3. **Keys.** A container has no system keychain, so keep the keys in a file only root can read, `/etc/crew/env` (`chmod 600`), one `NAME=value` per line: the backend's key (`ANTHROPIC_API_KEY`), `PROXMOX_TOKEN_NAME`, `PROXMOX_API_TOKEN` and `PROXMOX_TLS_FINGERPRINT`.
+4. **A service,** `/etc/systemd/system/crew-automate.service`:
+
+```ini
+[Unit]
+Description=crew automations
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=crew
+WorkingDirectory=/home/crew/infra
+EnvironmentFile=/etc/crew/env
+ExecStart=/usr/local/bin/crew automate watch --repo /home/crew/infra
+Restart=on-failure
+# Stopping the service stops scheduling; runs it already started keep going.
+KillMode=process
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Start it with `systemctl enable --now crew-automate` and follow it with `journalctl -u crew-automate -f`. Runs and their approvals live in the container: sign in as `crew` over SSH and use `crew inbox`, `crew approve` and `crew status` there.
 
 ## Antigravity CLI (`agy`)
 

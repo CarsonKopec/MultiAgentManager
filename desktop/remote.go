@@ -44,6 +44,9 @@ func readServers() serverConfig {
 			_ = json.Unmarshal(b, &c)
 		}
 	}
+	if c.Servers == nil {
+		c.Servers = []string{} // the page reads a list, never null
+	}
 	return c
 }
 

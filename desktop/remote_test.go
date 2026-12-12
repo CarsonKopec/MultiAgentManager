@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -73,6 +74,11 @@ func TestServers(t *testing.T) {
 	a := NewApp()
 	close(a.envReady)
 	defer a.api.Close()
+
+	// Before any server is added, the page still gets a list to show.
+	if b, _ := json.Marshal(a.Servers()); !strings.Contains(string(b), `"servers":[]`) {
+		t.Fatalf("no servers yet: %s", b)
+	}
 
 	for _, bad := range []string{"-oProxyCommand=calc", "root@crew lan", "a;b", ""} {
 		if err := a.AddServer(bad); err == nil {

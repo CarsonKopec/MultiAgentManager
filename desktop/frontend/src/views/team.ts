@@ -4,7 +4,7 @@
 // to crew api set_key; the page only ever sees names.
 
 import { SAVE_BAR, envSection, teamPage } from "../../../../editors/vscode/src/html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, serverChanges, serverEnvRefs, serverTemplate } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
@@ -158,6 +158,24 @@ export class TeamView implements View {
         }
         if (await this.save([...changes, ...serverChanges(added.name, added.server)], hash, `Added ${added.name}`)) {
           await this.announce(added.name, added.server);
+        }
+        return;
+      }
+      case "addAgent": {
+        const [role, size] = String(m.arg ?? "worker").split(":");
+        const label = role === "worker" ? (size === "small" ? "small worker" : "worker") : role;
+        const taken = Object.keys(this.info?.team?.agents ?? {});
+        const name = (
+          await prompt({
+            title: `Add a ${label}`,
+            prompt: "Its name in the team file. It starts with a teammate's backend and model; change them, and its other settings, on its card.",
+            value: newAgentName(role, size, taken),
+            ok: "Add",
+            validate: (v) => agentNameProblem(v.trim(), taken),
+          })
+        )?.trim();
+        if (name) {
+          await this.save([...changes, ...agentChanges(name, role, size, this.info?.team)], hash, `Added ${name}`);
         }
         return;
       }

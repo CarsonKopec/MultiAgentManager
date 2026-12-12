@@ -10,13 +10,14 @@ import (
 )
 
 // stage groups tasks by workflow step so the task list reads top-down as
-// the work flows: plan, build, review.
+// the work flows: plan, build, review, and the supervisor's check.
 type stage int
 
 const (
 	stagePlan stage = iota
 	stageBuild
 	stageReview
+	stageCheck
 	stageOther
 )
 
@@ -28,12 +29,14 @@ func stageOf(k model.TaskKind) stage {
 		return stageBuild
 	case model.KindReview:
 		return stageReview
+	case model.KindCheck:
+		return stageCheck
 	}
 	return stageOther
 }
 
 func (s stage) label() string {
-	return [...]string{"Plan", "Build", "Review", "Other"}[s]
+	return [...]string{"Plan", "Build", "Review", "Check", "Other"}[s]
 }
 
 // answerPrefix titles the task that carries the planner's own answer to a

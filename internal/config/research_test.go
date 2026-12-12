@@ -33,8 +33,8 @@ func TestResearchProfileGoesWithTheRole(t *testing.T) {
 	for _, tc := range []struct{ agent, want string }{
 		{"  researcher:\n    backend: codex\n    permissions: plan\n", "the researcher role and the research profile go together"},
 		{"  helper:\n    backend: codex\n    role: planner\n    permissions: research\n", "the researcher role and the research profile go together"},
-		{"  researcher:\n    backend: codex\n    permissions: develop\n", "only developer agents may use the develop profile"},
-		{"  helper:\n    backend: codex\n    role: scout\n", "unknown role \"scout\" (planner, developer, reviewer, researcher)"},
+		{"  researcher:\n    backend: codex\n    permissions: develop\n", "only workers may use the develop profile"},
+		{"  helper:\n    backend: codex\n    role: scout\n", "unknown role \"scout\" (supervisor, worker, reviewer, researcher)"},
 		{"  researcher:\n    backend: coderabbit\n", "coderabbit only reviews code"},
 	} {
 		_, err := Parse([]byte(strings.Replace(base, "agents:\n", "agents:\n"+tc.agent, 1)), "x")

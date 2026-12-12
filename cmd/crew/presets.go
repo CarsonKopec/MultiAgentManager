@@ -5,15 +5,19 @@ var presets = map[string]string{
 schema_version: 1
 
 agents:
-  planner:
+  supervisor:                 # plans each request, splits it between workers, checks the result
     backend: claude-code
-    permissions: plan
-  developer:
+  worker:                     # builds; a large worker unless size: small
     backend: claude-code
-    permissions: develop
   reviewer:
     backend: claude-code
-    permissions: review
+  # Add workers to build parts of a plan in parallel. Small workers take
+  # contained parts and hand a part they get stuck on to a large worker:
+  # worker-2:
+  #   role: worker
+  #   backend: claude-code
+  #   model: haiku
+  #   size: small
   # Add more reviewers (any backend or model) to form a review panel:
   # reviewer-2:
   #   role: reviewer
@@ -22,6 +26,7 @@ agents:
 
 workflow:
   approve_plan: true          # the human approves (and may edit) the plan
+  supervisor_check: true      # the supervisor checks the combined result before the run ends
   # review_quorum: all        # panel decision: all, majority or any must approve
   draft_pull_request: false   # set true to push the branch and open a draft PR
   approve_publication: true
@@ -29,28 +34,81 @@ workflow:
 
 execution:
   mode: local                 # container (recommended) or local
-  max_concurrent_turns: 2
-  max_writers_per_run: 1
 
 limits:
   max_total_turns: 60
   max_review_revisions: 3
   max_run_minutes: 60
   question_timeout_minutes: 30
+  max_followup_rounds: 2      # how often the supervisor's check can send work back
 `,
-	"mixed": `# Claude plans, Codex develops, Gemini reviews.
+	"supervised": `# A supervised team on Claude Code: a supervisor plans each request and splits
+# it into parts, two large workers build the core of it, a small worker takes
+# contained parts (tests, docs, small fixes), and the supervisor checks the
+# combined result. A small worker that gets stuck hands its part to a large one.
 schema_version: 1
 
 agents:
-  planner:
+  supervisor:
     backend: claude-code
-    permissions: plan
-  developer:
+    model: opus
+  worker-1:
+    role: worker
+    backend: claude-code
+    model: sonnet
+    size: large
+  worker-2:
+    role: worker
+    backend: claude-code
+    model: sonnet
+    size: large
+  helper:
+    role: worker
+    backend: claude-code
+    model: haiku
+    size: small
+  reviewer:
+    backend: claude-code
+    model: opus
+  # Several supervisors take requests side by side. Give one its own group of
+  # workers with supervisor: <name>; workers without one are shared:
+  # web-lead:
+  #   role: supervisor
+  #   backend: claude-code
+  #   model: opus
+  # web-worker:
+  #   role: worker
+  #   backend: claude-code
+  #   model: sonnet
+  #   supervisor: web-lead
+
+workflow:
+  approve_plan: true          # the human approves (and may edit) the plan
+  supervisor_check: true      # the supervisor checks the combined result before the run ends
+  draft_pull_request: false
+  approve_publication: true
+  # checks: ["go test ./..."] # run by the coordinator on every candidate
+
+execution:
+  mode: local                 # container (recommended) or local
+
+limits:
+  max_total_turns: 100
+  max_review_revisions: 3
+  max_run_minutes: 120
+  question_timeout_minutes: 30
+  max_followup_rounds: 2
+`,
+	"mixed": `# Claude supervises, Codex builds, Gemini reviews.
+schema_version: 1
+
+agents:
+  supervisor:
+    backend: claude-code
+  worker:
     backend: codex
-    permissions: develop
   reviewer:
     backend: gemini-cli
-    permissions: review
 
 workflow:
   approve_plan: true
@@ -68,28 +126,25 @@ limits:
   max_run_minutes: 60
   question_timeout_minutes: 30
 `,
-	"grok-ollama": `# Grok plans through the xAI API; local Ollama models develop and review.
+	"grok-ollama": `# Grok supervises through the xAI API; local Ollama models build and review.
 # Replace the model placeholders with available, qualified models.
 # api_key_env names an environment variable; it never holds the key itself.
 schema_version: 1
 data_policy: mixed
 
 agents:
-  planner:
+  supervisor:
     backend: grok
     model: "<available-xai-tool-capable-model>"
     api_key_env: XAI_API_KEY
-    permissions: plan
-  developer:
+  worker:
     backend: ollama
     endpoint: http://127.0.0.1:11434
     model: "<installed-tool-capable-model>"
-    permissions: develop
   reviewer:
     backend: ollama
     endpoint: http://127.0.0.1:11434
     model: "<installed-tool-capable-model>"
-    permissions: review
 
 execution:
   mode: container
@@ -105,18 +160,15 @@ schema_version: 1
 data_policy: local_only
 
 agents:
-  planner:
+  supervisor:
     backend: ollama
     model: "<installed-tool-capable-model>"
-    permissions: plan
-  developer:
+  worker:
     backend: ollama
     model: "<installed-tool-capable-model>"
-    permissions: develop
   reviewer:
     backend: ollama
     model: "<installed-tool-capable-model>"
-    permissions: review
 
 workflow:
   approve_plan: true
@@ -138,9 +190,9 @@ inference:
 schema_version: 1
 
 agents:
-  planner:
+  supervisor:
     backend: antigravity
-  developer:
+  worker:
     backend: antigravity
   reviewer:
     backend: antigravity
@@ -163,40 +215,35 @@ schema_version: 1
 
 agents:
   operations:                  # decides routine questions in place of the human
-    role: planner
+    role: supervisor
     backend: claude-code
-    permissions: plan
     instructions: |
       You run operations. Decide routine product and process questions from the run goal,
       the plan and the attached company brief; give the decision and the reason. Prefer the
       smallest reversible choice. Escalate anything that needs credentials, spending,
       publishing, legal commitments or data you cannot see.
-  engineering-planner:
-    role: planner
+  engineering-lead:
+    role: supervisor
     backend: claude-code
-    permissions: plan
     instructions: |
       Plan one small, scoped backlog item. Name the files, the tests to add or run, and
       require release notes in RELEASE_NOTES.md as an acceptance criterion.
-  marketing-planner:
-    role: planner
+  marketing-lead:
+    role: supervisor
     backend: claude-code
-    permissions: plan
     instructions: |
       Write marketing material, not code. Answer with submit_answer: a launch brief with
       the sections Audience, Message and Draft copy, grounded in what actually changed in
       the repository: your turn prompt includes a read-only snapshot of its recent commits
       ("Recent repository history"); read the files they touched, and the README, CHANGELOG
       and docs if there are any. Do not invent features.
-  developer:
+  worker:
     backend: claude-code
-    permissions: develop
     instructions: |
       Implement the plan, run the project's checks with run_check until they pass, and
       add a short entry to RELEASE_NOTES.md describing the change.
   reviewer:
     backend: claude-code
-    permissions: review
 
 workflow:
   human_question_agent: operations   # remove to send every question to you
@@ -207,8 +254,6 @@ workflow:
 
 execution:
   mode: local                  # container (recommended) or local
-  max_concurrent_turns: 2
-  max_writers_per_run: 1
 
 limits:                        # per run
   max_total_turns: 60
@@ -222,13 +267,13 @@ limits:                        # per run
 #   task: "... Use the company brief @docs/company-brief.md."
 automations:
   marketing:
-    planner: marketing-planner
+    supervisor: marketing-lead
     interval_minutes: 10080    # weekly
     task: >-
       Turn the repository's recent changes into a launch brief with an audience,
       a message and draft copy. Do not change files.
   engineering:
-    planner: engineering-planner
+    supervisor: engineering-lead
     interval_minutes: 1440     # daily
     task: >-
       Take the top open item from BACKLOG.md (or the most valuable small improvement if
@@ -240,7 +285,7 @@ automations:
 #     command: npx
 #     args: ["-y", "your-marketing-mcp-server"]
 #     env: { API_TOKEN: "${MARKETING_API_TOKEN}" }
-#     agents: [marketing-planner]
+#     agents: [marketing-lead]
 #     allow: ["list_*", "get_*"]       # run without asking
 #     approve: ["publish_*", "post_*"] # always ask you first
 `,
@@ -249,9 +294,9 @@ automations:
 schema_version: 1
 
 agents:
-  planner:
+  supervisor:
     backend: mock
-  developer:
+  worker:
     backend: mock
     script: ask-human
   reviewer:

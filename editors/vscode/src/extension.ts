@@ -584,7 +584,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
       title: a.kind === "ci_fix" ? "Leave the CI failure unfixed" : `Reject: ${approvalLabel(a)}`,
       prompt:
         a.kind === "plan"
-          ? "What should the planner change? The agent sees this note."
+          ? "What should the supervisor change? The agent sees this note."
           : a.kind === "ci_fix"
             ? "The run finishes with CI failing. Add a note for the record (optional)."
             : "Why? The agent sees this note.",
@@ -802,7 +802,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
     const preset = await vscode.window.showQuickPick(
       [
-        { label: "claude", description: "Claude Code planner, developer and reviewer" },
+        { label: "claude", description: "Claude Code supervisor, worker and reviewer" },
+        { label: "supervised", description: "Claude supervisor, two large workers, a small worker and a reviewer" },
         { label: "antigravity", description: "Google Antigravity CLI agents" },
         { label: "mixed", description: "agents on different backends" },
         { label: "grok-ollama", description: "Grok and a local Ollama model" },

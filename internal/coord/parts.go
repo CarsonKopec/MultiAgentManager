@@ -19,15 +19,34 @@ import (
 	"crew/internal/workspace"
 )
 
-// planPart is one part of a plan, built by one developer.
+// planPart is one part of a plan, built by one worker. Size asks for a
+// small or large worker; Worker names one.
 type planPart struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
+	Size        string `json:"size,omitempty"`
+	Worker      string `json:"worker,omitempty"`
 }
 
 const partsHeading = "## Parts"
 
 var partHeading = regexp.MustCompile(`(?m)^### Part (\d+): *(.*)$`)
+
+// partAssignment is the line under a part's heading that says who builds
+// it, for example "Size: small · Worker: helper".
+var partAssignment = regexp.MustCompile(`^(?:Size: *(small|large))? *(?:·)? *(?:Worker: *(\S+))?$`)
+
+// assignmentLine renders a part's size and worker, or "" when neither is set.
+func (p planPart) assignmentLine() string {
+	var f []string
+	if p.Size != "" {
+		f = append(f, "Size: "+p.Size)
+	}
+	if p.Worker != "" {
+		f = append(f, "Worker: "+p.Worker)
+	}
+	return strings.Join(f, " · ")
+}
 
 // withParts appends the parts to a plan body in the form parsePlanParts
 // reads back, so the human sees (and may edit) how the work is split.
@@ -37,9 +56,13 @@ func withParts(body string, parts []planPart) string {
 	}
 	var b strings.Builder
 	b.WriteString(strings.TrimRight(body, "\n"))
-	b.WriteString("\n\n" + partsHeading + "\n\nEach part is built by one developer in its own copy, reviewed, and merged into the run branch.\n")
+	b.WriteString("\n\n" + partsHeading + "\n\nEach part is built by one worker in its own copy, reviewed, and merged into the run branch.\n")
 	for i, p := range parts {
-		fmt.Fprintf(&b, "\n### Part %d: %s\n\n%s\n", i+1, strings.TrimSpace(p.Title), strings.TrimSpace(p.Description))
+		fmt.Fprintf(&b, "\n### Part %d: %s\n\n", i+1, strings.TrimSpace(p.Title))
+		if line := p.assignmentLine(); line != "" {
+			b.WriteString(line + "\n\n")
+		}
+		fmt.Fprintf(&b, "%s\n", strings.TrimSpace(p.Description))
 	}
 	return b.String()
 }
@@ -71,7 +94,15 @@ func parsePlanParts(body string) []planPart {
 		if title == "" {
 			title = fmt.Sprintf("Part %d", n+1)
 		}
-		parts = append(parts, planPart{Title: title, Description: strings.TrimSpace(desc)})
+		part := planPart{Title: title}
+		desc = strings.TrimSpace(desc)
+		first, rest, _ := strings.Cut(desc, "\n")
+		if m := partAssignment.FindStringSubmatch(strings.TrimSpace(first)); m != nil && (m[1] != "" || m[2] != "") {
+			part.Size, part.Worker = m[1], m[2]
+			desc = strings.TrimSpace(rest)
+		}
+		part.Description = desc
+		parts = append(parts, part)
 	}
 	if len(parts) < 2 {
 		return nil

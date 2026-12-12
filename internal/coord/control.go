@@ -37,16 +37,16 @@ func (c *Coordinator) CreateTask(description, actor string, docs ...docref.Doc) 
 }
 
 func (t *Txn) createPlanTask(description, actor string) (*model.Task, error) {
-	planners := t.c.Cfg.AgentsByRole("planner")
+	planners := t.c.Cfg.AgentsByRole(config.RoleSupervisor)
 	if len(planners) == 0 {
-		return nil, errors.New("no planner configured")
+		return nil, errors.New("no supervisor configured")
 	}
 	if d := t.c.delegate(); d != "" && len(planners) > 1 {
 		// The agent that answers the human's questions plans only when no
 		// other planner can.
 		planners = slices.DeleteFunc(slices.Clone(planners), func(n string) bool { return n == d })
 	}
-	// With several planners, each request goes to the one with the least
+	// With several supervisors, each request goes to the one with the least
 	// planning in progress, so requests are planned side by side.
 	pl, err := t.leastBusy(planners, model.KindPlan)
 	if err != nil {

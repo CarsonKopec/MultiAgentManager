@@ -130,15 +130,11 @@ If you cannot continue without the answer, end your turn now; you will be resume
 	case "report_blocked":
 		return c.reportBlocked(caller, tools.Str(args, "task_id"), tools.Str(args, "reason"))
 	case "submit_plan":
-		var parts []planPart
-		if arr, ok := args["parts"].([]any); ok {
-			for _, x := range arr {
-				if m, ok := x.(map[string]any); ok {
-					parts = append(parts, planPart{Title: tools.Str(m, "title"), Description: tools.Str(m, "description")})
-				}
-			}
-		}
-		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"), parts)
+		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"), partsArg(args))
+	case "accept_work":
+		return c.AcceptWork(caller, tools.Str(args, "summary"))
+	case "request_followup":
+		return c.RequestFollowup(caller, tools.Str(args, "summary"), partsArg(args))
 	case "submit_answer":
 		return c.SubmitAnswer(ctx, caller, tools.Str(args, "summary"), tools.Str(args, "answer"))
 	case "submit_for_review":
@@ -190,7 +186,22 @@ func (c *Coordinator) deny(caller Caller, tool string, raw json.RawMessage, reas
 	return tools.Errorf("denied by crew policy: %s", reason)
 }
 
+// partsArg reads the parts of submit_plan and request_followup.
+func partsArg(args map[string]any) []planPart {
+	var parts []planPart
+	if arr, ok := args["parts"].([]any); ok {
+		for _, x := range arr {
+			if m, ok := x.(map[string]any); ok {
+				parts = append(parts, planPart{Title: tools.Str(m, "title"), Description: tools.Str(m, "description"),
+					Size: tools.Str(m, "size"), Worker: tools.Str(m, "worker")})
+			}
+		}
+	}
+	return parts
+}
+
 func (c *Coordinator) reportBlocked(caller Caller, ref, reason string) tools.Result {
+	moved := ""
 	err := c.Update(func(t *Txn) error {
 		task, err := c.resolveTask(&t.Q, ref, caller.TaskID)
 		if err != nil {
@@ -198,6 +209,13 @@ func (c *Coordinator) reportBlocked(caller Caller, ref, reason string) tools.Res
 		}
 		if task.OwnerAgentID != caller.Agent.ID {
 			return fmt.Errorf("you do not own task #%d; send a message to its owner instead", task.Seq)
+		}
+		// A small worker's part goes to a large worker instead of waiting
+		// for the human.
+		ok, err := t.handUp(task, "it reported a blocker", caller.Agent.Name+" reported: "+c.Red.String(reason), caller.Agent.Name)
+		if err != nil || ok {
+			moved = t.agentName(task.OwnerAgentID)
+			return err
 		}
 		if _, _, err := t.postMessage(&model.Message{TaskID: task.ID, Sender: caller.Agent.Name, Recipient: model.HumanName,
 			Type: model.MsgMessage, Body: "BLOCKED: " + reason, IdempotencyKey: ids.Hash(caller.TurnID, "blocked", reason)}); err != nil {
@@ -207,6 +225,9 @@ func (c *Coordinator) reportBlocked(caller Caller, ref, reason string) tools.Res
 	})
 	if err != nil {
 		return tools.Errorf("%v", err)
+	}
+	if moved != "" {
+		return tools.OK("The task moves to %s, a large worker, who continues from your work. End your turn.", moved)
 	}
 	return tools.OK("task marked blocked; the human has been notified. End your turn.")
 }

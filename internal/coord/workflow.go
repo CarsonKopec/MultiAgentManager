@@ -16,19 +16,19 @@ import (
 // ---- planning -----------------------------------------------------------
 
 // SubmitPlan records a proposed plan and requests approval when required.
-// With several developers, parts split the work: each becomes an
-// implementation task built in parallel.
+// With several workers, parts split the work: each becomes an
+// implementation task built in parallel by a worker of the part's size.
 func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria []string, parts []planPart) tools.Result {
 	var res tools.Result
 	if len(parts) == 1 {
 		parts = nil // one part is the whole plan
 	}
 	if len(parts) > 0 && !c.parallel() {
-		return tools.Errorf("this team has one developer, so the plan cannot be split into parts; submit it without parts")
+		return tools.Errorf("this team has one worker, so the plan cannot be split into parts; submit it without parts")
 	}
 	for i, p := range parts {
-		if strings.TrimSpace(p.Title) == "" || strings.TrimSpace(p.Description) == "" {
-			return tools.Errorf("part %d needs a title and a description", i+1)
+		if err := c.checkPart(caller.Agent.Name, i, p); err != nil {
+			return tools.Errorf("%v", err)
 		}
 	}
 	if len(parts) > 12 {
@@ -81,7 +81,7 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 		if err := t.approvePlan(task, p, "policy"); err != nil {
 			return err
 		}
-		res = tools.OK("Plan v%d recorded and approved by policy. Implementation is assigned to the developers. End your turn now.", v)
+		res = tools.OK("Plan v%d recorded and approved by policy. Implementation is assigned to the workers. End your turn now.", v)
 		return nil
 	})
 	if err != nil {
@@ -91,8 +91,9 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 }
 
 // approvePlan marks the plan approved, completes planning and creates the
-// implementation task owned by the developer: one task per part, spread
-// over the developers, when the plan is split.
+// implementation task owned by a worker: one task per part when the plan is
+// split, each given to a worker of the part's size from the supervisor's
+// group first, then the shared workers.
 func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) error {
 	if err := t.SetPlanStatus(t.c.RunID, p.Version, "approved"); err != nil {
 		return err
@@ -102,9 +103,9 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 		return err
 	}
 	t.Emit(model.EvPlanApproved, planTask.ID, "", actor, fmt.Sprintf("plan v%d approved by %s", p.Version, actor), map[string]any{"version": p.Version})
-	devNames := t.c.Cfg.AgentsByRole("developer")
-	if len(devNames) == 0 {
-		return errors.New("no developer configured")
+	supervisor := t.agentName(planTask.OwnerAgentID)
+	if len(t.c.Cfg.WorkersFor(supervisor)) == 0 {
+		return errors.New("no worker configured")
 	}
 	title := strings.TrimPrefix(planTask.Title, "Plan: ")
 	parts := []planPart{{Title: title}}
@@ -119,7 +120,7 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 	}
 	var all []made
 	for i, part := range parts {
-		dev, err := t.leastBusy(devNames, model.KindImplement)
+		dev, err := t.pickWorker(supervisor, part.Size, part.Worker)
 		if err != nil {
 			return err
 		}
@@ -131,7 +132,7 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 			Title: "Implement: " + title, Description: planTask.Description, State: model.TaskQueued, OwnerAgentID: dev.ID, PlanVersion: p.Version}
 		if len(parts) > 1 {
 			impl.Title = fmt.Sprintf("Implement: %s (part %d of %d)", part.Title, i+1, len(parts))
-			impl.Description = fmt.Sprintf("Part %d of %d of the approved plan: %s\n\n%s\n\nBuild only this part; the other parts are built at the same time by other developers in their own copies (see \"Parts\" in the plan). The original request:\n\n%s",
+			impl.Description = fmt.Sprintf("Part %d of %d of the approved plan: %s\n\n%s\n\nBuild only this part; the other parts are built at the same time by other workers in their own copies (see \"Parts\" in the plan). The original request:\n\n%s",
 				i+1, len(parts), part.Title, part.Description, planTask.Description)
 		}
 		if err := t.InsertTask(impl); err != nil {
@@ -143,7 +144,7 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 		t.Emit(model.EvTaskCreated, impl.ID, dev.ID, actor, fmt.Sprintf("#%d implement created for %s", seq, dev.Name), impl)
 		all = append(all, made{impl, dev})
 	}
-	planner := t.agentName(planTask.OwnerAgentID)
+	planner := supervisor
 	for i, m := range all {
 		body := fmt.Sprintf("Plan v%d approved by %s. You own the implementation.\n\n%s", p.Version, actor, p.Summary)
 		key := fmt.Sprintf("plan-approved-%d", p.Version)
@@ -154,7 +155,7 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 					others = append(others, fmt.Sprintf("part %d (%s) by %s, task #%d", j+1, parts[j].Title, o.dev.Name, o.task.Seq))
 				}
 			}
-			body = fmt.Sprintf("Plan v%d approved by %s. You own part %d of %d: %s.\n\n%s\n\nThe other parts are built at the same time: %s. Each part is reviewed and merged into the run branch on its own; if yours depends on another part's interface, agree on it with that developer by message rather than building their part.",
+			body = fmt.Sprintf("Plan v%d approved by %s. You own part %d of %d: %s.\n\n%s\n\nThe other parts are built at the same time: %s. Each part is reviewed and merged into the run branch on its own; if yours depends on another part's interface, agree on it with that worker by message rather than building their part.",
 				p.Version, actor, i+1, len(all), parts[i].Title, p.Summary, strings.Join(others, "; "))
 			key = fmt.Sprintf("plan-approved-%d-part-%d", p.Version, i+1)
 		}
@@ -196,6 +197,11 @@ func (t *Txn) afterTaskTerminal() error {
 	}
 	if run.Status.Terminal() {
 		return nil
+	}
+	// The supervisor checks its plan's combined result before the run
+	// finishes or publishes.
+	if started, err := t.startChecks(tasks, run); err != nil || started {
+		return err
 	}
 	if completedImpl == 0 {
 		allCancelled := true

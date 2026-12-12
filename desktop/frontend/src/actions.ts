@@ -51,7 +51,7 @@ export async function reject(ctx: Ctx, run: string, approvalId: string): Promise
     title: a.kind === "ci_fix" ? "Leave the CI failure unfixed" : `Reject: ${approvalLabel(a)}`,
     prompt:
       a.kind === "plan"
-        ? "What should the planner change? The agent sees this note."
+        ? "What should the supervisor change? The agent sees this note."
         : a.kind === "ci_fix"
           ? "The run finishes with CI failing. Add a note for the record (optional)."
           : "Why? The agent sees this note.",

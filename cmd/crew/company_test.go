@@ -16,7 +16,7 @@ import (
 )
 
 // Every preset is a valid team file, and the company preset wires the
-// operations agent, two named planners and two jobs.
+// operations agent, two named supervisors and two jobs.
 func TestPresetsParse(t *testing.T) {
 	for name, body := range presets {
 		if name == "grok-ollama" || name == "local" {
@@ -33,10 +33,10 @@ func TestPresetsParse(t *testing.T) {
 	if team.Workflow.HumanQuestionAgent != "operations" || *team.Workflow.ApprovePlan {
 		t.Errorf("workflow: %+v", team.Workflow)
 	}
-	if len(team.Automations) != 2 || team.Automations["marketing"].Planner != "marketing-planner" || team.Automations["engineering"].Planner != "engineering-planner" {
+	if len(team.Automations) != 2 || team.Automations["marketing"].Lead() != "marketing-lead" || team.Automations["engineering"].Lead() != "engineering-lead" {
 		t.Errorf("automations: %+v", team.Automations)
 	}
-	for _, n := range []string{"operations", "engineering-planner", "marketing-planner", "developer", "reviewer"} {
+	for _, n := range []string{"operations", "engineering-lead", "marketing-lead", "worker", "reviewer"} {
 		if team.Agents[n] == nil {
 			t.Errorf("no agent %s", n)
 		}

@@ -120,7 +120,7 @@
 
   /** @param {HTMLElement} f */
   function removed(f) {
-    return !!f.closest(".server-card.removed");
+    return !!f.closest(".removable.removed");
   }
 
   /** @param {HTMLElement} f */
@@ -236,7 +236,7 @@
     }
     const changes = [];
     for (const [f, st] of dirty) {
-      if (!f.classList.contains("server-card") && removed(f)) {
+      if (!f.classList.contains("removable") && removed(f)) {
         continue;
       }
       changes.push({ path: pathOf(f), value: st.value });
@@ -257,8 +257,8 @@
     vscode.postMessage({ cmd: "save", changes, hash });
   }
 
-  /** Marks a server for removal, or takes the mark back. @param {HTMLElement} card */
-  function toggleServer(card) {
+  /** Marks a server or agent for removal, or takes the mark back. @param {HTMLElement} card */
+  function toggleRemoved(card) {
     const on = !card.classList.contains("removed");
     card.classList.toggle("removed", on);
     if (on) {
@@ -278,7 +278,7 @@
         }
       }
     }
-    const b = card.querySelector("[data-remove-server]");
+    const b = card.querySelector("[data-remove]");
     if (b) {
       b.textContent = on ? "Keep" : "Remove";
     }
@@ -483,12 +483,12 @@
     if (!t) {
       return;
     }
-    const rm = t.closest("[data-remove-server]");
+    const rm = t.closest("[data-remove]");
     if (rm) {
       e.preventDefault();
-      const card = rm.closest(".server-card");
+      const card = rm.closest(".removable");
       if (card instanceof HTMLElement) {
-        toggleServer(card);
+        toggleRemoved(card);
       }
       return;
     }
@@ -527,11 +527,11 @@
         showBanner(`Reloading discards ${dirty.size} unsaved change${dirty.size === 1 ? "" : "s"}.`, "warn", { label: "Discard and reload", cmd: "reload" });
         return;
       }
-      if (cmd.dataset.cmd === "addServer") {
-        // Unsaved edits are saved together with the new server.
+      if (cmd.dataset.cmd === "addServer" || cmd.dataset.cmd === "addAgent") {
+        // Unsaved edits are saved together with the new server or agent.
         const changes = collect();
         if (changes) {
-          vscode.postMessage({ cmd: "addServer", arg: cmd.dataset.arg, changes, hash });
+          vscode.postMessage({ cmd: cmd.dataset.cmd, arg: cmd.dataset.arg, changes, hash });
         }
         return;
       }

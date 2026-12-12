@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"crew/internal/config"
 	"crew/internal/docref"
 	"crew/internal/ids"
 	"crew/internal/model"
@@ -306,8 +307,8 @@ func (t *Txn) afterCI(st *model.CIStatus) error {
 	case cfg.OnFailure == "auto":
 		return t.createCIFix(st)
 	}
-	dev := "the developer"
-	if names := c.Cfg.AgentsByRole("developer"); len(names) > 0 {
+	dev := "a worker"
+	if names := c.Cfg.AgentsByRole(config.RoleWorker); len(names) > 0 {
 		dev = names[0]
 	}
 	taskID := ""
@@ -324,13 +325,13 @@ func (t *Txn) afterCI(st *model.CIStatus) error {
 	return t.SetRunStatus(c.RunID, run.Status, why+"; waiting for your decision")
 }
 
-// createCIFix gives the developer a task to fix a CI failure on the pull
+// createCIFix gives a worker a task to fix a CI failure on the pull
 // request, with the failure and the log attached.
 func (t *Txn) createCIFix(st *model.CIStatus) error {
 	c := t.c
-	names := c.Cfg.AgentsByRole("developer")
+	names := c.Cfg.AgentsByRole(config.RoleWorker)
 	if len(names) == 0 {
-		return errors.New("no developer configured")
+		return errors.New("no worker configured")
 	}
 	dev, err := t.GetAgentByName(c.RunID, names[0])
 	if err != nil {

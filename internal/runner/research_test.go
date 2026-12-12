@@ -77,7 +77,8 @@ func TestResearcherAnswersThePlanner(t *testing.T) {
 			}
 		}
 	}
-	if planner != 2 || researcher != 1 {
+	// Planning before and after the research, then the check of the work.
+	if planner != 3 || researcher != 1 {
 		t.Errorf("planner owner turns %d, researcher turns %d", planner, researcher)
 	}
 	answered := false
@@ -105,7 +106,7 @@ func TestNoResearcherHidesTheTool(t *testing.T) {
 			t.Errorf("planner is offered %s with no researcher on the team", d.Name)
 		}
 	}
-	if !strings.Contains(h.r.C.SystemPrompt(planner, false), "Your job as planner") || strings.Contains(h.r.C.SystemPrompt(planner, false), "request_research") {
+	if !strings.Contains(h.r.C.SystemPrompt(planner, false), "Your job as supervisor") || strings.Contains(h.r.C.SystemPrompt(planner, false), "request_research") {
 		t.Error("the planner's instructions mention research with no researcher")
 	}
 }

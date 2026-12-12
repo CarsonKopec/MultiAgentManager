@@ -69,7 +69,7 @@ agents:
 	if err == nil {
 		t.Fatal("expected errors")
 	}
-	for _, want := range []string{"placeholder", "developer role requires the develop profile", "only developer agents may use the develop profile"} {
+	for _, want := range []string{"placeholder", "worker role requires the develop profile", "only workers may use the develop profile"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in:\n%v", want, err)
 		}

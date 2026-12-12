@@ -236,6 +236,13 @@ func scanAgent(sc interface{ Scan(...any) error }) (*model.Agent, error) {
 		return nil, ErrNotFound
 	}
 	a.CostKnown = ck == 1
+	// Runs recorded before the roles were renamed keep the old names.
+	switch a.Role {
+	case "planner":
+		a.Role = "supervisor"
+	case "developer":
+		a.Role = "worker"
+	}
 	return &a, err
 }
 

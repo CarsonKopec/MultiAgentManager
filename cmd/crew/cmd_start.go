@@ -329,10 +329,11 @@ func attach(runID string) error {
 // ---- home ---------------------------------------------------------------
 
 var presetInfo = []tui.Preset{
-	{Name: "claude", Description: "Claude Code in every role (add more reviewers for a panel)"},
-	{Name: "mixed", Description: "Claude plans, Codex develops, Gemini CLI reviews"},
+	{Name: "claude", Description: "Claude Code in every role: a supervisor, a worker and a reviewer"},
+	{Name: "supervised", Description: "Claude: a supervisor, two large workers and a small one build in parallel, then the supervisor checks the result"},
+	{Name: "mixed", Description: "Claude supervises, Codex builds, Gemini CLI reviews"},
 	{Name: "antigravity", Description: "Google Antigravity CLI (agy) in every role"},
-	{Name: "grok-ollama", Description: "Grok plans through xAI; local Ollama models develop and review"},
+	{Name: "grok-ollama", Description: "Grok supervises through xAI; local Ollama models build and review"},
 	{Name: "local", Description: "Ollama only: nothing leaves this machine"},
 	{Name: "company", Description: "Claude runs recurring marketing and engineering jobs; an operations agent answers routine questions"},
 	{Name: "mock", Description: "scripted agents: try the workflow with no credentials"},

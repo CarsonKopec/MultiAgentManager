@@ -19,12 +19,13 @@
       "additionalProperties": false,
       "properties": {
         "approve_plan": { "type": "boolean", "default": true },
-        "answer_questions": { "type": "boolean", "default": true, "description": "The planner answers questions (information, analysis, advice) itself; a reviewer checks the answer once and their findings are added as notes, with no revision round." },
-        "human_question_agent": { "type": "string", "description": "Name of a planner agent (plan profile) that answers the questions agents would put to the human. It can send a question back to the human with escalate. Empty: questions go to the human." },
+        "answer_questions": { "type": "boolean", "default": true, "description": "The supervisor answers questions (information, analysis, advice) itself; a reviewer checks the answer once and their findings are added as notes, with no revision round." },
+        "human_question_agent": { "type": "string", "description": "Name of a supervisor (plan profile) that answers the questions agents would put to the human. It can send a question back to the human with escalate. Empty: questions go to the human." },
         "draft_pull_request": { "type": "boolean", "default": false },
         "apply": { "enum": ["auto", "off"], "description": "auto: when a run completes, merge its approved work into the branch checked out in the repository, so the files are in your folder; off: leave it on the run's branch until you apply it (crew apply, or Apply on the run page). Default auto, or off with draft_pull_request." },
         "approve_publication": { "type": "boolean", "default": true },
         "require_checks": { "type": "boolean", "default": true, "description": "Completion requires a passing check on the final revision." },
+        "supervisor_check": { "type": "boolean", "default": true, "description": "Once a plan's parts are built, reviewed and merged, its supervisor checks the combined result: it accepts the work or sends follow-up parts to the workers (limits.max_followup_rounds)." },
         "checks": { "type": "array", "items": { "type": "string" }, "description": "Commands the coordinator runs against every candidate revision." },
         "review_quorum": { "enum": ["all", "majority", "any"], "default": "all", "description": "With several reviewer agents, how many submitted verdicts must approve." },
         "ci": {
@@ -70,6 +71,7 @@
         "max_turn_minutes": { "$ref": "#/$defs/limit", "default": 30 },
         "max_steps_per_turn": { "$ref": "#/$defs/limit", "default": 60 },
         "max_idle_turns": { "$ref": "#/$defs/limit", "default": 3 },
+        "max_followup_rounds": { "$ref": "#/$defs/limit", "default": 2, "description": "How many times a supervisor's check of the combined result can send follow-up parts to the workers." },
         "max_cost_usd": { "anyOf": [{ "type": "number", "minimum": 0 }, { "$ref": "#/$defs/no_limit" }], "description": "Stop when the run's known cost passes this; no cost limit unless set." }
       }
     },
@@ -118,7 +120,8 @@
       "properties": {
         "task": { "type": "string", "minLength": 1, "description": "The task description for each run; @path attaches a file from the repository." },
         "interval_minutes": { "type": "integer", "minimum": 1, "maximum": 5256000, "description": "Minutes between runs of this job." },
-        "planner": { "type": "string", "description": "Planner agent (plan profile) that plans this job's runs; default: the first such planner that does not answer the human's questions." }
+        "supervisor": { "type": "string", "description": "Supervisor (plan profile) that plans this job's runs; default: the first such supervisor that does not answer the human's questions." },
+        "planner": { "type": "string", "description": "The old name of supervisor." }
       }
     },
     "mcp_server": {
@@ -150,17 +153,19 @@
       "additionalProperties": false,
       "required": ["backend"],
       "properties": {
-        "role": { "enum": ["planner", "developer", "reviewer", "researcher"], "description": "Defaults to the agent's name when that is a role. A researcher investigates on request and never edits." },
+        "role": { "enum": ["supervisor", "worker", "reviewer", "researcher", "planner", "developer"], "description": "Defaults to the agent's name when that is a role. A supervisor plans each request, assigns its parts to workers and checks the combined result; workers build; a researcher investigates on request and never edits. planner and developer are the old names of supervisor and worker." },
+        "size": { "enum": ["large", "small"], "default": "large", "description": "Workers only. Small workers take contained parts (tests, docs, small fixes) and hand a part they get stuck on to a large worker." },
+        "supervisor": { "type": "string", "description": "Workers only: the supervisor whose group the worker belongs to. Workers with no supervisor are shared by every supervisor." },
         "backend": { "enum": ["claude-code", "codex", "gemini-cli", "antigravity", "grok", "ollama", "coderabbit", "mock"] },
         "model": { "type": "string" },
         "effort": { "enum": ["low", "medium", "high", "xhigh", "max", "ultra"], "description": "Reasoning effort (claude-code, codex, antigravity; ultra is codex only)." },
         "endpoint": { "type": "string", "format": "uri" },
         "api_key_env": { "type": "string", "description": "Secret reference. Never a key value." },
-        "permissions": { "enum": ["plan", "develop", "review", "research"], "description": "Defaults from the role: planner plan, developer develop, reviewer review, researcher research." },
+        "permissions": { "enum": ["plan", "develop", "review", "research"], "description": "Defaults from the role: supervisor plan, worker develop, reviewer review, researcher research." },
         "instructions": { "type": "string" },
         "options": { "type": "object" },
         "context_tokens": { "type": "integer", "minimum": 2048 },
-        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once", "parts", "parts-conflict", "research", "escalate", "silent", "fail-inbox", "brief", "release"] },
+        "script": { "enum": ["default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once", "parts", "parts-conflict", "research", "escalate", "silent", "fail-inbox", "brief", "release", "followup", "stuck", "sized"] },
         "max_turn_minutes": { "$ref": "#/$defs/limit", "description": "Overrides limits.max_turn_minutes for this agent (coderabbit defaults to 45); unlimited for no limit." }
       }
     }

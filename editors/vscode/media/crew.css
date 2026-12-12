@@ -480,7 +480,9 @@ code {
   font-weight: 700;
 }
 
+.avatar.role-supervisor,
 .avatar.role-planner { --tone: var(--vscode-charts-purple, #b180d7); }
+.avatar.role-worker,
 .avatar.role-developer { --tone: var(--active); }
 .avatar.role-reviewer { --tone: var(--vscode-charts-orange, #d18616); }
 
@@ -860,7 +862,8 @@ textarea:focus {
   --tone: var(--vscode-charts-green, #89d185);
 }
 
-.server-card .agent-head {
+.server-card .agent-head,
+.agent-card.removable .agent-head {
   flex-wrap: wrap;
 }
 
@@ -959,17 +962,18 @@ textarea:focus {
   }
 }
 
-.server-card.removed {
+.removable.removed {
   border-style: dashed;
   border-color: color-mix(in srgb, var(--bad) 55%, var(--border));
 }
 
-.server-card.removed .removed-note {
+.removable.removed .removed-note {
   display: block;
 }
 
-.server-card.removed .server-fields,
-.server-card.removed .target {
+.removable.removed .server-fields,
+.removable.removed .card-fields,
+.removable.removed .target {
   opacity: 0.4;
   pointer-events: none;
 }

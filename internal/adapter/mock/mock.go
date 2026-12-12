@@ -48,6 +48,7 @@ var (
 	reCommitLine = regexp.MustCompile(`^\w+ \d{4}-\d{2}-\d{2} `)
 	reCIFix      = regexp.MustCompile(`CI failed on the published pull request \S+ at commit \S+ \(attempt (\d+)\)`)
 	rePart       = regexp.MustCompile(`Part (\d+) of (\d+) of the approved plan: ([^\n]*)`)
+	reFollowup   = regexp.MustCompile(`Follow-up from \S+'s check of the combined work: ([^\n]*)`)
 )
 
 // limitedOnce records the runs whose agent already hit its scripted usage
@@ -171,7 +172,26 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		return res, ctx.Err()
 	}
 	switch req.Role {
-	case "planner":
+	case config.RoleSupervisor, config.RolePlanner:
+		if strings.Contains(req.Prompt, "] Check: ") {
+			// A check of the combined work: the followup script sends one
+			// follow-up part the first time, then accepts.
+			if script == "followup" && !strings.Contains(req.Prompt, "(follow-up)") {
+				if out, ok := t.call("request_followup", map[string]any{"summary": "The change has no follow-up note yet.",
+					"parts": []map[string]any{{"title": "Add FOLLOWUP.md", "description": "Create FOLLOWUP.md noting what the check found.", "size": "small"}}}); ok {
+					t.say("Follow-up sent.")
+				} else {
+					t.say("Follow-up not sent: %s", out)
+				}
+				break
+			}
+			if out, ok := t.call("accept_work", map[string]any{"summary": "Read the combined change; every part is there and they fit together."}); ok {
+				t.say("Work accepted.")
+			} else {
+				t.say("Not accepted: %s", out)
+			}
+			break
+		}
 		if script == "brief" {
 			t.say("Reading recent repository changes for the brief.")
 			t.call("list_files", map[string]any{"max": 50})
@@ -227,11 +247,15 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		}
 		t.say("Reviewing the repository layout before planning.")
 		t.call("list_files", map[string]any{"max": 50})
-		if script == "parts" || script == "parts-conflict" {
-			// Two parts for two developers; parts-conflict has both edit
-			// SHARED.md, so the part merged second conflicts.
+		if script == "parts" || script == "parts-conflict" || script == "sized" {
+			// Two parts for two workers; parts-conflict has both edit
+			// SHARED.md, so the part merged second conflicts; sized asks for
+			// a large worker for the first part and a small one for the second.
 			second := map[string]any{"title": "Write PART_2.md", "description": "Create PART_2.md describing the second half of the goal."}
 			first := map[string]any{"title": "Write PART_1.md", "description": "Create PART_1.md describing the first half of the goal."}
+			if script == "sized" {
+				first["size"], second["size"] = "large", "small"
+			}
 			if script == "parts-conflict" {
 				first = map[string]any{"title": "Write the shared file (one side)", "description": "Create SHARED.md with this part's text."}
 				second = map[string]any{"title": "Write the shared file (other side)", "description": "Create SHARED.md with this part's text."}
@@ -260,7 +284,7 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		if ok {
 			t.say("Plan submitted.")
 		}
-	case "developer":
+	case config.RoleWorker, config.RoleDeveloper:
 		answer := ""
 		if r := reReply.FindStringSubmatch(req.Prompt); r != nil {
 			answer = strings.TrimSpace(r[1])
@@ -287,6 +311,23 @@ func (m *Mock) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.Tu
 		rev := 0
 		if r := reRevision.FindStringSubmatch(req.Prompt); r != nil {
 			fmt.Sscanf(r[1], "%d", &rev)
+		}
+		if f := reFollowup.FindStringSubmatch(req.Prompt); f != nil {
+			t.call("write_file", map[string]any{"path": "FOLLOWUP.md", "content": fmt.Sprintf("# Follow-up\n\n%s\n", f[1])})
+			t.call("run_check", map[string]any{"command": "git status --short"})
+			if out, ok := t.call("submit_for_review", map[string]any{"summary": "Added FOLLOWUP.md."}); ok {
+				t.say("Submitted the follow-up for review.")
+			} else {
+				t.say("Not submitted: %s", out)
+			}
+			break
+		}
+		if script == "stuck" && req.Purpose != "inbox" {
+			// A small worker that cannot do its part.
+			if out, ok := t.call("report_blocked", map[string]any{"reason": "this part is beyond me"}); ok {
+				t.say("Reported a blocker: %s", out)
+			}
+			break
 		}
 		if p := rePart.FindStringSubmatch(req.Prompt); p != nil {
 			// A part of a split plan, built in this developer's own copy.

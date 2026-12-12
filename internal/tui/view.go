@@ -792,7 +792,7 @@ func msgStyle(t model.MessageType) lipgloss.Style {
 
 func (m *Model) renderPlan(w int) string {
 	if len(m.snap.Plans) == 0 {
-		return sDim.Render("No plan yet. The planner proposes one; it appears here and in the input queue (i) for approval.")
+		return sDim.Render("No plan yet. The supervisor proposes one; it appears here and in the input queue (i) for approval.")
 	}
 	var b strings.Builder
 	latest := m.snap.Plans[len(m.snap.Plans)-1]

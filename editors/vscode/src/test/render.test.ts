@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { COMPOSER, applyCard, ciCard, composerData, envSection, esc, runPage, teamPage } from "../html";
-import { AgentEvent, Snapshot, Task, TeamInfo, ciCounts, ciMark, currentStage, groupByStage, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
+import { AgentEvent, Snapshot, Task, TeamInfo, agentChanges, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
 function task(seq: number, kind: Task["kind"], state: Task["state"], extra: Partial<Task> = {}): Task {
@@ -55,12 +55,12 @@ function snap(tasks: Task[]): Snapshot {
 }
 
 test("tasks group by stage in pipeline order", () => {
-  const ts = [task(3, "review", "queued"), task(1, "plan", "completed"), task(2, "implement", "running", { revision: 2 }), task(4, "general", "queued")];
+  const ts = [task(3, "review", "queued"), task(1, "plan", "completed"), task(2, "implement", "running", { revision: 2 }), task(5, "check", "queued"), task(4, "general", "queued")];
   const g = groupByStage(ts);
-  assert.deepEqual([...g.keys()], ["Plan", "Build", "Review", "Other"]);
+  assert.deepEqual([...g.keys()], ["Plan", "Build", "Review", "Check", "Other"]);
   assert.equal(stageState(g.get("Plan")!), "done");
   assert.equal(stageState(g.get("Build")!), "active");
-  assert.equal(pipeline(snap(ts)), "Plan ✓ done › Build ● active rev 2 › Review ○ queued › Other ○ queued › Result running");
+  assert.equal(pipeline(snap(ts)), "Plan ✓ done › Build ● active rev 2 › Review ○ queued › Check ○ queued › Other ○ queued › Result running");
 });
 
 test("task titles drop a kind prefix", () => {
@@ -154,7 +154,7 @@ test("the run dashboard escapes text and offers the decisions", () => {
   const html = runPage(ciSnap(), { live: true, now: Date.parse("2026-12-01T10:05:00Z") });
   assert.ok(!html.includes("<img"), "the goal is escaped");
   assert.ok(html.includes("Fix &lt;img src=x onerror=&quot;alert(1)&quot;&gt; handling"));
-  assert.match(html, /data-cmd="approve" data-arg="ap1">Send to developer</);
+  assert.match(html, /data-cmd="approve" data-arg="ap1">Send to a worker</);
   assert.match(html, /data-cmd="reject" data-arg="ap1">Leave it</);
   assert.match(html, /data-cmd="openUrl" data-arg="https:\/\/github.com\/example\/repo\/actions\/runs\/2"/);
   assert.match(html, /data-cmd="openFile" data-arg="a.go:3"/);
@@ -271,7 +271,7 @@ test("the Tools section edits MCP servers by kind", () => {
   }
   assert.ok(html.indexOf('data-server="github"') < html.indexOf('data-server="jenkins"'), "servers in name order");
   assert.match(html, /data-cmd="listTools" data-arg="jenkins"/);
-  assert.match(html, /data-server="jenkins"[^>]*>[\s\S]*?data-remove-server/);
+  assert.match(html, /data-server="jenkins"[^>]*>[\s\S]*?data-remove[ >]/);
 
   // An HTTP server gets URL, basic auth and headers; a command server gets command, args and env.
   assert.match(field("mcp_servers", "jenkins", "url"), /value="https:\/\/ci\.example\.org\/mcp-server\/mcp"/);
@@ -423,4 +423,72 @@ test("the Environment section lists the team's variables and saved keys, never v
 
   assert.match(envSection(null), /The team reads no keys or tokens yet/);
   assert.match(envSection({ keychain: "k", keys: [], problem: "the list of saved keys is damaged" }), /env-problem">the list of saved keys is damaged/);
+});
+
+test("workers get a size and a supervisor; agents can be added and removed", () => {
+  const info = teamInfo();
+  info.choices.sizes = ["large", "small"];
+  info.team!.agents = {
+    lead: { role: "supervisor", backend: "claude-code", model: "opus" },
+    "web-lead": { role: "supervisor", backend: "claude-code" },
+    worker: { role: "worker", backend: "claude-code", model: "sonnet", size: "large" },
+    helper: { role: "worker", backend: "claude-code", model: "haiku", size: "small", supervisor: "web-lead" },
+    reviewer: { role: "reviewer", backend: "claude-code" },
+  };
+  info.team!.agent_order = ["lead", "web-lead", "worker", "helper", "reviewer"];
+  const html = teamPage(info);
+  const field = (...path: string[]) => {
+    const i = html.indexOf(`data-path="${esc(JSON.stringify(path))}"`);
+    assert.ok(i >= 0, `no field ${path.join(".")}`);
+    return html.slice(html.lastIndexOf("<div", i), html.indexOf('<p class="error-text">', i));
+  };
+  assert.match(field("agents", "helper", "size"), /value="small" selected/);
+  assert.match(field("agents", "helper", "supervisor"), /value="web-lead" selected/);
+  assert.match(field("agents", "worker", "supervisor"), /<option value="">shared<\/option>/);
+  assert.match(field("agents", "worker", "supervisor"), /value="lead"/);
+  assert.doesNotMatch(field("agents", "worker", "supervisor"), /value="reviewer"/, "only supervisors lead a group");
+  assert.equal(html.indexOf('data-path="[&quot;agents&quot;,&quot;lead&quot;,&quot;size&quot;]"'), -1, "supervisors have no size");
+  assert.match(html, /<b>helper<\/b><span class="muted">small worker<\/span><span class="pill small tone-none">in web-lead&#39;s group<\/span>/);
+  assert.match(html, /<b>worker<\/b><span class="muted">large worker<\/span><span class="pill small tone-none">shared<\/span>/);
+  assert.match(html, /data-agent="helper" data-path="[^"]+">[\s\S]*?data-remove[ >]/);
+  for (const arg of ["supervisor", "worker", "worker:small", "reviewer", "researcher"]) {
+    assert.ok(html.includes(`data-cmd="addAgent" data-arg="${arg}"`), `add ${arg}`);
+  }
+  assert.ok(html.includes('data-path="[&quot;workflow&quot;,&quot;supervisor_check&quot;]"'));
+  assert.ok(html.includes('data-path="[&quot;limits&quot;,&quot;max_followup_rounds&quot;]"'));
+});
+
+test("a new agent is named after its role and copies a teammate's backend", () => {
+  assert.equal(newAgentName("worker", undefined, ["supervisor", "reviewer"]), "worker");
+  assert.equal(newAgentName("worker", undefined, ["worker", "worker-2"]), "worker-3");
+  assert.equal(newAgentName("worker", "small", ["worker"]), "helper");
+  assert.equal(agentNameProblem("human", []), "human is reserved for you");
+  assert.match(agentNameProblem("my agent", []), /letters, digits/);
+  assert.match(agentNameProblem("worker", ["worker"]), /already has/);
+  assert.equal(agentNameProblem("worker-2", ["worker"]), "");
+
+  const team = teamInfo().team!;
+  team.agents = {
+    lead: { role: "supervisor", backend: "claude-code", model: "opus", effort: "high" },
+    builder: { role: "worker", backend: "ollama", model: "qwen", endpoint: "http://127.0.0.1:11434", size: "large" },
+    rabbit: { role: "reviewer", backend: "coderabbit" },
+  };
+  team.agent_order = ["lead", "builder", "rabbit"];
+  const asMap = (cs: { path: string[]; value: unknown }[]) => Object.fromEntries(cs.map((c) => [c.path.join("."), c.value]));
+  assert.deepEqual(asMap(agentChanges("worker-2", "worker", undefined, team)), {
+    "agents.worker-2.role": "worker",
+    "agents.worker-2.backend": "ollama",
+    "agents.worker-2.model": "qwen",
+    "agents.worker-2.endpoint": "http://127.0.0.1:11434",
+    "agents.worker-2.size": "large",
+  });
+  // No small worker yet: the large worker's backend, which is not Claude, so its model stays.
+  assert.equal(asMap(agentChanges("helper", "worker", "small", team))["agents.helper.size"], "small");
+  assert.equal(asMap(agentChanges("lead-2", "supervisor", undefined, team))["agents.lead-2.effort"], "high");
+  // A small Claude worker with no small teammate gets haiku; CodeRabbit is never copied to a non-reviewer.
+  team.agents.builder = { role: "worker", backend: "claude-code", model: "sonnet" };
+  assert.equal(asMap(agentChanges("helper", "worker", "small", team))["agents.helper.model"], "haiku");
+  team.agents = { rabbit: { role: "reviewer", backend: "coderabbit" } };
+  team.agent_order = ["rabbit"];
+  assert.equal(asMap(agentChanges("worker", "worker", undefined, team))["agents.worker.backend"], "claude-code");
 });

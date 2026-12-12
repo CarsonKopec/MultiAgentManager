@@ -201,7 +201,7 @@ function decisions(s: Snapshot, now: number): string {
 function approvalRow(s: Snapshot, a: Approval, now: number): string {
   const kind = a.kind === "plan" ? "Plan approval" : a.kind === "publish" ? "Publish" : a.kind === "ci_fix" ? "CI failed" : "Tool approval";
   const more = a.kind === "plan" ? button("Show plan", "plan", { kind: "ghost" }) : a.kind === "ci_fix" && s.ci ? button("Checks", "openUrl", { arg: s.ci.pr_url, kind: "ghost" }) : button("Details", "approval", { arg: a.id, kind: "ghost" });
-  const yes = a.kind === "ci_fix" ? "Send to developer" : "Approve";
+  const yes = a.kind === "ci_fix" ? "Send to a worker" : "Approve";
   const no = a.kind === "ci_fix" ? "Leave it" : "Reject…";
   return `<div class="decision">
     <span class="decision-kind tone-warn">${esc(kind)}</span>
@@ -380,7 +380,7 @@ function meter(label: string, value: number, max: number, shown: string): string
   return `<div class="meter"><span class="meter-label">${esc(label)}</span><span class="meter-value">${esc(shown)} <span class="muted">/ ${esc(maxShown)}</span></span><span class="bar"><span class="fill tone-${tone}" style="width:${pct}%"></span></span></div>`;
 }
 
-const ROLE_SYM: Record<string, string> = { planner: "◇", developer: "⌘", reviewer: "◎", researcher: "⌕" };
+const ROLE_SYM: Record<string, string> = { supervisor: "◇", worker: "⌘", planner: "◇", developer: "⌘", reviewer: "◎", researcher: "⌕" };
 
 /** The symbol on an agent's avatar. */
 export function agentSym(a: Pick<Agent, "name" | "role">): string {
@@ -421,6 +421,8 @@ interface Field {
   choices?: string[];
   /** Whether an empty choice ("default") is offered. */
   blank?: boolean;
+  /** What the empty choice reads, when not "default". */
+  blankLabel?: string;
   min?: number;
   placeholder?: string;
   /** Agent fields shown only for some backends. */
@@ -456,8 +458,9 @@ function teamSections(info: TeamInfo): Section[] {
       title: "Workflow",
       fields: [
         { path: ["workflow", "approve_plan"], label: "Approve plans", kind: "bool", help: "Ask you to approve the plan before building starts." },
-        { path: ["workflow", "answer_questions"], label: "Answer questions directly", kind: "bool", help: "The planner answers questions itself; a reviewer checks the answer once and adds notes instead of asking for revisions." },
-        { path: ["workflow", "human_question_agent"], label: "Agent that answers questions", kind: "text", placeholder: "none: questions go to you", help: "Name of a planner agent that answers the questions agents would ask you. It can send one back to you when it cannot decide." },
+        { path: ["workflow", "supervisor_check"], label: "Supervisor checks the result", kind: "bool", help: "Once every part is built, reviewed and merged, the supervisor checks the combined work: it accepts it, or sends follow-up parts to the workers." },
+        { path: ["workflow", "answer_questions"], label: "Answer questions directly", kind: "bool", help: "The supervisor answers questions itself; a reviewer checks the answer once and adds notes instead of asking for revisions." },
+        { path: ["workflow", "human_question_agent"], label: "Agent that answers questions", kind: "text", placeholder: "none: questions go to you", help: "Name of a supervisor that answers the questions agents would ask you. It can send one back to you when it cannot decide." },
         { path: ["workflow", "checks"], label: "Checks", kind: "list", help: "Commands every candidate must pass, one per line (for example go test ./...)." },
         { path: ["workflow", "require_checks"], label: "Require passing checks", kind: "bool", help: "Reviewers can approve only after the checks pass." },
         { path: ["workflow", "review_quorum"], label: "Review quorum", kind: "enum", choices: c.review_quorum, help: "With several reviewers: how many must approve." },
@@ -472,7 +475,7 @@ function teamSections(info: TeamInfo): Section[] {
       note: "Used when crew opens a draft pull request.",
       fields: [
         { path: ["workflow", "ci", "watch"], label: "Watch CI", kind: "bool", help: "Keep the run open and follow the pull request's checks until they finish." },
-        { path: ["workflow", "ci", "on_failure"], label: "When CI fails", kind: "enum", choices: c.on_failure, help: "ask: you approve before the failure goes to the developer · auto: send it right away · off: finish the run." },
+        { path: ["workflow", "ci", "on_failure"], label: "When CI fails", kind: "enum", choices: c.on_failure, help: "ask: you approve before the failure goes to a worker · auto: send it right away · off: finish the run." },
         { path: ["workflow", "ci", "max_fix_attempts"], label: "Fix attempts", kind: "int", min: 1, unlimited: true, help: "CI fixes per run before crew stops trying." },
         { path: ["workflow", "ci", "required"], label: "Required checks", kind: "list", help: "Check names that decide the result, one per line. Empty means every check except skipped ones." },
         { path: ["workflow", "ci", "coderabbit"], label: "CodeRabbit on the pull request", kind: "enum", choices: c.coderabbit, help: "wait: treat the CodeRabbit app's review comments as findings · request: also ask for the review with @coderabbitai review." },
@@ -492,7 +495,8 @@ function teamSections(info: TeamInfo): Section[] {
         { path: ["limits", "max_cost_usd"], label: "Cost (USD)", kind: "number", min: 0, unlimited: true, placeholder: "no limit", help: "Stop when the run's known cost passes this. Empty means no limit." },
         { path: ["limits", "max_turn_minutes"], label: "Turn minutes", kind: "int", min: 1, unlimited: true, help: "Time one agent turn may take." },
         { path: ["limits", "max_steps_per_turn"], label: "Steps per turn", kind: "int", min: 1, unlimited: true, help: "Tool calls a local or API model may make in one turn." },
-        { path: ["limits", "max_idle_turns"], label: "Idle turns", kind: "int", min: 1, unlimited: true, help: "Turns without progress before an agent is stopped." },
+        { path: ["limits", "max_idle_turns"], label: "Idle turns", kind: "int", min: 1, unlimited: true, help: "Turns without progress before an agent is stopped (a small worker's part moves to a large worker instead)." },
+        { path: ["limits", "max_followup_rounds"], label: "Follow-up rounds", kind: "int", min: 1, unlimited: true, placeholder: "2", help: "How many times the supervisor's check can send work back to the workers." },
         { path: ["limits", "question_timeout_minutes"], label: "Question timeout (minutes)", kind: "int", min: 1, unlimited: true, help: "How long agents wait for your answer." },
       ],
     },
@@ -538,7 +542,15 @@ function agentFields(name: string, role: string, info: TeamInfo): Field[] {
   const effortBackends = Object.keys(c.effort ?? {});
   // CodeRabbit only reviews.
   const backends = role === "reviewer" ? c.backends : c.backends.filter((b) => b !== "coderabbit");
+  const worker: Field[] =
+    role === "worker"
+      ? [
+          { path: p("size"), label: "Size", kind: "enum", choices: c.sizes ?? ["large", "small"], help: "Large workers take the core of the work. Small workers take contained parts (tests, docs, small fixes); a part a small worker gets stuck on moves to a large worker." },
+          { path: p("supervisor"), label: "Supervisor", kind: "enum", blank: true, blankLabel: "shared", choices: supervisorsOf(info), help: "The supervisor whose group this worker is in. Shared workers work for every supervisor." },
+        ]
+      : [];
   return [
+    ...worker,
     { path: p("backend"), label: "Backend", kind: "enum", choices: backends, required: true },
     { path: p("model"), label: "Model", kind: "text", placeholder: "the backend's default", not: ["coderabbit"] },
     { path: p("effort"), label: "Reasoning effort", kind: "enum", blank: true, effort: true, only: effortBackends },
@@ -548,6 +560,13 @@ function agentFields(name: string, role: string, info: TeamInfo): Field[] {
     { path: p("api_key_env"), label: "API key variable", kind: "text", placeholder: "XAI_API_KEY", help: "The name of the environment variable that holds the key, never the key itself.", only: ["grok"] },
     { path: p("instructions"), label: "Instructions", kind: "textarea", placeholder: "Extra instructions for this agent" },
   ];
+}
+
+/** The team's supervisors, in team order. */
+function supervisorsOf(info: TeamInfo): string[] {
+  const team = info.team;
+  const order = team?.agent_order?.length ? team.agent_order : Object.keys(team?.agents ?? {});
+  return order.filter((n) => team?.agents?.[n]?.role === "supervisor");
 }
 
 function get(obj: unknown, path: string[]): unknown {
@@ -601,7 +620,7 @@ function fieldHtml(f: Field, team: Team, info: TeamInfo, backend?: string): stri
         choices = info.choices.effort?.[backend ?? ""] ?? [];
       }
       const cur = typeof value === "string" ? value : "";
-      const opts = [...(f.blank || !cur ? [`<option value="">${f.blank ? "default" : ""}</option>`] : []), ...choices.map((ch) => `<option${attrs({ value: ch, selected: ch === cur })}>${esc(ch)}</option>`)];
+      const opts = [...(f.blank || !cur ? [`<option value="">${f.blank ? esc(f.blankLabel ?? "default") : ""}</option>`] : []), ...choices.map((ch) => `<option${attrs({ value: ch, selected: ch === cur })}>${esc(ch)}</option>`)];
       if (cur && !choices.includes(cur)) {
         opts.push(`<option value="${esc(cur)}" selected>${esc(cur)}</option>`);
       }
@@ -742,10 +761,10 @@ function serverCard(name: string, s: MCPServer, team: Team, info: TeamInfo): str
   const kind = s.url ? "http" : "stdio";
   const target = s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
   const refs = serverEnvRefs(s);
-  return `<div class="agent-card server-card" data-server="${esc(name)}" data-path="${esc(JSON.stringify(["mcp_servers", name]))}">
+  return `<div class="agent-card server-card removable" data-server="${esc(name)}" data-path="${esc(JSON.stringify(["mcp_servers", name]))}">
     <div class="agent-head"><span class="avatar server">⚙</span><b>${esc(name)}</b><span class="pill small tone-none">${kind}</span><span class="grow"></span>
       <button class="btn ghost small" data-cmd="listTools" data-arg="${esc(name)}" title="Connect and list the server's tools with their policy (crew mcp)">List tools</button>
-      <button class="btn danger small" data-remove-server title="Remove this server from the team file">Remove</button></div>
+      <button class="btn danger small" data-remove title="Remove this server from the team file">Remove</button></div>
     <p class="muted small target" title="${esc(target)}">${esc(target)}</p>
     ${refs.length ? `<p class="muted small">Reads ${refStates(refs, info.env)}. Set their values under <button type="button" class="linkbtn" data-jump="env">Environment</button>.</p>` : ""}
     <p class="removed-note">Removed from the team file when you save.</p>
@@ -833,14 +852,28 @@ export function teamPage(info: TeamInfo): string {
     .filter((n) => team.agents?.[n])
     .map((n) => {
       const a = team.agents[n];
-      return `<div class="agent-card" data-agent="${esc(n)}">
-      <div class="agent-head"><span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? n.slice(0, 1).toUpperCase())}</span><b>${esc(n)}</b><span class="muted">${esc(a.role)}</span></div>
-      ${agentFields(n, a.role, info)
+      const kind = a.role === "worker" ? `${a.size === "small" ? "small" : "large"} worker` : a.role;
+      const lead = a.role === "worker" ? (a.supervisor ? `in ${a.supervisor}'s group` : "shared") : "";
+      return `<div class="agent-card removable" data-agent="${esc(n)}" data-path="${esc(JSON.stringify(["agents", n]))}">
+      <div class="agent-head"><span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? n.slice(0, 1).toUpperCase())}</span><b>${esc(n)}</b><span class="muted">${esc(kind)}</span>${lead ? `<span class="pill small tone-none">${esc(lead)}</span>` : ""}<span class="grow"></span>
+      <button class="btn danger small" data-remove title="Remove this agent from the team file">Remove</button></div>
+      <p class="removed-note">Removed from the team file when you save.</p>
+      <div class="card-fields">${agentFields(n, a.role, info)
         .map((f) => fieldHtml(f, team, info, a.backend))
-        .join("\n")}
+        .join("\n")}</div>
     </div>`;
     });
-  body.push(`<section class="card settings" id="agents"><h2>Agents <span class="count">${cards.length}</span></h2><div class="agents">${cards.join("\n")}</div></section>`);
+  const addAgent = [
+    button("Add supervisor…", "addAgent", { arg: "supervisor", kind: "secondary" }),
+    button("Add worker…", "addAgent", { arg: "worker", kind: "secondary" }),
+    button("Add small worker…", "addAgent", { arg: "worker:small", kind: "secondary" }),
+    button("Add reviewer…", "addAgent", { arg: "reviewer", kind: "ghost" }),
+    button("Add researcher…", "addAgent", { arg: "researcher", kind: "ghost" }),
+  ];
+  body.push(`<section class="card settings" id="agents"><h2>Agents <span class="count">${cards.length}</span></h2>
+  <p class="muted small">Supervisors plan each request, split it into parts for their workers and check the combined result. Workers build: large ones the core of the work, small ones contained parts, which move to a large worker when a small one gets stuck. A worker in a supervisor's group works for that supervisor; shared workers work for all of them.</p>
+  <div class="toolbar">${addAgent.join("")}</div>
+  <div class="agents">${cards.join("\n")}</div></section>`);
   body.push(toolsSection(team, info));
   body.push(envSection(info.env));
   for (const s of sections) {

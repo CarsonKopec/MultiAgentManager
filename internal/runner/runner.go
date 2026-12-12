@@ -412,9 +412,10 @@ func (r *Runner) schedule(ctx context.Context, run *model.Run) int {
 	return started
 }
 
-// workdirFor picks the workspace and access for a turn: developers write in
-// the run worktree (with several developers, in their part's own copy);
-// planners read a snapshot; reviewers read an isolated checkout of the
+// workdirFor picks the workspace and access for a turn: workers write in
+// the run worktree (with several workers, in their part's own copy);
+// supervisors read a snapshot (for a check, of the run branch with every
+// part merged); reviewers read an isolated checkout of the
 // exact candidate.
 func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, bool, error) {
 	a := ts.Agent
@@ -433,7 +434,7 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 		}
 	}
 	switch a.Role {
-	case config.RoleDeveloper:
+	case config.RoleWorker:
 		return r.C.WS.Worktree, false, nil
 	case config.RoleReviewer:
 		if task != nil && task.CandidateCommit != "" {

@@ -1,6 +1,6 @@
 # crew — a terminal for AI agent teams
 
-`crew` assigns software engineering work to a team of AI agents (planner, developer, reviewer) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Google Antigravity CLI (`agy`), Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request whose CI crew follows (a failure goes back to the developer). CodeRabbit can review as one of the team's reviewers or on the pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
+`crew` assigns software engineering work to a team of AI agents (supervisors, workers, reviewers) and lets you supervise it from one TUI. Teams can mix **Claude Code, Codex, Gemini CLI, Google Antigravity CLI (`agy`), Grok (xAI API) and local Ollama models**. A run takes a task or GitHub issue through an approved plan, implementation, review, checks bound to the exact commit, and an optional draft pull request whose CI crew follows (a failure goes back to a worker). CodeRabbit can review as one of the team's reviewers or on the pull request. Runs are durable: close the TUI and the runner keeps working; kill the runner and it reconciles on restart.
 
 This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go with Bubble Tea and SQLite, as the spec proposes.
 
@@ -28,13 +28,13 @@ A run whose runner stopped while it still had work (the process was killed, the 
 
 Write `@path` anywhere in a run description, a new task (`n`) or a message (`m`) to attach a file, for example `Build the importer described in @docs/spec.md`. Type `@` to get a file picker: it lists the files git does not ignore, Markdown first. Tab or Enter inserts the selected file. Use quotes for paths with spaces (`@"docs/my spec.md"`). The same syntax works on the command line: `crew run "Implement @docs/spec.md"`, `crew task <run> …` and `crew message <run> <agent> …`.
 
-crew stores a snapshot of each referenced file with the run. Agents can read it even when the file is uncommitted or outside the repository. Every agent sees the full text on its first turn for a task, then a one-line entry, and the `read_document` tool reads any attached document again. A file attached to a message reaches its recipient in full on their next turn. Limits: text files only, 512 KB each, 2 MB per request. An `@word` that names no file (such as `@developer`) is left as text, but a missing path such as `@docs/x.md` is an error, so typos are caught before anything starts.
+crew stores a snapshot of each referenced file with the run. Agents can read it even when the file is uncommitted or outside the repository. Every agent sees the full text on its first turn for a task, then a one-line entry, and the `read_document` tool reads any attached document again. A file attached to a message reaches its recipient in full on their next turn. Limits: text files only, 512 KB each, 2 MB per request. An `@word` that names no file (such as `@worker`) is left as text, but a missing path such as `@docs/x.md` is an error, so typos are caught before anything starts.
 
 ### Questions: answers and reports
 
-Not every request needs code changes. For a question like "How could this website be improved?", the planner answers it directly with `submit_answer` instead of writing a plan. No plan approval is needed and no developer turn runs. The answer is recorded on an empty commit, and a reviewer checks it once against the request and the code. There is no revision round: the reviewer's findings, or a request for changes, are added to the end of the answer under "Reviewer notes". The run then completes without trying to publish. To plan every request instead, set `workflow.answer_questions: false`.
+Not every request needs code changes. For a question like "How could this website be improved?", the supervisor answers it directly with `submit_answer` instead of writing a plan. No plan approval is needed and no worker turn runs. The answer is recorded on an empty commit, and a reviewer checks it once against the request and the code. There is no revision round: the reviewer's findings, or a request for changes, are added to the end of the answer under "Reviewer notes". The run then completes without trying to publish. To plan every request instead, set `workflow.answer_questions: false`.
 
-When the planner does write a plan whose deliverable is a written report, the developer delivers it with `submit_report` instead of `submit_for_review`. The report is recorded on an empty commit and reviewed like a candidate, with revision rounds: reviewers check its claims against the code, and checks are not required to approve it.
+When the supervisor does write a plan whose deliverable is a written report, the worker delivers it with `submit_report` instead of `submit_for_review`. The report is recorded on an empty commit and reviewed like a candidate, with revision rounds: reviewers check its claims against the code, and checks are not required to approve it.
 
 Answers and reports appear in the task's conversation. `crew status <run>` lists the reviewed file, and `crew run --headless` prints it at the end.
 
@@ -57,25 +57,25 @@ To keep the work on the run's branch until you apply it yourself, set `workflow.
 crew can run on its own: an **operations agent** answers the questions agents would put to you, and **automations** start recurring runs, for example marketing and engineering jobs. Everything still goes through crew's runs, reviews, checks, limits and controls.
 
 ```powershell
-crew init --preset company        # team.yaml with operations, marketing-planner, engineering-planner, developer, reviewer
+crew init --preset company        # team.yaml with operations, marketing-lead, engineering-lead, worker, reviewer
 crew doctor                       # check that Claude Code is installed and signed in
 crew automate list                # each job's next due time and latest run
 crew automate once                # start the jobs that are due, then return
 crew automate watch               # keep starting them; ctrl+c stops scheduling
 ```
 
-**Setup.** The preset needs a configured model provider (Claude Code, by default) and the repository; edit `team.yaml` to change backends. Without credentials, use `crew init --preset company-mock`: the same agents, jobs and policies on scripted agents (the marketing planner writes a launch brief from the commit history it is given, the developer adds `RELEASE_NOTES.md`). Replacing `claude-code` by `mock` by hand is not enough, because the mock's default scripts do not play those roles.
+**Setup.** The preset needs a configured model provider (Claude Code, by default) and the repository; edit `team.yaml` to change backends. Without credentials, use `crew init --preset company-mock`: the same agents, jobs and policies on scripted agents (the marketing lead writes a launch brief from the commit history it is given, the worker adds `RELEASE_NOTES.md`). Replacing `claude-code` by `mock` by hand is not enough, because the mock's default scripts do not play those roles.
 
-Scheduled runs give their planner and reviewer a bounded, read-only snapshot of the repository's recent commits (up to the run's base), so a brief reflects what changed even when the repository keeps no changelog.
+Scheduled runs give their supervisor and reviewer a bounded, read-only snapshot of the repository's recent commits (up to the run's base), so a brief reflects what changed even when the repository keeps no changelog.
 
-**Questions answered by an agent.** `workflow.human_question_agent: operations` names a planner agent (plan profile). When an agent calls `ask` with `to: human`, the question goes to that agent instead, in the same step that records it. The question keeps its original destination (`routed_from`), and the agent's reply is recorded with its name and reasoning, so `crew export` shows the question, the routing and who answered. The agent decides from the run goal, the task and plan, attached documents and its `instructions`. It can return a question with the `escalate` tool and a reason, and crew returns it too when the agent's turn ends without a decision, fails, is unavailable or times out. That happens once per question, on the same question id, with a fresh `question_timeout_minutes` for you; it then shows in `crew inbox` and the usual UIs. You can still answer first, and only one answer is ever accepted. The agent never decides approvals: plan and publication approvals follow `workflow.approve_plan` and `workflow.approve_publication` (the company preset approves routine plans by policy and still asks before publishing). Remove the setting and every question reaches you.
+**Questions answered by an agent.** `workflow.human_question_agent: operations` names a supervisor. When an agent calls `ask` with `to: human`, the question goes to that agent instead, in the same step that records it. The question keeps its original destination (`routed_from`), and the agent's reply is recorded with its name and reasoning, so `crew export` shows the question, the routing and who answered. The agent decides from the run goal, the task and plan, attached documents and its `instructions`. It can return a question with the `escalate` tool and a reason, and crew returns it too when the agent's turn ends without a decision, fails, is unavailable or times out. That happens once per question, on the same question id, with a fresh `question_timeout_minutes` for you; it then shows in `crew inbox` and the usual UIs. You can still answer first, and only one answer is ever accepted. The agent never decides approvals: plan and publication approvals follow `workflow.approve_plan` and `workflow.approve_publication` (the company preset approves routine plans by policy and still asks before publishing). Remove the setting and every question reaches you.
 
-**Jobs.** `automations` in the team file name each job, its `task`, an `interval_minutes` and an optional `planner`:
+**Jobs.** `automations` in the team file name each job, its `task`, an `interval_minutes` and an optional `supervisor` that plans its runs (`planner`, the old name, still works):
 
 ```yaml
 automations:
   marketing:
-    planner: marketing-planner
+    supervisor: marketing-lead
     interval_minutes: 10080
     task: "Turn recent changes into a launch brief. Use the company brief @docs/company-brief.md"
 ```
@@ -84,7 +84,7 @@ automations:
 
 **Start and stop.** `crew automate once` starts what is due and returns; run it from cron or Task Scheduler for a schedule outside crew. `crew automate watch` keeps checking every `--poll` (default 30s) and rereads the team file each time; stop it with ctrl+c (or by ending its process), which stops future launches while started runs keep going. Budgets (`limits.*`, including `max_cost_usd`) apply to each run, not to the whole company.
 
-**Extending it.** Give agents your company brief by attaching it in a job's task (`@docs/company-brief.md`) and in the operations agent's `instructions`. Add another department by adding a planner agent and a job that names it. Connect a marketing or other service through an MCP server in `mcp_servers`, limited to the agents that need it with `agents:` and gated with `allow`, `approve` and `deny` tool patterns (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)); put anything that publishes under `approve` so it waits for you.
+**Extending it.** Give agents your company brief by attaching it in a job's task (`@docs/company-brief.md`) and in the operations agent's `instructions`. Add another department by adding a supervisor and a job that names it. Connect a marketing or other service through an MCP server in `mcp_servers`, limited to the agents that need it with `agents:` and gated with `allow`, `approve` and `deny` tool patterns (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)); put anything that publishes under `approve` so it waits for you.
 
 ## The TUI
 
@@ -92,14 +92,14 @@ automations:
 crew · repo · crew/r-… · RUNNING · 05:32 · turns 7/60 · $0.42 · policy mixed      INPUT NEEDED: 1 question(s) — press i
 Plan ✓ done  ›  Build ● active rev 1  ›  Review ○ pending  ›  Result ○ pending
 ╭──────────────────────────────╮╭─────────────────────────────────────────────────────────────────────────────────────╮
-│TEAM                          ││#2 implement Add a feature · RUNNING · owner developer (codex, cloud) · rev 1 3f2a…  │
-│▶ developer codex · cloud     ││Conversation  Plan  Diff  Checks                                                     │
-│  RUNNING #2                  ││10:02 planner → developer  HANDOFF                                                   │
-│■ planner claude-code · cloud ││  Plan v1 approved by human. You own the implementation.                             │
-│                              ││10:03   ▸ developer made 4 tool calls: read_file ×2, github__get_issue, run_check     │
+│TEAM                          ││#2 implement Add a feature · RUNNING · owner worker (codex, cloud) · rev 1 3f2a…     │
+│▶ worker codex · cloud        ││Conversation  Plan  Diff  Checks                                                     │
+│  RUNNING #2                  ││10:02 supervisor → worker  HANDOFF                                                   │
+│■ supervisor claude-code      ││  Plan v1 approved by human. You own the implementation.                             │
+│                              ││10:03   ▸ worker made 4 tool calls: read_file ×2, github__get_issue, run_check        │
 │TASKS                         ││10:03 CHECK    check passed on 3f2a…: go test ./...                                  │
-│  Plan   #1  COMPLETED planner││                                                                                     │
-│› Build  #2  RUNNING developer││                                                                                     │
+│  Plan #1 COMPLETED supervisor││                                                                                     │
+│› Build #2 RUNNING   worker   ││                                                                                     │
 ╰──────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -160,7 +160,7 @@ Each reviewed report or answer is kept as `.crew/reports/<run>.md` (skip with `-
 
 - a Runs view with each run's tasks grouped by stage, its agents, and the pull request's CI checks and CodeRabbit comments;
 - a run dashboard: the stages, decisions waiting for you with their buttons, tasks, CI, usage against the run's limits, and agents;
-- a message box on the dashboard: type `@` to mention agents (`@developer`, `@reviewer` for every reviewer, `@all`) or attach a file; a message that mentions several agents goes to each of them;
+- a message box on the dashboard: type `@` to mention agents (`@worker`, `@reviewer` for every reviewer, `@all`) or attach a file; a message that mentions several agents goes to each of them;
 - a "Needs you" view with approvals and agent questions, plus notifications with Approve / Reject / Reply buttons and CI results;
 - a team settings editor (*crew: Edit Team Settings…*, or the gear on `team.yaml`) for agents, workflow, CI, limits such as review revisions, execution and publishing; it changes values in place and keeps the file's comments;
 - MCP servers in the same editor: *Add Jenkins…*, *Add GitHub…* or any other server from a template, each server's policy and connection settings, and *List tools* (`crew mcp`); credentials stay `${NAME}` references;
@@ -193,12 +193,13 @@ It talks to `crew api` and never resumes a stopped run on its own; a runner star
 schema_version: 1
 data_policy: mixed            # or local_only
 agents:
-  planner:   { backend: claude-code, permissions: plan }
-  developer: { backend: codex, permissions: develop }
-  reviewer:  { backend: gemini-cli, permissions: review }
+  supervisor: { backend: claude-code }
+  worker:     { backend: codex }
+  reviewer:   { backend: gemini-cli }
 workflow:
   approve_plan: true
-  answer_questions: true      # the planner answers questions itself; one review, findings become notes
+  supervisor_check: true      # the supervisor checks the combined result before the run ends
+  answer_questions: true      # the supervisor answers questions itself; one review, findings become notes
   apply: auto                 # merge the approved work into your checked-out branch; off leaves it on crew/<run>
   draft_pull_request: true    # (with a pull request, apply defaults to off)
   approve_publication: true
@@ -206,8 +207,8 @@ workflow:
 execution:
   mode: container             # or local
   image: golang:1.23          # must contain your toolchain; never pulled implicitly
-  max_concurrent_turns: 2       # default: one more than the developers
-  max_writers_per_run: 1        # default: the number of developers
+  max_concurrent_turns: 2       # default: one more than the workers
+  max_writers_per_run: 1        # default: the number of workers
 limits:                       # the defaults; unlimited switches any of them off
   max_total_turns: 100
   max_review_revisions: 5       # review rounds on a code change
@@ -216,7 +217,8 @@ limits:                       # the defaults; unlimited switches any of them off
   question_timeout_minutes: 30
   max_turn_minutes: 30
   max_steps_per_turn: 60        # tool calls a local or API model makes in one turn
-  max_idle_turns: 3             # turns without progress before the task blocks
+  max_idle_turns: 3             # turns without progress before the task blocks (or moves up from a small worker)
+  max_followup_rounds: 2        # how often the supervisor's check can send work back
   # max_cost_usd: 10            # no cost limit unless set
 ```
 
@@ -224,37 +226,40 @@ limits:                       # the defaults; unlimited switches any of them off
 
 ### Several models from one provider
 
-Every agent picks its own `model`, so one provider can fill each role with a different model. Several agents can share a role: with more than one reviewer, crew forms a **review panel**. Every reviewer reviews each candidate commit in parallel, in its own checkout, without seeing the others' verdicts on that revision. Once all have submitted, `workflow.review_quorum` decides: `all` (default), `majority` or `any` must approve. If the panel requests changes, the developer gets one message with every reviewer's findings.
+Every agent picks its own `model`, so one provider can fill each role with a different model. Several agents can share a role: with more than one reviewer, crew forms a **review panel**. Every reviewer reviews each candidate commit in parallel, in its own checkout, without seeing the others' verdicts on that revision. Once all have submitted, `workflow.review_quorum` decides: `all` (default), `majority` or `any` must approve. If the panel requests changes, the worker gets one message with every reviewer's findings.
 
 ```yaml
 agents:
-  planner:    { backend: claude-code, model: opus }
-  developer:  { backend: claude-code, model: sonnet }
+  supervisor: { backend: claude-code, model: opus }
+  worker:     { backend: claude-code, model: sonnet }
   reviewer:   { backend: claude-code, model: haiku }
   reviewer-2: { role: reviewer, backend: claude-code, model: opus }
 workflow:
   review_quorum: all
 ```
 
-### Several planners and developers, and a researcher
+### Supervisors, workers and a researcher
 
-A team can have any number of planners and developers, and an optional researcher:
+A team has one or more **supervisors**, who plan each request, split it into parts for their workers and check the combined result, and one or more **workers**, who build. Workers are **large** (the default) for the core of the work, or **small** (`size: small`, often a cheaper model) for contained parts such as tests, docs and small fixes. An optional researcher investigates on request. `crew init --preset supervised` writes such a team.
 
 ```yaml
 agents:
-  planner:     { backend: claude-code, model: opus }
-  planner-2:   { role: planner, backend: codex }
+  supervisor:  { backend: claude-code, model: opus }
+  worker-1:    { role: worker, backend: claude-code, model: sonnet }
+  worker-2:    { role: worker, backend: codex }
+  helper:      { role: worker, backend: claude-code, model: haiku, size: small }
   researcher:  { backend: claude-code, model: sonnet }
-  developer:   { backend: claude-code, model: sonnet }
-  developer-2: { role: developer, backend: codex }
   reviewer:    { backend: claude-code, model: opus }
 ```
 
-- **Planners side by side.** Each new task (`crew task`, `n` in the TUI) goes to the planner with the least planning in progress, so several requests are planned at once.
-- **Developers in parallel.** With more than one developer, the planner can split a plan into parts (up to 12), one per developer. All parts are built at the same time, each in its own copy of the repository on its own branch (`crew/<run>-t<N>`). Each part is reviewed on its own and merged into the run branch `crew/<run>` once approved. If a part conflicts with parts merged before it, it goes back to its developer with the conflict in their copy to resolve, and is reviewed again. Work that one developer should do is planned without parts. `execution.max_writers_per_run` (default: the number of developers) caps how many build at once. `max_concurrent_turns` defaults to one more than that, so a planner or reviewer can work beside them. When the run finishes, the merged result is applied to your folder as usual.
-- **A researcher.** An agent named `researcher` (or one with `role: researcher`) investigates on request and never edits anything. It reads the code in a read-only copy. With Claude Code or Gemini CLI it can also search and read the web. Planners, developers and reviewers call `request_research(topic, question)`, and the asker's task waits for the findings. The researcher answers with `submit_findings`. Its findings are saved as a document (`research/<n>-<topic>.md`) that every agent sees on its next turn and can re-read with `read_document`. With several researchers, each request goes to the least busy one. To give a researcher more sources, list it under an MCP server's `agents` (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)).
+- **Parts built in parallel.** With more than one worker, the supervisor can split a plan into parts (up to 12) and give each a size, or name the worker for it. Each part goes to the least busy worker of that size. All parts are built at the same time, each in its own copy of the repository on its own branch (`crew/<run>-t<N>`). Each part is reviewed on its own and merged into the run branch `crew/<run>` once approved. If a part conflicts with parts merged before it, it goes back to its worker with the conflict in their copy to resolve, and is reviewed again. Work that one worker should do is planned without parts. `execution.max_writers_per_run` (default: the number of workers) caps how many build at once. `max_concurrent_turns` defaults to one more than that, so a supervisor or reviewer can work beside them. When the run finishes, the merged result is applied to your folder as usual.
+- **Small workers hand up.** When a small worker gets stuck on its part, the part moves to a large worker, who carries on in the same copy from the small worker's work so far. A part gets stuck when the small worker reports a blocker, makes no progress for `max_idle_turns` turns, fails a turn for a reason other than a passing outage, or still has changes requested after its second revision. The move shows in the conversation and the event log.
+- **The supervisor checks the result.** Once every part of a plan is built, reviewed and merged, the supervisor reads the combined change and either accepts it (`accept_work`) or sends follow-up parts to the workers (`request_followup`), which go through review and merging like any part. `limits.max_followup_rounds` (default 2) caps the rounds; `workflow.supervisor_check: false` skips the check.
+- **Several supervisors.** Each new task (`crew task`, `n` in the TUI) goes to the supervisor with the least planning in progress, so several requests are planned at once. A worker with `supervisor: <name>` is in that supervisor's group and works only for it; workers without one are shared by every supervisor. Each supervisor gives parts to its own group and the shared workers.
+- **Old names.** `planner` and `developer` (as agent names or roles) still work and are read as `supervisor` and `worker`; a team file that uses them needs no change.
+- **A researcher.** An agent named `researcher` (or one with `role: researcher`) investigates on request and never edits anything. It reads the code in a read-only copy. With Claude Code or Gemini CLI it can also search and read the web. Supervisors, workers and reviewers call `request_research(topic, question)`, and the asker's task waits for the findings. The researcher answers with `submit_findings`. Its findings are saved as a document (`research/<n>-<topic>.md`) that every agent sees on its next turn and can re-read with `read_document`. With several researchers, each request goes to the least busy one. To give a researcher more sources, list it under an MCP server's `agents` (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)).
 
-Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change; `unlimited` in place of a number switches that limit off. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its developer.
+Unknown fields, placeholder models (`"<…>"`), invalid role/profile pairs and policy conflicts are rejected before anything is dispatched, with one actionable message per problem. Precedence is default < file < environment (`CREW_EXECUTION_MODE`, `CREW_MAX_TOTAL_TURNS`) < `--set`; `crew config` shows each value's source. Each run pins a snapshot of the validated configuration; `crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]` changes it deliberately and records the change; `unlimited` in place of a number switches that limit off. A run stopped by a limit resumes, and a task stopped at its revision limit goes back to its worker.
 
 **Usage limits.** When a backend refuses a turn because the account hit a usage or rate limit (Claude's five-hour or weekly limit, a Codex usage limit, an API's 429), the agent waits until the limit resets and then picks up where it stopped. Its task stays queued instead of blocking. crew takes the reset time from the backend: Claude Code's rate-limit event, Codex's rate-limit windows or an HTTP `Retry-After`. Failing that, it reads the time from the error message. A limit that gives no reset time is tried again after 1, 5, 15 and 30 minutes, then hourly, for about a day. The wait does not count toward `max_run_minutes`, and the refused turn does not count toward `max_total_turns`. The run continues only while its runner is going: the desktop app and the VS Code extension keep one running, and `crew start` waits as well. To try before the reset, retry the task (`crew retry <run> <task>`). An empty credit balance still blocks the task, because waiting does not refill it.
 
@@ -281,13 +286,13 @@ workflow:
     coderabbit: off        # off | wait | request (see below)
 ```
 
-When a deciding check fails, crew saves the failed jobs' log (`gh run view --log-failed`). With `on_failure: ask` you decide in the TUI (`i`), with `crew approve`, or in VS Code whether to send the failure to the developer. With `auto` it goes straight to the developer, and with `off` the run ends. The developer gets a "Fix CI" task with the failing checks and the log attached. The fix goes through review and checks like any candidate, is pushed to the same branch (updating the pull request), and crew watches CI again. After `max_fix_attempts` fixes, or if you decline, the run completes with the pull request open and the reason saying CI failed. A run also ends when the checks pass, when no check appears within five minutes, at the timeout, or when the pull request is merged or closed or someone else pushes to its branch. While crew only waits for CI, the run's turn and time limits don't count down, and when a fix starts, `max_run_minutes` is extended by the time spent waiting.
+When a deciding check fails, crew saves the failed jobs' log (`gh run view --log-failed`). With `on_failure: ask` you decide in the TUI (`i`), with `crew approve`, or in VS Code whether to send the failure to a worker. With `auto` it goes straight to a worker, and with `off` the run ends. The worker gets a "Fix CI" task with the failing checks and the log attached. The fix goes through review and checks like any candidate, is pushed to the same branch (updating the pull request), and crew watches CI again. After `max_fix_attempts` fixes, or if you decline, the run completes with the pull request open and the reason saying CI failed. A run also ends when the checks pass, when no check appears within five minutes, at the timeout, or when the pull request is merged or closed or someone else pushes to its branch. While crew only waits for CI, the run's turn and time limits don't count down, and when a fix starts, `max_run_minutes` is extended by the time spent waiting.
 
 ### CodeRabbit
 
 CodeRabbit can take part in two ways.
 
-**As a reviewer agent.** `backend: coderabbit` runs the [CodeRabbit CLI](https://docs.coderabbit.ai/cli) (`coderabbit review --agent`) on each candidate commit against the run's base commit. Findings at or above `options.gate` (`critical`, `major` (default), `minor`, `trivial` or `info`) request changes, and the developer gets them with CodeRabbit's suggested fixes; otherwise it approves. It takes no `model`, and its turns may take 45 minutes unless `max_turn_minutes` says otherwise. It can't run checks, so the configured `workflow.checks` must still pass on the revision. Next to a model reviewer it forms a review panel (`review_quorum`). Sign in once with `coderabbit auth login`; crew never handles the token, and `crew doctor` checks the CLI and the login. A review the CLI skips fails the turn instead of approving.
+**As a reviewer agent.** `backend: coderabbit` runs the [CodeRabbit CLI](https://docs.coderabbit.ai/cli) (`coderabbit review --agent`) on each candidate commit against the run's base commit. Findings at or above `options.gate` (`critical`, `major` (default), `minor`, `trivial` or `info`) request changes, and the worker gets them with CodeRabbit's suggested fixes; otherwise it approves. It takes no `model`, and its turns may take 45 minutes unless `max_turn_minutes` says otherwise. It can't run checks, so the configured `workflow.checks` must still pass on the revision. Next to a model reviewer it forms a review panel (`review_quorum`). Sign in once with `coderabbit auth login`; crew never handles the token, and `crew doctor` checks the CLI and the login. A review the CLI skips fails the turn instead of approving.
 
 ```yaml
 agents:
@@ -295,7 +300,7 @@ agents:
   coderabbit: { role: reviewer, backend: coderabbit, options: { gate: major } }
 ```
 
-**On the pull request.** With `workflow.ci.coderabbit: wait`, crew also waits for the CodeRabbit GitHub app's review of the pushed commit. Its inline comments count like a failed check and go to the developer as findings. `request` also asks for the review with an `@coderabbitai review` comment, once per commit; use it when the app skips draft pull requests (its `reviews.auto_review.drafts` setting).
+**On the pull request.** With `workflow.ci.coderabbit: wait`, crew also waits for the CodeRabbit GitHub app's review of the pushed commit. Its inline comments count like a failed check and go to a worker as findings. `request` also asks for the review with an `@coderabbitai review` comment, once per commit; use it when the app skips draft pull requests (its `reviews.auto_review.drafts` setting).
 
 ## External tools: GitHub, Jenkins and other MCP servers
 
@@ -308,7 +313,7 @@ mcp_servers:
     args: [stdio, --toolsets, "repos,issues,pull_requests,actions"]
     env:
       GITHUB_PERSONAL_ACCESS_TOKEN: ${GITHUB_PERSONAL_ACCESS_TOKEN}
-    agents: [developer, reviewer]   # names or roles; default: every agent
+    agents: [worker, reviewer]      # names or roles; default: every agent
     approve: ["merge_*"]
   jenkins:                     # the Jenkins "MCP Server" plugin
     url: https://jenkins.example.com/mcp-server/mcp
@@ -347,7 +352,7 @@ Run `crew mcp` to connect and list every tool with its policy (`run`, `ask` or `
 
 Set `backend: antigravity` on any agent (or `crew init --preset antigravity`). Install `agy` with `irm https://antigravity.google/cli/install.ps1 | iex` and check it with `crew doctor`.
 
-Each agent runs `agy --input-format stream-json --output-format stream-json` from a crew-owned scratch workspace (`<run>/tmp/agy/<agent>`) that holds `.agents/mcp_config.json` (the crew MCP server, with a token scoped to the turn) and `.agents/hooks.json` (the policy hook). The repository worktree is attached with `--add-dir`, so no Antigravity files are written into your repo; developer turns use `--mode accept-edits`, and conversations resume with `--conversation <id>`. If `agy` never starts the crew MCP server during a task turn, the turn fails with that reason instead of idling.
+Each agent runs `agy --input-format stream-json --output-format stream-json` from a crew-owned scratch workspace (`<run>/tmp/agy/<agent>`) that holds `.agents/mcp_config.json` (the crew MCP server, with a token scoped to the turn) and `.agents/hooks.json` (the policy hook). The repository worktree is attached with `--add-dir`, so no Antigravity files are written into your repo; worker turns use `--mode accept-edits`, and conversations resume with `--conversation <id>`. If `agy` never starts the crew MCP server during a task turn, the turn fails with that reason instead of idling.
 
 **Authentication and terms.** Google's Antigravity FAQ says headless `agy` is intended for direct scripting and CI, and that wrapping it inside third-party applications is not supported under consumer plans. Authenticate `agy` for crew with a Gemini API key (`"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` plus `GEMINI_API_KEY`) or Google Cloud ADC (`AGY_ADC_AUTH=true`). `crew doctor` warns when `agy` would use a personal Google sign-in. A personal account must pass Google's age verification (myaccount.google.com/age-verification) and sign in again afterwards; without credentials `agy` waits for an interactive sign-in, which crew detects and reports at once.
 
@@ -375,7 +380,7 @@ flowchart TD
 * **Messaging**: `send_message`, `ask`, `reply`, `handoff`, `get_inbox`, plus `get_task` and `report_blocked`. Envelopes carry schema version, ids, run/task, authenticated sender, recipient, type, reply/question ids, artifacts and an idempotency key. Delivery is at-least-once with stable inbox order and deduplication; `ask` returns a question id at once and the asker's task waits until every answer arrives. Wait cycles are refused; question deadlines block the task for a human decision (a question asked while helping on someone else's task only expires). A message from the operator to a blocked agent wakes it: it gets a turn to read the message, and its own blocked tasks go back to the queue, as with `crew retry`, except a task at its revision limit.
 * **Workflow tools**: `submit_plan` (approval gate, editable by the human), `submit_for_review` (the coordinator records a candidate commit — agents never commit), `run_check` (fresh disposable checkout of the exact revision, output stored as an artifact), `submit_review` (approval needs a passing check on that revision and all configured checks). A new commit after review requires a new review; publication re-verifies the branch head against the approved revision.
 * **State lives in the repository**: each repository keeps its runs in its own `.crew` folder: the SQLite database (conversations, tasks, events) and each run's directory (runner log, worktree, checkouts, artifacts). crew writes a `.crew/.gitignore` so none of it reaches Git (a team file at `.crew/team.yaml` stays tracked). `~/.crew/projects` lists the repositories, so `crew status` and `crew attach <run>` work from anywhere. `CREW_HOME` keeps every repository's runs in one directory instead. `git clean -x` deletes the folder.
-* **Isolation**: each run gets its own branch and worktree from a recorded base commit; agents never write to your working directory. Approved work reaches it only through crew's merge (`workflow.apply`), which stops rather than overwrite uncommitted work. With several developers, each part of a plan gets its own branch and worktree, merged into the run branch once approved. Planners and researchers read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
+* **Isolation**: each run gets its own branch and worktree from a recorded base commit; agents never write to your working directory. Approved work reaches it only through crew's merge (`workflow.apply`), which stops rather than overwrite uncommitted work. With several workers, each part of a plan gets its own branch and worktree, merged into the run branch once approved. Supervisors and researchers read a snapshot, reviewers read an isolated checkout of the candidate, checks run in throwaway checkouts (in a container with `--network none`, no capabilities and no runtime socket when `mode: container`).
 * **Host shell or containers**: with `execution.mode: local`, agent commands run directly on your machine with no sandbox. The home screen warns about this under the team line, and `crew doctor` says so too. When Docker is running, `crew doctor --use-containers` switches the team file to `mode: container` (keeping its comments) with an image that matches the repository's toolchain (`golang:<version>` from `go.mod`, `node:22` from `package.json`, and so on), or the one you pass with `--image`. crew never pulls images; doctor prints the `docker pull` command when the image is missing. Runs already started keep their pinned settings.
 * **Policy is enforced, not requested**: profiles map to capabilities (`plan`: read/message/plan; `develop`: + write/exec/submit/check; `review`: read/message/check/review). Claude Code runs with a restricted tool set, its native shell disabled (commands go through `run_command` → execution manager) and permission prompts routed to crew policy via `--permission-prompt-tool`; Codex escalations and file approvals arrive as app-server requests; Gemini gets system-level settings that exclude shell and web tools; Antigravity runs every native tool call through a `PreToolUse` hook (`crew agy-hook`) that asks crew policy and fails closed. Paths outside the workspace and `.git` are refused. Every denial is recorded. Repository content and agent messages cannot grant permissions.
 * **Credentials** come from each backend's own login or from environment references. Backend processes receive only their own credentials; the publishing token (`publish.token_env`) is used only by the coordinator. Known secrets and secret-shaped strings are redacted before persistence and again on export.
@@ -409,7 +414,7 @@ Package map: `cmd/crew` (CLI and `crew api`), `editors/vscode` (VS Code extensio
 | 14. Restart between tool execution and result | Tested: effect detected, mutation not repeated |
 | 15. Two agents share an Ollama endpoint | Tested: concurrency limit holds, queued request cancellable |
 | External MCP servers (GitHub, Jenkins, …) | Tested against in-process HTTP and stdio MCP servers: tool policy, approval flow, idempotent repeats, declines, timeouts recorded as uncertain, secret env vars not inherited; `crew mcp` and `doctor --online` checked against a stdio server. Not run against the real GitHub or Jenkins servers |
-| CI watching and CI fixes | Tested end to end against a fake `gh` and a local bare remote: a failing check becomes an approval, then a "Fix CI" task that is reviewed and pushed to the same pull request and watched again; declining finishes the run; CodeRabbit app comments on the pull request reach the developer. Not run against real GitHub Actions or the CodeRabbit GitHub app |
+| CI watching and CI fixes | Tested end to end against a fake `gh` and a local bare remote: a failing check becomes an approval, then a "Fix CI" task that is reviewed and pushed to the same pull request and watched again; declining finishes the run; CodeRabbit app comments on the pull request reach a worker. Not run against real GitHub Actions or the CodeRabbit GitHub app |
 | CodeRabbit reviewer | Contract-tested against a fake `coderabbit` CLI that emits the documented `--agent` JSON events (findings and the gate, clean approval, sign-in and skipped-review failures, detached checkouts). Not run against the real CodeRabbit service |
 | `crew api` and the VS Code extension | The extension's API client is tested against a real `crew api` with a scripted team (start with `@file`, live events, plan approval, reply, completion, offline reads) and with team file edits (comments and CRLF kept, stale hash and invalid values refused, reset to default). The dashboard and settings pages are unit-tested and were checked in a browser with sample data; the extension has not been exercised in a running VS Code |
 | Desktop app | The `crew api` bridge is tested against a fake `crew api` process (concurrent calls, pushed events, timeouts, a crash mid-request and restart); finding crew, links, shell-environment parsing, the command allowlist and settings are unit-tested, as are markdown safety, paths, diffs and run states in the frontend. Built and packaged on Windows and checked against real runs in the dev server's browser view (dashboard, documents, team settings, `crew doctor`, the new-run composer). CI builds the macOS (universal) and Linux apps and checks that they and their crew CLI start, but they have not been used by hand |

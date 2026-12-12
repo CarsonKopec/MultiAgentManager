@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
 import { COMPOSER, SAVE_BAR, composerData, envSection, esc, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, firstLine, isTerminal, matchFiles, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, serverChanges, serverEnvRefs, serverTemplate, taskTitle } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -491,6 +491,24 @@ class TeamPanel {
         const ok = await this.save([...(m.changes ?? []), ...serverChanges(added.name, added.server)], m.hash ?? "", `Added ${added.name}`);
         if (ok) {
           await announceServer(added.name, added.server, this.info?.env, () => this.listTools(added.name), () => this.jump("env"));
+        }
+        return;
+      }
+      case "addAgent": {
+        const [role, size] = (m.arg ?? "worker").split(":");
+        const label = role === "worker" ? (size === "small" ? "small worker" : "worker") : role;
+        const taken = Object.keys(this.info?.team?.agents ?? {});
+        const name = (
+          await vscode.window.showInputBox({
+            title: `Add a ${label}`,
+            prompt: "Its name in the team file. It starts with a teammate's backend and model; change them, and its other settings, on its card.",
+            value: newAgentName(role, size, taken),
+            ignoreFocusOut: true,
+            validateInput: (v) => agentNameProblem(v.trim(), taken) || undefined,
+          })
+        )?.trim();
+        if (name) {
+          await this.save([...(m.changes ?? []), ...agentChanges(name, role, size, this.info?.team)], m.hash ?? "", `Added ${name}`);
         }
         return;
       }

@@ -260,6 +260,14 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 					}
 				default:
 					reason := fmt.Sprintf("%s: %s", kind, firstLine(turn.Error, 240))
+					moved, err := t.handUp(task, "its turn failed ("+reason+")", "", "coordinator")
+					if err != nil {
+						return err
+					}
+					if moved {
+						turn.Disposition = "handed_up"
+						break
+					}
 					if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
 						return err
 					}
@@ -286,7 +294,13 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 					if c.Cfg.Limits.MaxIdleTurns.Reached(task.IdleTurns) {
 						turn.Disposition = "no_progress"
 						reason := fmt.Sprintf("%s ended %d turns without submitting, asking or reporting a blocker", a.Name, task.IdleTurns)
-						if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
+						moved, err := t.handUp(task, fmt.Sprintf("it ended %d turns without progress", task.IdleTurns), "", "coordinator")
+						if err != nil {
+							return err
+						}
+						if moved {
+							turn.Disposition = "handed_up"
+						} else if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
 							return err
 						}
 					} else {

@@ -531,7 +531,7 @@ func (c *Coordinator) Handoff(sender, to, taskRef, summary string, artifacts []s
 func (c *Coordinator) compatible(task *model.Task, a *model.Agent) error {
 	need := ""
 	switch task.Kind {
-	case model.KindPlan:
+	case model.KindPlan, model.KindCheck:
 		need = "plan"
 	case model.KindImplement:
 		need = "develop"

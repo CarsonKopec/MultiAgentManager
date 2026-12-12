@@ -776,7 +776,7 @@ func (m *Model) submitCompose() tea.Cmd {
 			m.openCompose(modalNewTask, "")
 			return fetchIssue(m.snap.Run.RepoPath, text)
 		}
-		return m.call("create_task", map[string]any{"text": text, "documents": docs}, "task created"+attached+"; the planner will pick it up")
+		return m.call("create_task", map[string]any{"text": text, "documents": docs}, "task created"+attached+"; a supervisor will pick it up")
 	case modalMessage:
 		if m.snap == nil {
 			return nil

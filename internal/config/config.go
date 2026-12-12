@@ -41,13 +41,26 @@ const (
 
 var Backends = []string{BackendClaude, BackendCodex, BackendGemini, BackendAntigravity, BackendGrok, BackendOllama, BackendCodeRabbit, BackendMock}
 
-// Roles and permission profiles.
+// Roles and permission profiles. A supervisor plans each request, assigns
+// its parts to workers by size and checks the combined result; workers
+// build; reviewers review; a researcher investigates on request.
 const (
-	RolePlanner   = "planner"
-	RoleDeveloper = "developer"
-	RoleReviewer  = "reviewer"
+	RoleSupervisor = "supervisor"
+	RoleWorker     = "worker"
+	RoleReviewer   = "reviewer"
 	// RoleResearcher investigates on request and never edits; optional.
 	RoleResearcher = "researcher"
+
+	// RolePlanner and RoleDeveloper are the old names of the supervisor and
+	// worker roles. Team files and runs that use them still work: they are
+	// read as supervisor and worker.
+	RolePlanner   = "planner"
+	RoleDeveloper = "developer"
+
+	// Worker sizes: a small worker takes contained parts and hands its part
+	// to a large worker when it gets stuck.
+	SizeSmall = "small"
+	SizeLarge = "large"
 
 	PermPlan     = "plan"
 	PermDevelop  = "develop"
@@ -56,7 +69,21 @@ const (
 )
 
 // Roles lists every agent role, in display order.
-var Roles = []string{RolePlanner, RoleResearcher, RoleDeveloper, RoleReviewer}
+var Roles = []string{RoleSupervisor, RoleResearcher, RoleWorker, RoleReviewer}
+
+// Sizes lists the worker sizes.
+var Sizes = []string{SizeLarge, SizeSmall}
+
+// CanonicalRole maps the old role names to the current ones.
+func CanonicalRole(role string) string {
+	switch role {
+	case RolePlanner:
+		return RoleSupervisor
+	case RoleDeveloper:
+		return RoleWorker
+	}
+	return role
+}
 
 // workflow.apply: what happens to a run's approved work.
 const (
@@ -100,10 +127,16 @@ type Agent struct {
 	Model   string `yaml:"model,omitempty" json:"model,omitempty"`
 	// Effort is the reasoning effort for backends that support it
 	// (claude-code, codex, antigravity).
-	Effort       string         `yaml:"effort,omitempty" json:"effort,omitempty"`
-	Endpoint     string         `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
-	APIKeyEnv    string         `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
-	Permissions  string         `yaml:"permissions,omitempty" json:"permissions"`
+	Effort      string `yaml:"effort,omitempty" json:"effort,omitempty"`
+	Endpoint    string `yaml:"endpoint,omitempty" json:"endpoint,omitempty"`
+	APIKeyEnv   string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"`
+	Permissions string `yaml:"permissions,omitempty" json:"permissions"`
+	// Size is a worker's size: small workers take contained parts, large
+	// ones take the core work and the parts small workers get stuck on.
+	Size string `yaml:"size,omitempty" json:"size,omitempty"`
+	// Supervisor puts a worker in that supervisor's group. Workers with no
+	// supervisor are shared by every supervisor.
+	Supervisor   string         `yaml:"supervisor,omitempty" json:"supervisor,omitempty"`
 	Instructions string         `yaml:"instructions,omitempty" json:"instructions,omitempty"`
 	Options      map[string]any `yaml:"options,omitempty" json:"options,omitempty"`
 	ContextSize  int            `yaml:"context_tokens,omitempty" json:"context_tokens,omitempty"`
@@ -114,27 +147,29 @@ type Agent struct {
 }
 
 // Automation is a recurring job: crew starts a run for Task every
-// IntervalMinutes, with the named planner when one is set.
+// IntervalMinutes, with the named supervisor when one is set.
 type Automation struct {
 	Task            string `yaml:"task" json:"task"`
 	IntervalMinutes int    `yaml:"interval_minutes" json:"interval_minutes"`
-	Planner         string `yaml:"planner,omitempty" json:"planner,omitempty"`
+	// Planner names the supervisor that plans the job's runs; supervisor is
+	// the same setting under its new name.
+	Planner    string `yaml:"planner,omitempty" json:"planner,omitempty"`
+	Supervisor string `yaml:"supervisor,omitempty" json:"supervisor,omitempty"`
 }
 
 // MaxIntervalMinutes bounds a job's interval (ten years), well inside what a
 // time.Duration can hold.
 const MaxIntervalMinutes = 5256000
 
-// DefaultPlanner is the planner agent that plans a run when none is named:
+// DefaultPlanner is the supervisor that plans a run when none is named:
 // the first one with the plan profile that is not the agent answering the
-// human's questions, else the first with the plan profile, else the first
-// planner. It is "" when there is no planner at all; automations need a
-// plan-profile planner.
+// human's questions, else the first with the plan profile. It is "" when
+// there is no such supervisor; automations need one.
 func (t *Team) DefaultPlanner() string {
 	first := ""
 	for _, n := range t.AgentOrder {
 		a := t.Agents[n]
-		if a == nil || a.Role != RolePlanner || a.Permissions != PermPlan {
+		if a == nil || a.Role != RoleSupervisor || a.Permissions != PermPlan {
 			continue
 		}
 		if n != t.Workflow.HumanQuestionAgent {
@@ -174,6 +209,10 @@ type Workflow struct {
 	// all (default), majority, or any of the submitted verdicts must approve.
 	ReviewQuorum  string `yaml:"review_quorum,omitempty" json:"review_quorum"`
 	RequireChecks *bool  `yaml:"require_checks,omitempty" json:"require_checks"`
+	// SupervisorCheck has the supervisor check the combined result once its
+	// workers' parts are built, reviewed and merged: it accepts the work or
+	// sends follow-up parts (limits.max_followup_rounds bounds the rounds).
+	SupervisorCheck *bool `yaml:"supervisor_check,omitempty" json:"supervisor_check"`
 	// CI watches the pull request's checks after crew publishes it.
 	CI CI `yaml:"ci,omitempty" json:"ci"`
 }
@@ -197,6 +236,10 @@ type CI struct {
 	// for that review with an @coderabbitai comment).
 	CodeRabbit string `yaml:"coderabbit,omitempty" json:"coderabbit"`
 }
+
+// Supervising reports whether the supervisor checks the combined result.
+// Runs pinned before the setting existed do not.
+func (w Workflow) Supervising() bool { return w.SupervisorCheck != nil && *w.SupervisorCheck }
 
 // Watching reports whether CI is watched after publication.
 func (w Workflow) Watching() bool {
@@ -228,7 +271,10 @@ type Limits struct {
 	MaxTurnMinutes         Limit `yaml:"max_turn_minutes,omitempty" json:"max_turn_minutes"`
 	MaxStepsPerTurn        Limit `yaml:"max_steps_per_turn,omitempty" json:"max_steps_per_turn"`
 	MaxIdleTurns           Limit `yaml:"max_idle_turns,omitempty" json:"max_idle_turns"`
-	MaxCostUSD             Cost  `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
+	// MaxFollowupRounds bounds how many times a supervisor's check of the
+	// combined result can send follow-up parts to the workers.
+	MaxFollowupRounds Limit `yaml:"max_followup_rounds,omitempty" json:"max_followup_rounds,omitempty"`
+	MaxCostUSD        Cost  `yaml:"max_cost_usd,omitempty" json:"max_cost_usd,omitempty"`
 }
 
 // ReportRevisions is the review-round limit for written reports:
@@ -374,6 +420,10 @@ func (t *Team) ApplyDefaults() {
 		t.Workflow.RequireChecks = boolp(true)
 		t.setDefault("workflow.require_checks")
 	}
+	if t.Workflow.SupervisorCheck == nil {
+		t.Workflow.SupervisorCheck = boolp(true)
+		t.setDefault("workflow.supervisor_check")
+	}
 	if t.Workflow.Apply == "" {
 		t.Workflow.Apply = t.defaultApply()
 		t.setDefault("workflow.apply")
@@ -443,6 +493,7 @@ func (t *Team) ApplyDefaults() {
 	defLimit(&l.MaxTurnMinutes, 30, "limits.max_turn_minutes")
 	defLimit(&l.MaxStepsPerTurn, 60, "limits.max_steps_per_turn")
 	defLimit(&l.MaxIdleTurns, 3, "limits.max_idle_turns")
+	defLimit(&l.MaxFollowupRounds, 2, "limits.max_followup_rounds")
 	if t.Inference.MaxConcurrentPerOllama == 0 {
 		t.Inference.MaxConcurrentPerOllama = 1
 		t.setDefault("inference.max_concurrent_requests_per_ollama_endpoint")
@@ -451,22 +502,27 @@ func (t *Team) ApplyDefaults() {
 		t.Publish.Remote = "origin"
 		t.setDefault("publish.remote")
 	}
+	t.canonicalRoles()
 	for name, a := range t.Agents {
 		if a == nil {
 			continue
 		}
 		if a.Role == "" {
-			switch name {
-			case RolePlanner, RoleDeveloper, RoleReviewer, RoleResearcher:
-				a.Role = name
+			switch r := CanonicalRole(name); r {
+			case RoleSupervisor, RoleWorker, RoleReviewer, RoleResearcher:
+				a.Role = r
 				t.setDefault("agents." + name + ".role")
 			}
 		}
+		if a.Role == RoleWorker && a.Size == "" {
+			a.Size = SizeLarge
+			t.setDefault("agents." + name + ".size")
+		}
 		if a.Permissions == "" {
 			switch a.Role {
-			case RolePlanner:
+			case RoleSupervisor:
 				a.Permissions = PermPlan
-			case RoleDeveloper:
+			case RoleWorker:
 				a.Permissions = PermDevelop
 			case RoleReviewer:
 				a.Permissions = PermReview
@@ -494,11 +550,11 @@ func (t *Team) ApplyDefaults() {
 			}
 		}
 	}
-	// Every developer can work at once (each in its own copy), with room
-	// for a planner or reviewer turn beside them.
+	// Every worker can work at once (each in its own copy), with room for
+	// a supervisor or reviewer turn beside them.
 	devs := 0
 	for _, a := range t.Agents {
-		if a != nil && a.Role == RoleDeveloper {
+		if a != nil && a.Role == RoleWorker {
 			devs++
 		}
 	}
@@ -525,7 +581,22 @@ func (t *Team) ApplyDefaults() {
 			}
 		}
 	}
+	for _, j := range t.Automations {
+		if j != nil && j.Planner == "" {
+			j.Planner = j.Supervisor
+		}
+	}
 	t.defaultMCP()
+}
+
+// canonicalRoles reads the old role names (planner, developer) as the
+// current ones (supervisor, worker).
+func (t *Team) canonicalRoles() {
+	for _, a := range t.Agents {
+		if a != nil {
+			a.Role = CanonicalRole(a.Role)
+		}
+	}
 }
 
 // ApplyEnv applies operator overrides from the environment, which take
@@ -605,7 +676,7 @@ func (t *Team) Validate() error {
 		add("data_policy must be %q or %q (got %q)", PolicyMixed, PolicyLocalOnly, t.DataPolicy)
 	}
 	if len(t.Agents) == 0 {
-		add("agents: at least one planner, developer and reviewer are required")
+		add("agents: at least one supervisor, worker and reviewer are required")
 	}
 	roles := map[string]int{}
 	for _, name := range t.AgentOrder {
@@ -619,12 +690,29 @@ func (t *Team) Validate() error {
 			add("%s: invalid agent name (reserved or contains whitespace, slashes or colons)", where)
 		}
 		switch a.Role {
-		case RolePlanner, RoleDeveloper, RoleReviewer, RoleResearcher:
+		case RoleSupervisor, RoleWorker, RoleReviewer, RoleResearcher:
 			roles[a.Role]++
 		case "":
-			add("%s.role: required when the agent name is not planner, developer, reviewer or researcher", where)
+			add("%s.role: required when the agent name is not supervisor, worker, reviewer or researcher", where)
 		default:
-			add("%s.role: unknown role %q (planner, developer, reviewer, researcher)", where, a.Role)
+			add("%s.role: unknown role %q (supervisor, worker, reviewer, researcher)", where, a.Role)
+		}
+		switch {
+		case a.Role != RoleWorker && a.Size != "":
+			add("%s.size: only workers have a size", where)
+		case a.Role == RoleWorker && a.Size != SizeSmall && a.Size != SizeLarge:
+			add("%s.size must be small or large (got %q)", where, a.Size)
+		}
+		if a.Supervisor != "" {
+			s := t.Agents[a.Supervisor]
+			switch {
+			case a.Role != RoleWorker:
+				add("%s.supervisor: only workers belong to a supervisor's group", where)
+			case s == nil:
+				add("%s.supervisor: no agent named %q", where, a.Supervisor)
+			case s.Role != RoleSupervisor:
+				add("%s.supervisor: %q is a %s, not a supervisor", where, a.Supervisor, s.Role)
+			}
 		}
 		if !contains(Backends, a.Backend) {
 			add("%s.backend: unknown backend %q (supported: %s)", where, a.Backend, strings.Join(Backends, ", "))
@@ -634,11 +722,11 @@ func (t *Team) Validate() error {
 		default:
 			add("%s.permissions: unknown profile %q (plan, develop, review, research)", where, a.Permissions)
 		}
-		if a.Role == RoleDeveloper && a.Permissions != PermDevelop {
-			add("%s.permissions: the developer role requires the develop profile", where)
+		if a.Role == RoleWorker && a.Permissions != PermDevelop {
+			add("%s.permissions: the worker role requires the develop profile", where)
 		}
-		if a.Role != RoleDeveloper && a.Permissions == PermDevelop {
-			add("%s.permissions: only developer agents may use the develop profile (the only one that edits files)", where)
+		if a.Role != RoleWorker && a.Permissions == PermDevelop {
+			add("%s.permissions: only workers may use the develop profile (the only one that edits files)", where)
 		}
 		if (a.Role == RoleResearcher) != (a.Permissions == PermResearch) && a.Permissions != "" && a.Role != "" {
 			add("%s.permissions: the researcher role and the research profile go together", where)
@@ -688,7 +776,7 @@ func (t *Team) Validate() error {
 		case BackendMock:
 			switch a.Script {
 			case "", "default", "ask-human", "changes-once", "fail-auth", "slow", "report", "lose-session", "answer", "limit-once", "limit-long-once", "limit-unknown-once",
-				"parts", "parts-conflict", "research", "escalate", "silent", "fail-inbox", "brief", "release":
+				"parts", "parts-conflict", "research", "escalate", "silent", "fail-inbox", "brief", "release", "followup", "stuck", "sized":
 			default:
 				add("%s.script: unknown mock script %q", where, a.Script)
 			}
@@ -703,9 +791,16 @@ func (t *Team) Validate() error {
 			add("%s.max_turn_minutes must be positive, or unlimited", where)
 		}
 	}
-	for _, r := range []string{RolePlanner, RoleDeveloper, RoleReviewer} {
+	for _, r := range []string{RoleSupervisor, RoleWorker, RoleReviewer} {
 		if roles[r] == 0 {
 			add("agents: a %s agent is required", r)
+		}
+	}
+	if roles[RoleWorker] > 0 {
+		for _, n := range t.AgentsByRole(RoleSupervisor) {
+			if len(t.WorkersFor(n)) == 0 {
+				add("agents.%s: this supervisor has no workers; put a worker in its group (supervisor: %s), or leave a worker with no supervisor so every supervisor shares it", n, n)
+			}
 		}
 	}
 	if d := t.Workflow.HumanQuestionAgent; d != "" {
@@ -713,8 +808,8 @@ func (t *Team) Validate() error {
 		switch {
 		case a == nil:
 			add("workflow.human_question_agent: no agent named %q", d)
-		case a.Role != RolePlanner || a.Permissions != PermPlan:
-			add("workflow.human_question_agent: %q must be a planner agent with the plan permission profile", d)
+		case a.Role != RoleSupervisor || a.Permissions != PermPlan:
+			add("workflow.human_question_agent: %q must be a supervisor with the plan permission profile", d)
 		}
 	}
 	for _, name := range t.AutomationNames() {
@@ -736,12 +831,15 @@ func (t *Team) Validate() error {
 		if j.IntervalMinutes < 1 || j.IntervalMinutes > MaxIntervalMinutes {
 			add("%s.interval_minutes: must be between 1 and %d minutes (got %d)", where, MaxIntervalMinutes, j.IntervalMinutes)
 		}
-		if j.Planner != "" {
-			if a := t.Agents[j.Planner]; a == nil || a.Role != RolePlanner || a.Permissions != PermPlan {
-				add("%s.planner: %q is not a planner agent with the plan permission profile", where, j.Planner)
+		if j.Supervisor != "" && j.Planner != "" && j.Supervisor != j.Planner {
+			add("%s: supervisor (%q) and planner (%q) name the same setting; keep one", where, j.Supervisor, j.Planner)
+		}
+		if lead := j.Lead(); lead != "" {
+			if a := t.Agents[lead]; a == nil || a.Role != RoleSupervisor || a.Permissions != PermPlan {
+				add("%s.supervisor: %q is not a supervisor with the plan permission profile", where, lead)
 			}
 		} else if t.DefaultPlanner() == "" {
-			add("%s.planner: no planner agent has the plan permission profile to plan this job", where)
+			add("%s.supervisor: no supervisor has the plan permission profile to plan this job", where)
 		}
 	}
 	switch t.Workflow.ReviewQuorum {
@@ -776,7 +874,7 @@ func (t *Team) Validate() error {
 		add("execution.network must be none or bridge (got %q)", e.Network)
 	}
 	if e.MaxWritersPerRun < 1 || e.MaxWritersPerRun > 16 {
-		add("execution.max_writers_per_run must be between 1 and 16 (developers building at once)")
+		add("execution.max_writers_per_run must be between 1 and 16 (workers building at once)")
 	}
 	if e.MaxConcurrentTurns < 1 || e.MaxConcurrentTurns > 16 {
 		add("execution.max_concurrent_turns must be between 1 and 16")
@@ -788,7 +886,7 @@ func (t *Team) Validate() error {
 	}{
 		{"max_total_turns", l.MaxTotalTurns}, {"max_review_revisions", l.MaxReviewRevisions}, {"max_report_revisions", l.MaxReportRevisions},
 		{"max_run_minutes", l.MaxRunMinutes}, {"question_timeout_minutes", l.QuestionTimeoutMinutes}, {"max_turn_minutes", l.MaxTurnMinutes},
-		{"max_steps_per_turn", l.MaxStepsPerTurn}, {"max_idle_turns", l.MaxIdleTurns},
+		{"max_steps_per_turn", l.MaxStepsPerTurn}, {"max_idle_turns", l.MaxIdleTurns}, {"max_followup_rounds", l.MaxFollowupRounds},
 	} {
 		if lim.v < 1 && !lim.v.Unlimited() {
 			add("limits.%s must be positive, or unlimited for no limit (got %d)", lim.key, lim.v)
@@ -925,20 +1023,57 @@ func (t *Team) AgentLocation(name string) string {
 	return "cloud"
 }
 
-// AgentsByRole returns agent names with the given role in display order.
-// Parallel reports whether the team has several developers. Each then
-// builds its part of a plan in its own copy, and approved parts are merged
-// into the run branch.
-func (t *Team) Parallel() bool { return len(t.AgentsByRole(RoleDeveloper)) > 1 }
+// Parallel reports whether the team has several workers. Each then builds
+// its part of a plan in its own copy, and approved parts are merged into
+// the run branch.
+func (t *Team) Parallel() bool { return len(t.AgentsByRole(RoleWorker)) > 1 }
 
+// AgentsByRole returns agent names with the given role (old names allowed)
+// in display order.
 func (t *Team) AgentsByRole(role string) []string {
+	role = CanonicalRole(role)
 	var out []string
 	for _, n := range t.AgentOrder {
-		if a := t.Agents[n]; a != nil && a.Role == role {
+		if a := t.Agents[n]; a != nil && CanonicalRole(a.Role) == role {
 			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// WorkersFor lists the workers a supervisor can assign work to: its own
+// group first, then the shared workers (those with no supervisor). An
+// unknown or empty supervisor gets every worker.
+func (t *Team) WorkersFor(supervisor string) []string {
+	var own, shared []string
+	for _, n := range t.AgentsByRole(RoleWorker) {
+		switch s := t.Agents[n].Supervisor; {
+		case s == "":
+			shared = append(shared, n)
+		case s == supervisor:
+			own = append(own, n)
+		}
+	}
+	if s := t.Agents[supervisor]; s == nil || s.Role != RoleSupervisor {
+		return t.AgentsByRole(RoleWorker)
+	}
+	return append(own, shared...)
+}
+
+// WorkerSize is a worker's size; large unless set to small.
+func (t *Team) WorkerSize(name string) string {
+	if a := t.Agents[name]; a != nil && a.Size == SizeSmall {
+		return SizeSmall
+	}
+	return SizeLarge
+}
+
+// Lead is the supervisor that plans the job's runs, under either name.
+func (j *Automation) Lead() string {
+	if j.Supervisor != "" {
+		return j.Supervisor
+	}
+	return j.Planner
 }
 
 // Snapshot returns the canonical JSON and its hash, pinned to a run.
@@ -951,7 +1086,8 @@ func (t *Team) Snapshot() ([]byte, string, error) {
 	return b, hex.EncodeToString(h[:]), nil
 }
 
-// FromSnapshot restores a pinned configuration.
+// FromSnapshot restores a pinned configuration. Runs pinned with the old
+// role names read them as the new ones.
 func FromSnapshot(b []byte) (*Team, error) {
 	var t Team
 	if err := json.Unmarshal(b, &t); err != nil {
@@ -960,6 +1096,7 @@ func FromSnapshot(b []byte) (*Team, error) {
 	if t.Sources == nil {
 		t.Sources = map[string]string{}
 	}
+	t.canonicalRoles()
 	return &t, nil
 }
 
@@ -1000,6 +1137,12 @@ func (t *Team) Effective() string {
 			line(p+".max_turn_minutes", a.MaxTurnMinutes)
 		}
 		line(p+".permissions", a.Permissions)
+		if a.Role == RoleWorker {
+			line(p+".size", t.WorkerSize(n))
+			if a.Supervisor != "" {
+				line(p+".supervisor", a.Supervisor)
+			}
+		}
 		fmt.Fprintf(&b, "  %-52s %s\n", p+".location", t.AgentLocation(n))
 	}
 	line("workflow.approve_plan", *t.Workflow.ApprovePlan)
@@ -1015,6 +1158,7 @@ func (t *Team) Effective() string {
 	}
 	line("workflow.approve_publication", *t.Workflow.ApprovePublication)
 	line("workflow.require_checks", *t.Workflow.RequireChecks)
+	line("workflow.supervisor_check", t.Workflow.Supervising())
 	if n := len(t.AgentsByRole(RoleReviewer)); n > 1 {
 		line("workflow.review_quorum", fmt.Sprintf("%s (panel of %d reviewers)", t.Workflow.ReviewQuorum, n))
 	}
@@ -1049,6 +1193,9 @@ func (t *Team) Effective() string {
 	line("limits.max_turn_minutes", t.Limits.MaxTurnMinutes)
 	line("limits.max_steps_per_turn", t.Limits.MaxStepsPerTurn)
 	line("limits.max_idle_turns", t.Limits.MaxIdleTurns)
+	if t.Workflow.Supervising() {
+		line("limits.max_followup_rounds", t.Limits.MaxFollowupRounds)
+	}
 	if t.Limits.MaxCostUSD > 0 {
 		line("limits.max_cost_usd", fmt.Sprintf("%.2f", t.Limits.MaxCostUSD))
 	}
@@ -1059,8 +1206,8 @@ func (t *Team) Effective() string {
 		if j := t.Automations[n]; j != nil {
 			p := "automations." + n
 			line(p+".interval_minutes", j.IntervalMinutes)
-			if j.Planner != "" {
-				line(p+".planner", j.Planner)
+			if lead := j.Lead(); lead != "" {
+				line(p+".supervisor", lead)
 			}
 		}
 	}

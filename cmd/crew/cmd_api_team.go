@@ -163,6 +163,7 @@ func teamChoices() map[string]any {
 	return map[string]any{
 		"backends":      config.Backends,
 		"roles":         config.Roles,
+		"sizes":         config.Sizes,
 		"data_policy":   []string{config.PolicyMixed, config.PolicyLocalOnly},
 		"review_quorum": []string{"all", "majority", "any"},
 		"on_failure":    []string{"ask", "auto", "off"},

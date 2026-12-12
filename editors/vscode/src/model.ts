@@ -17,7 +17,7 @@ export type TaskState =
   | "failed"
   | "cancelled";
 
-export type TaskKind = "plan" | "implement" | "review" | "general";
+export type TaskKind = "plan" | "implement" | "review" | "check" | "general";
 
 export interface Run {
   id: string;
@@ -376,6 +376,10 @@ export interface TeamAgent {
   role: string;
   backend: string;
   model?: string;
+  /** Workers: large (default) or small. */
+  size?: string;
+  /** Workers: the supervisor whose group the worker is in; none means shared. */
+  supervisor?: string;
   effort?: string;
   endpoint?: string;
   api_key_env?: string;
@@ -405,6 +409,8 @@ export interface Team {
 export interface TeamChoices {
   backends: string[];
   roles: string[];
+  /** Worker sizes; absent from crew versions before supervisors. */
+  sizes?: string[];
   data_policy: string[];
   review_quorum: string[];
   on_failure: string[];
@@ -569,6 +575,74 @@ export function serverChanges(name: string, s: MCPServer): TeamChange[] {
   return out;
 }
 
+/** The characters an agent name may use. */
+export const AGENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** Why a new agent name cannot be used, or "" when it can. */
+export function agentNameProblem(name: string, taken: string[]): string {
+  if (!AGENT_NAME.test(name)) {
+    return "Use letters, digits, '.', '_' and '-', starting with a letter or digit";
+  }
+  if (name === "human") {
+    return "human is reserved for you";
+  }
+  return taken.includes(name) ? `The team already has an agent named ${name}` : "";
+}
+
+/**
+ * A name for a new agent: the role's name (helper for a small worker) when
+ * it is free, else that name with the first free number.
+ */
+export function newAgentName(role: string, size: string | undefined, taken: string[]): string {
+  const base = role === "worker" && size === "small" ? "helper" : role;
+  if (!taken.includes(base)) {
+    return base;
+  }
+  for (let i = 2; ; i++) {
+    if (!taken.includes(`${base}-${i}`)) {
+      return `${base}-${i}`;
+    }
+  }
+}
+
+/**
+ * The team-file changes that add an agent. It takes its backend (and model,
+ * effort, endpoint) from a teammate in the same role, a worker of the same
+ * size first, else from the first agent; a small Claude Code worker with no
+ * small teammate gets haiku.
+ */
+export function agentChanges(name: string, role: string, size: string | undefined, team: Team | null | undefined): TeamChange[] {
+  const agents = team?.agents ?? {};
+  const order = (team?.agent_order?.length ? team.agent_order : Object.keys(agents)).filter((n) => agents[n]);
+  const same = order.map((n) => agents[n]).filter((a) => a.role === role);
+  const sized = role === "worker" ? same.find((a) => (a.size || "large") === (size || "large")) : undefined;
+  let like: TeamAgent | undefined = sized ?? same[0] ?? (order.length ? agents[order[0]] : undefined);
+  if (like?.backend === "coderabbit" && role !== "reviewer") {
+    like = undefined; // CodeRabbit only reviews
+  }
+  const p = (k: string) => ["agents", name, k];
+  const out: TeamChange[] = [{ path: p("role"), value: role }, { path: p("backend"), value: like?.backend ?? "claude-code" }];
+  let model = like?.model;
+  if (role === "worker" && size === "small" && !sized && (like?.backend ?? "claude-code") === "claude-code") {
+    model = "haiku";
+  }
+  if (model) {
+    out.push({ path: p("model"), value: model });
+  }
+  if (like?.effort && model === like.model) {
+    out.push({ path: p("effort"), value: like.effort });
+  }
+  for (const k of ["endpoint", "api_key_env"] as const) {
+    if (like?.[k]) {
+      out.push({ path: p(k), value: like[k] });
+    }
+  }
+  if (role === "worker") {
+    out.push({ path: p("size"), value: size === "small" ? "small" : "large" });
+  }
+  return out;
+}
+
 /** Splits a command line on spaces, keeping "quoted parts" together. */
 export function splitCommand(line: string): string[] {
   const out: string[] = [];
@@ -668,9 +742,10 @@ export function taskDone(s: TaskState): boolean {
 
 // ---- stages ---------------------------------------------------------------
 
-export type Stage = "Plan" | "Build" | "Review" | "Other";
+export type Stage = "Plan" | "Build" | "Review" | "Check" | "Other";
 
-export const STAGES: Stage[] = ["Plan", "Build", "Review", "Other"];
+/** The supervisor's check of the combined result comes after review. */
+export const STAGES: Stage[] = ["Plan", "Build", "Review", "Check", "Other"];
 
 export function stageOf(kind: TaskKind): Stage {
   switch (kind) {
@@ -680,16 +755,18 @@ export function stageOf(kind: TaskKind): Stage {
       return "Build";
     case "review":
       return "Review";
+    case "check":
+      return "Check";
   }
   return "Other";
 }
 
-/** The planner's own answer to a question; it takes the place of Build. */
+/** The supervisor's own answer to a question; it takes the place of Build. */
 export function isAnswer(t: Task): boolean {
   return t.kind === "implement" && t.title.startsWith("Answer: ");
 }
 
-/** A stage's name for its tasks: a build stage holding only the planner's answer reads "Answer". */
+/** A stage's name for its tasks: a build stage holding only the supervisor's answer reads "Answer". */
 export function stageName(stage: Stage, ts: Task[]): string {
   return stage === "Build" && ts.length > 0 && ts.every(isAnswer) ? "Answer" : stage;
 }
@@ -723,7 +800,7 @@ export function stageState(tasks: Task[]): string {
   return "queued";
 }
 
-/** A task's title without a leading "Kind: " the planner may have added. */
+/** A task's title without a leading "Kind: " the supervisor may have added. */
 export function taskTitle(t: Task): string {
   const m = /^(plan|implement|review|general|answer)\s*:\s*/i.exec(t.title);
   return m ? t.title.slice(m[0].length) : t.title;

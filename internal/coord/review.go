@@ -390,7 +390,7 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 				if err := t.Transition(parent, model.TaskQueued, "submit the uncommitted changes as a new candidate", "coordinator"); err != nil {
 					return err
 				}
-				out = tools.OK("Review recorded, but the workspace has uncommitted changes after the candidate; the developer must submit a new candidate. End your turn.")
+				out = tools.OK("Review recorded, but the workspace has uncommitted changes after the candidate; the worker must submit a new candidate. End your turn.")
 				return nil
 			}
 			parent.ReviewedCommit = rev
@@ -448,11 +448,24 @@ func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, 
 			return err
 		}
 		dev := t.agentName(parent.OwnerAgentID)
+		most, key := c.revisionLimit(t, parent)
+		// A small worker asked for changes a second time hands the part to
+		// a large worker, with the findings.
+		if parent.Revision >= 2 && !most.Reached(parent.Revision) {
+			moved, err := t.handUp(parent, fmt.Sprintf("review asked for changes on revision %d too", parent.Revision), fb.String(), "coordinator")
+			if err != nil {
+				return err
+			}
+			if moved {
+				out = tools.OK("Changes requested; the task moves to %s, a large worker, with your findings. End your turn.", t.agentName(parent.OwnerAgentID))
+				return nil
+			}
+		}
 		if _, _, err := t.postMessage(&model.Message{TaskID: parent.ID, Sender: caller.Agent.Name, Recipient: dev, Type: model.MsgMessage,
 			Body: fb.String(), IdempotencyKey: "findings-" + r.ID}); err != nil {
 			return err
 		}
-		if most, key := c.revisionLimit(t, parent); most.Reached(parent.Revision) {
+		if most.Reached(parent.Revision) {
 			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision. For more rounds: crew extend %s --revisions 2", most, c.RunID)
 			t.Emit(model.EvLimit, parent.ID, "", "coordinator", reason, map[string]any{"limit": key, "findings": merged})
 			out = tools.OK("Changes requested. The review revision limit is reached, so the task is blocked for a human decision. End your turn.")

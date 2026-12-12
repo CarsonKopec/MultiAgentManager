@@ -167,6 +167,9 @@ const (
 	KindImplement TaskKind = "implement"
 	KindReview    TaskKind = "review"
 	KindGeneral   TaskKind = "general"
+	// KindCheck is a supervisor's check of the combined result of its
+	// plan's parts, which accepts the work or sends follow-up parts.
+	KindCheck TaskKind = "check"
 )
 
 type TaskState string

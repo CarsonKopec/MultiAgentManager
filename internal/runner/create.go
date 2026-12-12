@@ -55,8 +55,8 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		return nil, err
 	}
 	if opt.Planner != "" {
-		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RolePlanner || a.Permissions != config.PermPlan {
-			return nil, fmt.Errorf("planner %q is not a planner agent with the plan profile in the team", opt.Planner)
+		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RoleSupervisor || a.Permissions != config.PermPlan {
+			return nil, fmt.Errorf("supervisor %q is not a supervisor with the plan profile in the team", opt.Planner)
 		}
 	}
 	runID := ids.Run()
@@ -84,7 +84,7 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 			if err := tx.InsertAgent(ag); err != nil {
 				return err
 			}
-			if a.Role != config.RolePlanner {
+			if a.Role != config.RoleSupervisor {
 				continue
 			}
 			if fallback == nil {

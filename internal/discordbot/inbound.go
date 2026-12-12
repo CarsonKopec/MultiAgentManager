@@ -1,6 +1,7 @@
 package discordbot
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -138,6 +139,12 @@ func (b *Bot) OnMessage(m *discordgo.Message) {
 		err = b.crew.Reply(run, qid, text, key)
 	} else {
 		err = b.crew.Say(run, to, text, key)
+	}
+	var q *Queued
+	if errors.As(err, &q) {
+		_ = b.dc.React(m.ChannelID, m.ID, "⏳")
+		b.reply(m, "⏳ "+q.Error()+".")
+		return
 	}
 	if err != nil {
 		b.reply(m, "That did not reach crew: "+err.Error())
@@ -363,6 +370,11 @@ func (b *Bot) command(i *discordgo.Interaction, userID string) {
 		}
 		b.later(i, false)
 		said, err := b.crew.Act(run, method)
+		var q *Queued
+		if errors.As(err, &q) {
+			b.finish(i, "⏳ /crew "+name+": "+q.Error()+".")
+			return
+		}
 		if err != nil {
 			b.finish(i, "That did not work: "+err.Error())
 			return
@@ -408,6 +420,11 @@ func (b *Bot) start(i *discordgo.Interaction, opts map[string]*discordgo.Applica
 	}
 	b.later(i, false)
 	run, warnings, err := b.crew.Start(p.Repo, str(opts, "supervisor"), str(opts, "message"))
+	var q *Queued
+	if errors.As(err, &q) {
+		b.finish(i, "⏳ A session in **"+p.Name+"**: "+q.Error()+". Its channel appears when it starts.")
+		return
+	}
 	if err != nil {
 		b.finish(i, "Could not start a session in **"+p.Name+"**: "+err.Error())
 		return
@@ -600,7 +617,13 @@ func (b *Bot) modal(i *discordgo.Interaction) {
 	case "no":
 		b.decide(i, run, id, false, text)
 	case "ans":
-		if err := b.crew.Reply(run, id, text, keyPrefix+i.ID); err != nil {
+		err := b.crew.Reply(run, id, text, keyPrefix+i.ID)
+		var q *Queued
+		if errors.As(err, &q) {
+			b.settled(i, run, "q:"+id, "⏳ You answered: "+clip(text, 300)+"\n"+q.Error()+".")
+			return
+		}
+		if err != nil {
 			b.failNote(i, "That answer did not reach crew: "+err.Error())
 			return
 		}
@@ -610,7 +633,9 @@ func (b *Bot) modal(i *discordgo.Interaction) {
 
 // decide approves or rejects, then settles the card.
 func (b *Bot) decide(i *discordgo.Interaction, run, id string, approve bool, note string) {
-	if err := b.crew.Decide(run, id, approve, note); err != nil {
+	err := b.crew.Decide(run, id, approve, note)
+	var q *Queued
+	if err != nil && !errors.As(err, &q) {
 		b.failNote(i, "That decision did not reach crew: "+err.Error())
 		return
 	}
@@ -620,6 +645,9 @@ func (b *Bot) decide(i *discordgo.Interaction, run, id string, approve bool, not
 		if note != "" {
 			text += ": " + clip(note, 300)
 		}
+	}
+	if q != nil {
+		text = "⏳ " + strings.TrimSpace(strings.TrimLeft(text, "✅❌")) + "\n" + q.Error() + "."
 	}
 	b.settled(i, run, "a:"+id, text)
 }

@@ -35,6 +35,29 @@ type Crew interface {
 	Act(run, action string) (string, error)
 }
 
+// Queued is the error a backend returns when it kept a request for a
+// machine that is off; the request is carried out when the machine is back.
+type Queued struct{ Machine string }
+
+func (q *Queued) Error() string {
+	return "**" + q.Machine + "** is off; this waits on the server and reaches it when it is back on"
+}
+
+// Settled is queued work that has now run on its machine, or failed.
+type Settled struct {
+	Run   string // the session it was for; empty for a session start
+	Key   string // the idempotency key it was sent with, if any
+	Kind  string // start, message, reply, decide or act
+	Label string // what it was, in words
+	Err   string // why it failed; empty when it ran
+}
+
+// Queue is implemented by a backend that keeps work for machines that are
+// off. Settled returns each finished item once.
+type Queue interface {
+	Settled() []Settled
+}
+
 // Session is a session as the bot sees it.
 type Session struct {
 	ID        string

@@ -81,8 +81,12 @@ type Status struct {
 	EnvOnly bool `json:"env_only,omitempty"`
 }
 
-// Keychain names the system keychain on this platform, for messages.
+// Keychain names where saved keys are kept, for messages.
 func Keychain() string {
+	if fileStore() {
+		p, _ := secretsPath()
+		return "key file " + p
+	}
 	switch runtime.GOOS {
 	case "windows":
 		return "Windows Credential Manager"
@@ -262,7 +266,7 @@ func Load() error {
 	var failed []string
 	var cause error
 	for _, name := range sortedNames(ix) {
-		v, err := keyring.Get(service, name)
+		v, err := getSecret(name)
 		switch {
 		case errors.Is(err, keyring.ErrNotFound):
 			// Removed from the keychain outside crew: not saved any more.
@@ -345,14 +349,14 @@ func Save(name, value string) (string, error) {
 	// A name saved earlier in other letter case is replaced, not doubled.
 	for old := range ix.Keys {
 		if old != name && strings.EqualFold(old, name) {
-			if err := keyring.Delete(service, old); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+			if err := deleteSecret(old); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 				return "", keychainErr(err)
 			}
 			delete(ix.Keys, old)
 			restoreEnv(old)
 		}
 	}
-	if err := keyring.Set(service, name, value); err != nil {
+	if err := setSecret(name, value); err != nil {
 		return "", keychainErr(err)
 	}
 	ix.Keys[name] = time.Now().UTC().Truncate(time.Second)
@@ -381,7 +385,7 @@ func Remove(name string) error {
 	for saved := range ix.Keys {
 		if strings.EqualFold(saved, name) {
 			found = true
-			if err := keyring.Delete(service, saved); err != nil && !errors.Is(err, keyring.ErrNotFound) {
+			if err := deleteSecret(saved); err != nil && !errors.Is(err, keyring.ErrNotFound) {
 				return keychainErr(err)
 			}
 			delete(ix.Keys, saved)
@@ -475,6 +479,9 @@ func BackendKeys(backend string) []string {
 
 // keychainErr explains a keychain failure without the value involved.
 func keychainErr(err error) error {
+	if fileStore() {
+		return fmt.Errorf("could not use the %s: %v", Keychain(), err)
+	}
 	if errors.Is(err, keyring.ErrSetDataTooBig) {
 		return fmt.Errorf("the key is too long for the %s", Keychain())
 	}
@@ -498,4 +505,129 @@ func plural(n int) string {
 		return ""
 	}
 	return "s"
+}
+
+// ---- where the values are kept ----------------------------------------------
+
+// A server has no desktop keychain, so it keeps keys in a file instead:
+// secrets.json next to the list of saved names, readable only by its owner.
+// crew server install makes the file; once it exists it is the store on that
+// machine. CREW_KEYS=file or CREW_KEYS=keychain chooses explicitly.
+
+func secretsPath() (string, error) {
+	p, err := indexPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(p), "secrets.json"), nil
+}
+
+func fileStore() bool {
+	switch strings.ToLower(os.Getenv(EnvSwitch)) {
+	case "file":
+		return true
+	case "keychain":
+		return false
+	}
+	p, err := secretsPath()
+	if err != nil {
+		return false
+	}
+	_, err = os.Stat(p)
+	return err == nil
+}
+
+// UseFile makes the key file the store on this machine and returns its path.
+// Keys saved in the keychain before are not moved.
+func UseFile() (string, error) {
+	fileMu.Lock()
+	defer fileMu.Unlock()
+	p, err := secretsPath()
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(p); err == nil {
+		return p, nil
+	}
+	return p, writeSecrets(map[string]string{})
+}
+
+func readSecrets() (map[string]string, error) {
+	p, err := secretsPath()
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]string{}
+	b, err := os.ReadFile(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return m, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", p, err)
+	}
+	return m, nil
+}
+
+func writeSecrets(m map[string]string) error {
+	p, err := secretsPath()
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func getSecret(name string) (string, error) {
+	if !fileStore() {
+		return keyring.Get(service, name)
+	}
+	m, err := readSecrets()
+	if err != nil {
+		return "", err
+	}
+	v, ok := m[name]
+	if !ok {
+		return "", keyring.ErrNotFound
+	}
+	return v, nil
+}
+
+func setSecret(name, value string) error {
+	if !fileStore() {
+		return keyring.Set(service, name, value)
+	}
+	m, err := readSecrets()
+	if err != nil {
+		return err
+	}
+	m[name] = value
+	return writeSecrets(m)
+}
+
+func deleteSecret(name string) error {
+	if !fileStore() {
+		return keyring.Delete(service, name)
+	}
+	m, err := readSecrets()
+	if err != nil {
+		return err
+	}
+	if _, ok := m[name]; !ok {
+		return keyring.ErrNotFound
+	}
+	delete(m, name)
+	return writeSecrets(m)
 }

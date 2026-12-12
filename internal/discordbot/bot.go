@@ -266,7 +266,42 @@ func (b *Bot) Sync() error {
 		}
 		b.typing(s, ss)
 	}
+	if q, ok := b.crew.(Queue); ok {
+		for _, s := range q.Settled() {
+			b.report(s)
+		}
+	}
 	return b.save()
+}
+
+// report says how queued work went once its machine ran it. A session that
+// was started opens its channel like any other, so only a failure is told.
+func (b *Bot) report(s Settled) {
+	if s.Kind == "start" {
+		if s.Err != "" && b.st.Control != "" {
+			b.note(b.st.Control, "❌ The queued "+s.Label+" did not start: "+s.Err)
+		}
+		return
+	}
+	ss := b.st.Sessions[s.Run]
+	if ss == nil || ss.Archived {
+		return
+	}
+	b.hot[s.Run] = true
+	mark := "✅"
+	if s.Err != "" {
+		mark = "❌"
+	}
+	if s.Kind == "message" && strings.HasPrefix(s.Key, keyPrefix) {
+		if err := b.dc.React(ss.Channel, strings.TrimPrefix(s.Key, keyPrefix), mark); err == nil && s.Err == "" {
+			return
+		}
+	}
+	text := mark + " Delivered: " + s.Label
+	if s.Err != "" {
+		text = mark + " " + s.Label + " failed: " + s.Err
+	}
+	b.note(ss.Channel, text)
 }
 
 // due says whether to read a session's events now: every pass while a

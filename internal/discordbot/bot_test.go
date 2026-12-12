@@ -30,6 +30,23 @@ type fakeCrew struct {
 	decisions []string
 	acts      []string
 	started   []string
+	offline   bool // the sessions' machine is off: work is queued
+	settled   []Settled
+}
+
+func (c *fakeCrew) Settled() []Settled {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.settled
+	c.settled = nil
+	return out
+}
+
+func (c *fakeCrew) queued() error {
+	if c.offline {
+		return &Queued{Machine: "pc"}
+	}
+	return nil
 }
 
 func newFakeCrew() *fakeCrew {
@@ -70,7 +87,7 @@ func (c *fakeCrew) Say(run, to, text, key string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.said = append(c.said, said{run, to, text, key})
-	return nil
+	return c.queued()
 }
 func (c *fakeCrew) Reply(run, q, text, key string) error {
 	c.mu.Lock()
@@ -88,6 +105,9 @@ func (c *fakeCrew) Start(repo, sup, msg string) (string, []string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.started = append(c.started, repo+"|"+sup+"|"+msg)
+	if c.offline {
+		return "", nil, c.queued()
+	}
 	id := "r-20261212-new001"
 	c.sessions = append([]Session{{ID: id, Title: msg, Repo: repo, Lead: "supervisor", Status: model.RunRunning, Live: true}}, c.sessions...)
 	c.snaps[id] = &coord.Snapshot{Run: &model.Run{ID: id, Goal: msg, Branch: "crew/" + id}, Agents: []*model.Agent{{Name: "supervisor"}, {Name: "worker-1"}}}
@@ -97,6 +117,9 @@ func (c *fakeCrew) Act(run, action string) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.acts = append(c.acts, run+" "+action)
+	if c.offline {
+		return "", c.queued()
+	}
 	if action == "publish" {
 		return "Opened a draft pull request: https://example.test/pr/1", nil
 	}
@@ -508,5 +531,54 @@ func TestChannelNames(t *testing.T) {
 	}
 	if hookName("discord-bot") != "d1scord-bot" {
 		t.Error("webhook names may not contain discord")
+	}
+}
+
+// While the session's machine is off, what the operator does waits on the
+// server; the bot says so, and says how it went once the machine ran it.
+func TestQueuedWhileTheMachineIsOff(t *testing.T) {
+	b, dc, cr := setup(t)
+	_ = b.Sync()
+	ch := b.st.Sessions[run].Channel
+	cr.mu.Lock()
+	cr.offline = true
+	cr.mu.Unlock()
+	op := &discordgo.Member{Roles: []string{b.operator}}
+	b.OnMessage(&discordgo.Message{ID: "d1", GuildID: "g1", ChannelID: ch, Content: "update the deps", Author: &discordgo.User{ID: "u1"}, Member: op})
+	if fmt.Sprint(dc.Reactions) != "[d1 ⏳]" {
+		t.Fatalf("reactions: %v", dc.Reactions)
+	}
+	if got := dc.In(ch); !strings.Contains(got[len(got)-1].Content, "**pc** is off") {
+		t.Fatalf("reply: %+v", got[len(got)-1])
+	}
+	b.OnInteraction(interaction(b, ch, discordgo.InteractionApplicationCommand, sub("pause")))
+	b.OnInteraction(interaction(b, b.st.Control, discordgo.InteractionApplicationCommand, sub("start", opt("project", "blog"), opt("message", "Add an RSS feed"))))
+	if len(dc.Edited) != 2 || !strings.HasPrefix(dc.Edited[0], "⏳ /crew pause: **pc** is off") || !strings.HasPrefix(dc.Edited[1], "⏳ A session in **blog**") {
+		t.Fatalf("answers: %q", dc.Edited)
+	}
+	if dc.Named("add-an-rss-feed-new001") != nil {
+		t.Fatal("a queued session got a channel")
+	}
+
+	// The machine is back: the queue ran.
+	cr.mu.Lock()
+	cr.offline = false
+	cr.settled = []Settled{
+		{Run: run, Key: "discord-d1", Kind: "message", Label: "your message"},
+		{Kind: "start", Label: "session in blog", Err: "no team.yaml"},
+		{Run: run, Kind: "act", Label: "/crew pause"},
+	}
+	cr.mu.Unlock()
+	if err := b.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(dc.Reactions) != "[d1 ⏳ d1 ✅]" {
+		t.Fatalf("reactions: %v", dc.Reactions)
+	}
+	if got := dc.In(b.st.Control); !strings.Contains(got[len(got)-1].Content, "❌ The queued session in blog did not start: no team.yaml") {
+		t.Fatalf("control: %+v", got[len(got)-1])
+	}
+	if got := dc.In(ch); !strings.Contains(got[len(got)-1].Content, "✅ Delivered: /crew pause") {
+		t.Fatalf("channel: %+v", got[len(got)-1])
 	}
 }

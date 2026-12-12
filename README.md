@@ -137,7 +137,7 @@ automations:
 
 `@path` files are copied into each run, relative to the repository. A new job is due on the first dispatch; after that it is due every interval from its last due time, and missed intervals collapse into one run. A job has at most one unfinished run: while its run is running, paused, blocked or waiting for you, the job is skipped (other jobs still start), and it continues once that run ends. Progress is stored per repository, team file and job, so repeated, concurrent or restarted `crew automate` commands do not start an occurrence twice, and a run recorded but not launched is started on the next dispatch. Runs are labelled `automation:<job>` and are ordinary runs: use `crew status`, `crew attach`, `crew pause|cancel`, `crew extend`, the desktop app or VS Code to manage them.
 
-**Start and stop.** `crew automate once` starts what is due and returns; run it from cron or Task Scheduler for a schedule outside crew. `crew automate watch` keeps checking every `--poll` (default 30s) and rereads the team file each time; stop it with ctrl+c (or by ending its process), which stops future launches while started runs keep going. To keep jobs running while this computer sleeps, run `crew automate watch` on an always-on machine, such as a container on a Proxmox cluster ([Running crew's automations on Proxmox](#running-crews-automations-on-proxmox)). Budgets (`limits.*`, including `max_cost_usd`) apply to each run, not to the whole company.
+**Start and stop.** `crew automate once` starts what is due and returns; run it from cron or Task Scheduler for a schedule outside crew. `crew automate watch` keeps checking every `--poll` (default 30s) and rereads the team file each time; stop it with ctrl+c (or by ending its process), which stops future launches while started runs keep going. To keep jobs running while this computer sleeps, run `crew automate watch` on an always-on machine, such as a container on a Proxmox cluster ([Running crew on a server](#running-crew-on-a-server-proxmox)). Budgets (`limits.*`, including `max_cost_usd`) apply to each run, not to the whole company.
 
 **Extending it.** Give agents your company brief by attaching it in a job's task (`@docs/company-brief.md`) and in the operations agent's `instructions`. Add another department by adding a supervisor and a job that names it. Connect a marketing or other service through an MCP server in `mcp_servers`, limited to the agents that need it with `agents:` and gated with `allow`, `approve` and `deny` tool patterns (see [External tools](#external-tools-github-jenkins-and-other-mcp-servers)); put anything that publishes under `approve` so it waits for you.
 
@@ -178,7 +178,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 
 Backends and MCP servers read their credentials from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, an agent's `api_key_env`, the `${NAME}` references of an MCP server, `publish.token_env`). Instead of setting them in your shell, save them in crew: on the desktop app's **Check setup** page under **API keys**, or with `crew keys set NAME`, which reads the key from the terminal without showing it (or from stdin), never from the command line.
 
-crew keeps saved keys in the system keychain: Windows Credential Manager, the macOS Keychain, or the Secret Service (GNOME Keyring, KWallet) on Linux. It lists only their names, in `crew/keys.json` in your user config folder. Every crew command that can start agents puts the saved keys in its environment, so they work wherever an environment variable would; a saved key is used instead of a value the environment also has. Each backend still receives only the variables it asks for, and saved values are redacted from logs and exports whatever their names. Runs started after you save a key get it; running runs keep the keys they started with. `crew keys` shows which keys the team in the current repository reads and whether each is saved, set in the environment, or missing; it never shows a value. Set `CREW_KEYS=off` to make crew ignore saved keys.
+crew keeps saved keys in the system keychain: Windows Credential Manager, the macOS Keychain, or the Secret Service (GNOME Keyring, KWallet) on Linux. It lists only their names, in `crew/keys.json` in your user config folder. Every crew command that can start agents puts the saved keys in its environment, so they work wherever an environment variable would; a saved key is used instead of a value the environment also has. Each backend still receives only the variables it asks for, and saved values are redacted from logs and exports whatever their names. Runs started after you save a key get it; running runs keep the keys they started with. `crew keys` shows which keys the team in the current repository reads and whether each is saved, set in the environment, or missing; it never shows a value. Set `CREW_KEYS=off` to make crew ignore saved keys. A server has no keychain: there `crew server install` makes `~/.config/crew/secrets.json` (readable only by its user), and crew keeps saved keys in it from then on (`CREW_KEYS=file` or `CREW_KEYS=keychain` chooses explicitly).
 
 ## Commands
 
@@ -190,6 +190,10 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew run --task … \| --issue N [--headless] [--detach] [--json] [--set k=v]` | Create a durable run, then attach, detach, or run headless |
 | `crew session start\|chat\|say\|pr\|end …` | Talk with a supervisor instead of starting a run with a fixed goal; see [Talking with a supervisor](#talking-with-a-supervisor-sessions) |
 | `crew discord [--guild ID]`, `crew discord invite` | Run the Discord bot: a channel per session, `/crew` commands in `#control`; see [Sessions in Discord](#sessions-in-discord) |
+| `crew server install\|run\|status` | crew on an always-on machine: every project's scheduled jobs, interrupted runs restarted, the Discord bot, and the hub your computers link to; see [Running crew on a server](#running-crew-on-a-server-proxmox) |
+| `crew projects [list] \| add <folder or git URL> \| remove <folder>` | The repositories crew works on here; a URL is cloned |
+| `crew link [--server USER@HOST] [--name NAME]`, `crew link status\|forget` | On your computer: stay linked to the server while it is on, so work queued for it runs; also runs its scheduled jobs |
+| `crew queue [list] \| cancel ID` | On the server: work waiting for a computer to be on |
 | `crew status [run] [--json]` | List runs or show one |
 | `crew attach <run>` | Reconnect the TUI (starts a runner if needed) |
 | `crew logs <run> [--follow] [--json] [--task N]` | Ordered event log |
@@ -230,7 +234,7 @@ It talks to `crew api` and never resumes a stopped run on its own; a runner star
 
 ### Desktop app
 
-[`desktop`](desktop/README.md) is a desktop app for Windows, macOS and Linux with the same run dashboard and team settings as the VS Code extension, plus a sidebar of your repositories and runs, a **Needs you** list with Approve / Reject / Reply, a page to start runs with `@path` attachments, rendered plans, conversations, reports and diffs, `crew doctor` as **Check setup**, and notifications. It talks to `crew api` and ships with the crew CLI inside it. Its archives are built by the [desktop workflow](.github/workflows/desktop.yml), or locally with `desktop/package.sh` (needs the Wails CLI; see [desktop/README.md](desktop/README.md)).
+[`desktop`](desktop/README.md) is a desktop app for Windows, macOS and Linux with the same run dashboard and team settings as the VS Code extension, plus a sidebar of your repositories and runs, a **Needs you** list with Approve / Reject / Reply, a page to start runs with `@path` attachments, rendered plans, conversations, reports and diffs, `crew doctor` as **Check setup**, notifications, and crew on a server over SSH ([Running crew on a server](#running-crew-on-a-server-proxmox)). It talks to `crew api` and ships with the crew CLI inside it. Its archives are built by the [desktop workflow](.github/workflows/desktop.yml), or locally with `desktop/package.sh` (needs the Wails CLI; see [desktop/README.md](desktop/README.md)).
 
 ### CI (Jenkins etc.)
 
@@ -480,9 +484,11 @@ The `ops-lead` supervisor answers each job with a report, and the reviewer spot-
 
 To let agents act, remove both read-only settings and give the token the rights: every change then waits for your approval in the TUI, `crew inbox` or `crew approve`, unless an `allow` glob such as `create_vm_snapshot` lets it run. The file has a commented-out weekly snapshot job to start from.
 
-### Running crew's automations on Proxmox
+### Running crew on a server (Proxmox)
 
-Jobs start only while `crew automate watch` runs, so a laptop that sleeps misses them. Run it on the cluster instead, in a Debian container:
+A laptop that sleeps misses scheduled jobs, and a session stops when its computer does. Run crew on an always-on machine instead, such as a container on a Proxmox cluster, and reach it from anywhere: the desktop app shows it over SSH, the Discord bot runs there, and your PC links to it whenever it is on, so work that needs the PC waits for it.
+
+**A container.** On a node, make a Debian container:
 
 ```sh
 pveam update
@@ -494,33 +500,52 @@ pct create 210 local:vztmpl/debian-13-standard_<version>_amd64.tar.zst --hostnam
 pct start 210
 ```
 
-`nesting` and `keyctl` let Docker run inside the container, which the Proxmox server and `execution.mode: container` need. Proxmox recommends a VM for Docker; a VM works the same way.
+`nesting` and `keyctl` let Docker run inside the container, which the Proxmox MCP server and `execution.mode: container` need. Proxmox recommends a VM for Docker; a VM works the same way.
 
-1. **crew.** Build it for Linux (`$env:GOOS="linux"; $env:GOARCH="amd64"; go build -o crew ./cmd/crew` in PowerShell) and copy it in from the node with `pct push 210 crew /usr/local/bin/crew --perms 0755`.
-2. **Its tools.** In the container, install git and Docker, and the backends the team uses (Claude Code for the presets). Add a user `crew` to the `docker` group, and clone the repository with the team file into its home, for example `/home/crew/infra`.
-3. **Keys.** A container has no system keychain, so keep the keys in a file only root can read, `/etc/crew/env` (`chmod 600`), one `NAME=value` per line: the backend's key (`ANTHROPIC_API_KEY`), `PROXMOX_TOKEN_NAME`, `PROXMOX_API_TOKEN` and `PROXMOX_TLS_FINGERPRINT`.
-4. **A service,** `/etc/systemd/system/crew-automate.service`:
+**crew as a service.** Build crew for Linux (`$env:GOOS="linux"; $env:GOARCH="amd64"; go build -o crew ./cmd/crew` in PowerShell), copy it in from the node with `pct push 210 crew /root/crew --perms 0755`, and in the container run:
 
-```ini
-[Unit]
-Description=crew automations
-After=network-online.target docker.service
-Wants=network-online.target
-
-[Service]
-User=crew
-WorkingDirectory=/home/crew/infra
-EnvironmentFile=/etc/crew/env
-ExecStart=/usr/local/bin/crew automate watch --repo /home/crew/infra
-Restart=on-failure
-# Stopping the service stops scheduling; runs it already started keep going.
-KillMode=process
-
-[Install]
-WantedBy=multi-user.target
+```sh
+/root/crew server install          # as root; --user NAME runs the service as another user
 ```
 
-Start it with `systemctl enable --now crew-automate` and follow it with `journalctl -u crew-automate -f`. Runs and their approvals live in the container: sign in as `crew` over SSH and use `crew inbox`, `crew approve` and `crew status` there.
+It installs crew as `/usr/local/bin/crew` and adds a systemd service, `crew`, that starts with the machine and runs `crew server run`:
+
+- the scheduled jobs (automations) of every project on the server, including ones that came due while it was down;
+- runs and sessions that were interrupted (a reboot, an update) start again by themselves; a run whose runner keeps failing is retried at most three times an hour;
+- the Discord bot, once a bot token is saved;
+- the hub your computers link to.
+
+Its log is `journalctl -u crew -f`, and `crew server status` lists the projects, the linked computers and what waits for them. To update crew, copy the new build over `/usr/local/bin/crew` and `systemctl restart crew`; runs keep going through the restart.
+
+**Tools, keys and projects.** As the service's user, install git, Docker if the team uses containers, and the backends the teams use (Claude Code for most presets), then check with `crew doctor`. A server has no system keychain, so `crew keys set NAME` saves keys in `~/.config/crew/secrets.json`, which only that user can read; restart the service after saving keys. Add the repositories crew works on with `crew projects add`: a folder, or a git URL it clones into `~/projects` (the server needs access to it: a deploy key, or `gh auth login`).
+
+```sh
+crew keys set ANTHROPIC_API_KEY
+crew projects add https://github.com/you/infra.git
+systemctl restart crew
+```
+
+**Discord.** Save the bot token on the server (`crew keys set DISCORD_BOT_TOKEN`) and restart the service; the bot then runs there day and night, and shows the sessions of every linked computer too. Stop `crew discord` on your other computers: one bot per token.
+
+**The desktop app.** The app reaches the server over SSH with your SSH key; nothing new listens on the network. From outside your home network, reach the node through a VPN such as Tailscale or WireGuard. Set up the key once, in PowerShell:
+
+```powershell
+ssh-keygen -t ed25519            # only if you have no key yet; Enter takes the defaults
+type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh root@crew.lan "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
+ssh root@crew.lan crew version   # once, to accept the server's host key
+```
+
+Then, in the app, the server button at the bottom of the sidebar (next to **Check setup**) adds the server and switches between **This computer** and it. On the server, the app shows the server's projects and runs, starts sessions there, and adds projects by path or git URL. Each place keeps its own sidebar, drafts and open page.
+
+**Linking your PC.** Work that needs your PC, such as a session in a repository that lives on it, can wait on the server until the PC is on. Link the PC with:
+
+```powershell
+crew link --server root@crew.lan
+```
+
+While it runs, the server reaches the PC's sessions (so Discord shows them), and what you ask of the PC while it is off (a message, an approval, `/crew start` in one of its projects, `/crew pause`) waits in the server's queue and runs as soon as the PC links; Discord marks it ⏳ and then ✅. `crew link` also runs the PC's own scheduled jobs, ones that came due while it was off included. The app can keep the PC linked while it is open (server button, **Link this computer to a server…**); to stay linked from login without the app, run `crew link --quiet` from a Task Scheduler task. On the server, `crew queue` lists what waits and `crew queue cancel ID` drops an item.
+
+A linked computer answers only what Discord and queued work need: listing and reading runs and sessions, messages, answers, approvals, starting a session, and pause, resume, cancel, end, publish and apply. The server cannot change the computer's keys, team files or settings through the link.
 
 ## Antigravity CLI (`agy`)
 

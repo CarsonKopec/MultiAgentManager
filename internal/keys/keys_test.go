@@ -194,3 +194,52 @@ func TestChecksAndHints(t *testing.T) {
 		t.Errorf("BackendKeys: %s", got)
 	}
 }
+
+// A server keeps keys in its key file once crew server install made it; the
+// keychain is not used.
+func TestKeyFileOnAServer(t *testing.T) {
+	p := isolate(t)
+	keyring.MockInitWithError(os.ErrPermission) // no keychain on this machine
+	file, err := UseFile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(file) != filepath.Dir(p) || !strings.Contains(Keychain(), "secrets.json") {
+		t.Fatalf("file %s, store %q", file, Keychain())
+	}
+	if _, err := Save("DISCORD_BOT_TOKEN", "tok-123"); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("DISCORD_BOT_TOKEN") != "tok-123" || !IsSaved("DISCORD_BOT_TOKEN") {
+		t.Fatal("a saved key is in the environment")
+	}
+	b, _ := os.ReadFile(file)
+	if !strings.Contains(string(b), `"DISCORD_BOT_TOKEN": "tok-123"`) {
+		t.Fatalf("key file: %s", b)
+	}
+	if info, err := os.Stat(file); err != nil || (info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/') {
+		t.Fatalf("key file is readable by others: %v %v", info.Mode(), err)
+	}
+	// Another process loads it.
+	_ = os.Unsetenv("DISCORD_BOT_TOKEN")
+	envMu.Lock()
+	loaded, original = map[string]string{}, map[string]*string{}
+	envMu.Unlock()
+	if err := Load(); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("DISCORD_BOT_TOKEN") != "tok-123" {
+		t.Fatal("Load did not read the key file")
+	}
+	if err := Remove("DISCORD_BOT_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(file); strings.Contains(string(b), "tok-123") {
+		t.Fatalf("removed key still in the file: %s", b)
+	}
+	// CREW_KEYS=keychain goes back to the keychain, which refuses here.
+	t.Setenv(EnvSwitch, "keychain")
+	if _, err := Save("DISCORD_BOT_TOKEN", "x"); err == nil {
+		t.Fatal("the keychain was used")
+	}
+}

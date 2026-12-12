@@ -66,12 +66,16 @@ func cmdDiscord(args []string) error {
 			me.Username, me.ID, discordbot.Permissions)
 		return nil
 	case "run":
-		return runDiscord(dg, *guild)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runDiscord(ctx, dg, *guild, newCrewBackend(), func(format string, args ...any) { fmt.Printf(format+"\n", args...) })
 	}
 	return usageErr("usage: crew discord [--guild ID] | crew discord invite")
 }
 
-func runDiscord(dg *discordgo.Session, guild string) error {
+// runDiscord connects the bot and keeps it in step with backend until ctx
+// ends; say reports that it is connected.
+func runDiscord(ctx context.Context, dg *discordgo.Session, guild string, backend discordbot.Crew, say func(string, ...any)) error {
 	dg.Identify.Intents = discordbot.Intents
 	ready := make(chan *discordgo.Ready, 1)
 	dg.AddHandlerOnce(func(_ *discordgo.Session, r *discordgo.Ready) { ready <- r })
@@ -96,7 +100,7 @@ func runDiscord(dg *discordgo.Session, guild string) error {
 	if guild, err = pickGuild(dg, r, guild, st.Guild); err != nil {
 		return err
 	}
-	bot := discordbot.New(discordbot.Live(dg, r.User.ID), newCrewBackend(), st, discordbot.Options{
+	bot := discordbot.New(discordbot.Live(dg, r.User.ID), backend, st, discordbot.Options{
 		Guild: guild, BotID: r.User.ID, StatePath: path,
 		Logf: func(format string, args ...any) { eprintf(format+"\n", args...) },
 	})
@@ -109,9 +113,7 @@ func runDiscord(dg *discordgo.Session, guild string) error {
 	if g, err := dg.Guild(guild); err == nil {
 		name = g.Name
 	}
-	fmt.Printf("crew is connected to %s as %s. Ctrl+C stops the bot.\n", name, r.User.Username)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	say("crew is connected to Discord server %s as %s.", name, r.User.Username)
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
@@ -168,11 +170,19 @@ func discordStatePath() (string, error) {
 
 // ---- crew for the bot ------------------------------------------------------
 
-// crewBackend answers the bot through the editor API's handlers.
-type crewBackend struct{ api *apiServer }
+// crewBackend answers the bot through the editor API's handlers: this
+// machine's, or (do set) another machine's through the server's hub.
+type crewBackend struct {
+	api *apiServer
+	do  func(method string, params json.RawMessage) (json.RawMessage, error)
+}
 
 func newCrewBackend() *crewBackend {
-	return &crewBackend{api: &apiServer{enc: json.NewEncoder(io.Discard), clients: map[string]*rpc.Client{}, watching: map[string]bool{}}}
+	return &crewBackend{api: newAPIServer(io.Discard)}
+}
+
+func newAPIServer(w io.Writer) *apiServer {
+	return &apiServer{enc: json.NewEncoder(w), clients: map[string]*rpc.Client{}, watching: map[string]bool{}}
 }
 
 func (c *crewBackend) call(method string, params map[string]any, out any) error {
@@ -180,16 +190,22 @@ func (c *crewBackend) call(method string, params map[string]any, out any) error 
 	if err != nil {
 		return err
 	}
-	res, err := c.api.handle(method, raw)
-	if err != nil {
-		return err
+	var b json.RawMessage
+	if c.do != nil {
+		if b, err = c.do(method, raw); err != nil {
+			return err
+		}
+	} else {
+		res, err := c.api.handle(method, raw)
+		if err != nil {
+			return err
+		}
+		if b, err = json.Marshal(res); err != nil {
+			return err
+		}
 	}
-	if out == nil {
+	if out == nil || len(b) == 0 {
 		return nil
-	}
-	b, err := json.Marshal(res)
-	if err != nil {
-		return err
 	}
 	return json.Unmarshal(b, out)
 }
@@ -208,55 +224,26 @@ func (c *crewBackend) Sessions() ([]discordbot.Session, error) {
 	return out, nil
 }
 
-// Projects are the crew app's projects and the repositories with runs, as
-// the app's sidebar lists them.
 func (c *crewBackend) Projects() ([]discordbot.Project, error) {
-	var settings struct {
-		Projects []string `json:"projects"`
-		Hidden   []string `json:"hidden"`
-	}
-	if dir, err := os.UserConfigDir(); err == nil {
-		if b, err := os.ReadFile(filepath.Join(dir, "crew", "desktop.json")); err == nil {
-			_ = json.Unmarshal(b, &settings)
-		}
-	}
-	hidden, seen := map[string]bool{}, map[string]bool{}
-	for _, p := range settings.Hidden {
-		hidden[sameRepoKey(p)] = true
-	}
-	var repos []string
-	add := func(p string, hide bool) {
-		k := sameRepoKey(p)
-		if p == "" || seen[k] || (hide && hidden[k]) {
-			return
-		}
-		seen[k] = true
-		repos = append(repos, p)
-	}
-	for _, p := range settings.Projects {
-		add(p, false)
-	}
-	if list, err := listStatuses(300, nil); err == nil {
-		for _, s := range list {
-			add(s.Run.RepoPath, true)
-		}
-	}
-	count := map[string]int{}
-	for _, p := range repos {
-		count[strings.ToLower(filepath.Base(p))]++
-	}
-	out := make([]discordbot.Project, 0, len(repos))
-	for _, p := range repos {
-		name := filepath.Base(p)
-		if count[strings.ToLower(name)] > 1 {
-			name += " (" + filepath.Base(filepath.Dir(p)) + ")"
-		}
-		out = append(out, discordbot.Project{Name: name, Repo: p})
+	var out []discordbot.Project
+	for _, p := range knownProjects() {
+		out = append(out, discordbot.Project{Name: p.Name, Repo: p.Repo})
 	}
 	return out, nil
 }
 
 func (c *crewBackend) Supervisors(repo string) ([]string, error) {
+	if c.do != nil {
+		var out []string
+		err := c.call("supervisors", map[string]any{"repo": repo}, &out)
+		return out, err
+	}
+	return repoSupervisors(repo)
+}
+
+// repoSupervisors lists the supervisors a repository's team can start a
+// session with.
+func repoSupervisors(repo string) ([]string, error) {
 	root := gitRoot(repo)
 	if root == "" {
 		return nil, fmt.Errorf("%s is not inside a git repository", repo)

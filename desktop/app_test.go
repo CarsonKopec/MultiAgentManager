@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -17,6 +18,9 @@ import (
 const fakeEnv = "CREW_DESKTOP_FAKE_API"
 
 func TestMain(m *testing.M) {
+	if os.Getenv(fakeSSHEnv) == "1" {
+		fakeSSH()
+	}
 	if os.Getenv(fakeEnv) == "1" {
 		fakeAPI()
 		os.Exit(0)
@@ -66,9 +70,9 @@ func fakeProc(t *testing.T) (*apiProc, *[]string, *[]error) {
 	var pushed []string
 	var exits []error
 	p := &apiProc{
-		bin:    func() (string, error) { return self, nil },
-		push:   func(line string) { mu.Lock(); pushed = append(pushed, line); mu.Unlock() },
-		exited: func(err error) { mu.Lock(); exits = append(exits, err); mu.Unlock() },
+		command: func() (*exec.Cmd, error) { return exec.Command(self, "api"), nil },
+		push:    func(line string) { mu.Lock(); pushed = append(pushed, line); mu.Unlock() },
+		exited:  func(err error) { mu.Lock(); exits = append(exits, err); mu.Unlock() },
 	}
 	t.Cleanup(p.Close)
 	return p, &pushed, &exits

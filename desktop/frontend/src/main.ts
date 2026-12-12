@@ -8,6 +8,7 @@ import { CrewClient } from "./client";
 import { DEFAULT_SETTINGS, type Ctx, type Route, type Settings, type View, routeKey } from "./context";
 import { newPending, pendingKey } from "./notify";
 import { baseName, pathKey, setPlatform } from "./paths";
+import { pickRepo, placeButton, placeLabel, syncServerProjects } from "./servers";
 import { startSession } from "./session";
 import { runState } from "./status";
 import { Store } from "./store";
@@ -217,7 +218,7 @@ class Shell implements Ctx {
 
   private pickProject(): void {
     void guard(async () => {
-      const repo = await app().PickFolder("Choose a git repository for crew");
+      const repo = await pickRepo(this);
       if (repo) {
         this.addProject(repo);
       }
@@ -341,8 +342,9 @@ class Shell implements Ctx {
     fill(
       this.status,
       h("span", { class: `dot ${err ? "tone-bad" : this.crewVersion ? "tone-good" : "tone-dim"}` }),
-      h("span", { class: "status-text", title: err || this.info.crew }, err ? firstLine(err, 60) : this.crewVersion ? `crew ${this.crewVersion}` : "connecting…"),
+      h("span", { class: "status-text", title: err || this.info.crew }, err ? firstLine(err, 60) : this.crewVersion ? `crew ${this.crewVersion}${placeLabel(this)}` : "connecting…"),
       h("span", { class: "grow" }),
+      placeButton(this),
       h("button", { class: "icon-btn small", title: "Check setup", onclick: () => this.nav({ view: "doctor", repo: this.currentRepo() }) }, icon("stethoscope", "icon small")),
     );
   }
@@ -512,6 +514,7 @@ async function main(): Promise<void> {
   }
   if (!info.crew_error) {
     await shell.connect();
+    await syncServerProjects(shell);
     await shell.store.refreshRuns();
   }
   // Keep the list fresh: runs started elsewhere, runners that stopped.

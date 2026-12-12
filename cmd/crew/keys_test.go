@@ -16,6 +16,11 @@ import (
 // switch them back on with an in-memory keychain.
 func TestMain(m *testing.M) {
 	os.Setenv(keys.EnvSwitch, "off")
+	// Tests that need a crew process run this binary as crew.
+	if os.Getenv("CREW_TEST_AS_CREW") == "1" {
+		main()
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

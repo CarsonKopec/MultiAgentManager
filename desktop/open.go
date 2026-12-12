@@ -93,9 +93,14 @@ func openTerminal(crew, run, dir string) error {
 	if !isDir(dir) {
 		return fmt.Errorf("%s is not a folder", dir)
 	}
+	return runInTerminal([]string{crew, "attach", run}, dir)
+}
+
+// runInTerminal opens a terminal window running argv in dir.
+func runInTerminal(argv []string, dir string) error {
 	switch runtime.GOOS {
 	case "windows":
-		cmd := exec.Command(crew, "attach", run)
+		cmd := exec.Command(argv[0], argv[1:]...)
 		cmd.Dir = dir
 		newConsole(cmd)
 		if err := cmd.Start(); err != nil {
@@ -104,7 +109,11 @@ func openTerminal(crew, run, dir string) error {
 		go func() { _ = cmd.Wait() }()
 		return nil
 	case "darwin":
-		line := "cd " + shellQuote(dir) + " && " + shellQuote(crew) + " attach " + run
+		quoted := make([]string, len(argv))
+		for i, a := range argv {
+			quoted[i] = shellQuote(a)
+		}
+		line := "cd " + shellQuote(dir) + " && " + strings.Join(quoted, " ")
 		script := fmt.Sprintf("tell application \"Terminal\"\nactivate\ndo script %s\nend tell", appleString(line))
 		return exec.Command("osascript", "-e", script).Start()
 	default:
@@ -121,7 +130,7 @@ func openTerminal(crew, run, dir string) error {
 			if _, err := exec.LookPath(t[0]); err != nil {
 				continue
 			}
-			args := append(append([]string{}, t[1:]...), crew, "attach", run)
+			args := append(append([]string{}, t[1:]...), argv...)
 			cmd := exec.Command(t[0], args...)
 			cmd.Dir = dir
 			if err := cmd.Start(); err != nil {

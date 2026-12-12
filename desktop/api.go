@@ -16,8 +16,9 @@ import (
 // for editors (see cmd/crew/cmd_api.go). It starts the process on first use
 // and again after it exits; requests in flight when it exits fail.
 type apiProc struct {
-	// bin finds the crew executable when the process is started.
-	bin func() (string, error)
+	// command makes the `crew api` process when it is started: crew here,
+	// or crew on a server over SSH.
+	command func() (*exec.Cmd, error)
 	// push receives lines crew sends on its own: a watched run's events.
 	push func(line string)
 	// exited is told when a running process ends.
@@ -51,11 +52,10 @@ func (p *apiProc) start() error {
 	if p.cmd != nil {
 		return nil
 	}
-	bin, err := p.bin()
+	cmd, err := p.command()
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(bin, "api")
 	hideWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -70,7 +70,7 @@ func (p *apiProc) start() error {
 		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("could not start %s: %w", bin, err)
+		return fmt.Errorf("could not start %s: %w", cmd.Path, err)
 	}
 	p.cmd, p.stdin, p.tail, p.done = cmd, stdin, "", make(chan struct{})
 	if p.pending == nil {

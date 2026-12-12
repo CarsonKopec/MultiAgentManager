@@ -10,6 +10,17 @@ export interface AppInfo {
   notify: boolean;
   /** The window shows the system backdrop (Mica on Windows 11, vibrancy on macOS). */
   backdrop: boolean;
+  /** The server shown, over SSH; absent for this computer. */
+  server?: string;
+}
+
+export interface ServersState {
+  servers: string[];
+  /** The server shown; "" for this computer. */
+  current: string;
+  /** The server this computer links to while the app is open. */
+  link: string;
+  linked: boolean;
 }
 
 export interface CrewOutput {
@@ -36,6 +47,12 @@ interface GoApp {
   EnvSet(names: string[]): Promise<Record<string, boolean>>;
   LoadSettings(): Promise<string>;
   SaveSettings(data: string): Promise<void>;
+  Servers(): Promise<ServersState>;
+  CheckServer(host: string): Promise<string>;
+  AddServer(host: string): Promise<void>;
+  RemoveServer(host: string): Promise<void>;
+  UseServer(host: string): Promise<AppInfo>;
+  SetLink(host: string): Promise<void>;
 }
 
 interface WailsRuntime {

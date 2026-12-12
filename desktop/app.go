@@ -38,6 +38,9 @@ type App struct {
 	files map[string]fileList
 
 	notify bool // whether system notifications work here
+
+	server string    // the server shown (crew api over SSH); "" for this computer
+	link   *exec.Cmd // crew link, while the app keeps this computer linked
 }
 
 type fileList struct {
@@ -47,9 +50,9 @@ type fileList struct {
 
 // NewApp makes the app; startup finishes setting it up.
 func NewApp() *App {
-	a := &App{envReady: make(chan struct{}), files: map[string]fileList{}}
+	a := &App{envReady: make(chan struct{}), files: map[string]fileList{}, server: readServers().Current}
 	a.api = &apiProc{
-		bin: a.crew,
+		command: a.apiCommand,
 		push: func(line string) {
 			if a.ctx != nil {
 				wruntime.EventsEmit(a.ctx, "crew:push", line)
@@ -74,6 +77,11 @@ func (a *App) startup(ctx context.Context) {
 			a.logf("could not read the login shell's environment: %v", a.envErr)
 		}
 		close(a.envReady)
+		if host := readServers().Link; host != "" {
+			if err := a.startLink(host); err != nil {
+				a.logf("could not link this computer to %s: %v", host, err)
+			}
+		}
 	}()
 	if err := wruntime.InitializeNotifications(ctx); err == nil && wruntime.IsNotificationAvailable(ctx) {
 		a.notify = true
@@ -95,6 +103,7 @@ func (a *App) startup(ctx context.Context) {
 
 func (a *App) shutdown(ctx context.Context) {
 	a.api.Close()
+	a.stopLink()
 	if a.notify {
 		wruntime.CleanupNotifications(ctx)
 	}
@@ -146,14 +155,19 @@ type Info struct {
 	VSCode    bool   `json:"vscode"`
 	Notify    bool   `json:"notify"`
 	Backdrop  bool   `json:"backdrop"`
+	// Server is the server shown, "" for this computer.
+	Server string `json:"server,omitempty"`
 }
 
 // Info reports the app's setup; it waits for the environment to load.
 func (a *App) Info() Info {
 	p, err := a.crew()
-	in := Info{Version: version, Platform: runtime.GOOS, Crew: p, VSCode: haveVSCode(), Notify: a.notify, Backdrop: hasBackdrop()}
+	in := Info{Version: version, Platform: runtime.GOOS, Crew: p, VSCode: haveVSCode(), Notify: a.notify, Backdrop: hasBackdrop(), Server: a.remote()}
 	if err != nil {
 		in.CrewError = err.Error()
+	}
+	if in.Server != "" {
+		in.Crew, in.CrewError = "crew on "+in.Server+" (over SSH)", ""
 	}
 	return in
 }
@@ -189,6 +203,9 @@ func (a *App) Logs() []string {
 // PickFolder asks for a folder and returns the root of the git repository
 // it is in.
 func (a *App) PickFolder(title string) (string, error) {
+	if host := a.remote(); host != "" {
+		return "", fmt.Errorf("folders on %s cannot be browsed from here; type the folder's path", host)
+	}
 	dir, err := wruntime.OpenDirectoryDialog(a.ctx, wruntime.OpenDialogOptions{Title: title})
 	if err != nil || dir == "" {
 		return "", err
@@ -199,6 +216,9 @@ func (a *App) PickFolder(title string) (string, error) {
 // RepoRoot returns the top folder of the git repository dir is in.
 func (a *App) RepoRoot(dir string) (string, error) {
 	<-a.envReady
+	if host := a.remote(); host != "" {
+		return a.remoteRepoRoot(host, dir)
+	}
 	if !isDir(dir) {
 		return "", fmt.Errorf("%s is not a folder", dir)
 	}
@@ -222,13 +242,19 @@ func (a *App) RepoFiles(repo string) ([]string, error) {
 	if ok && time.Since(hit.at) < 30*time.Second {
 		return hit.files, nil
 	}
-	if !isDir(repo) {
-		return nil, fmt.Errorf("%s is not a folder", repo)
+	var out []byte
+	var err error
+	if host := a.remote(); host != "" {
+		out, err = a.remoteFiles(host, repo)
+	} else {
+		if !isDir(repo) {
+			return nil, fmt.Errorf("%s is not a folder", repo)
+		}
+		cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+		cmd.Dir = repo
+		hideWindow(cmd)
+		out, err = cmd.Output()
 	}
-	cmd := exec.Command("git", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
-	cmd.Dir = repo
-	hideWindow(cmd)
-	out, err := cmd.Output()
 	if err != nil {
 		return nil, err
 	}
@@ -260,6 +286,9 @@ var crewCommands = map[string]bool{"doctor": true, "init": true, "mcp": true, "v
 func (a *App) RunCrew(args []string, dir string) (CrewOutput, error) {
 	if len(args) == 0 || !crewCommands[args[0]] {
 		return CrewOutput{}, fmt.Errorf("the app does not run crew %s", strings.Join(args, " "))
+	}
+	if host := a.remote(); host != "" {
+		return a.remoteCrew(host, args, dir)
 	}
 	bin, err := a.crew()
 	if err != nil {
@@ -296,6 +325,9 @@ func (a *App) OpenURL(link string) error {
 
 // OpenFolder opens a folder in the file manager.
 func (a *App) OpenFolder(dir string) error {
+	if host := a.remote(); host != "" {
+		return a.onServerError(host, dir)
+	}
 	if !isDir(dir) {
 		return fmt.Errorf("%s is not a folder", dir)
 	}
@@ -305,6 +337,9 @@ func (a *App) OpenFolder(dir string) error {
 // OpenFile opens a file at a line in VS Code when it is installed, and
 // otherwise shows it in the file manager. Files are never run.
 func (a *App) OpenFile(path string, line int) error {
+	if host := a.remote(); host != "" {
+		return a.onServerError(host, path)
+	}
 	if !isFile(path) {
 		return fmt.Errorf("%s is not a file", path)
 	}
@@ -316,6 +351,9 @@ func (a *App) OpenFile(path string, line int) error {
 
 // OpenTerminal opens a terminal attached to a run (crew attach).
 func (a *App) OpenTerminal(run, dir string) error {
+	if host := a.remote(); host != "" {
+		return a.remoteTerminal(host, run, dir)
+	}
 	bin, err := a.crew()
 	if err != nil {
 		return err
@@ -351,9 +389,28 @@ func settingsPath() (string, error) {
 	return filepath.Join(dir, "crew", "desktop.json"), nil
 }
 
+// placeSettings is the settings file of the place shown: each server keeps
+// its own projects and page state.
+func (a *App) placeSettings() (string, error) {
+	p, err := settingsPath()
+	if err != nil {
+		return "", err
+	}
+	if host := a.remote(); host != "" {
+		safe := strings.Map(func(r rune) rune {
+			if r == '.' || r == '-' || r == '_' || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+				return r
+			}
+			return '_'
+		}, host)
+		p = filepath.Join(filepath.Dir(p), "desktop-"+safe+".json")
+	}
+	return p, nil
+}
+
 // LoadSettings returns the page's saved settings (JSON), or "{}".
 func (a *App) LoadSettings() string {
-	p, err := settingsPath()
+	p, err := a.placeSettings()
 	if err != nil {
 		return "{}"
 	}
@@ -369,7 +426,7 @@ func (a *App) SaveSettings(data string) error {
 	if len(data) > 1<<20 || !json.Valid([]byte(data)) {
 		return errors.New("settings must be JSON under 1 MB")
 	}
-	p, err := settingsPath()
+	p, err := a.placeSettings()
 	if err != nil {
 		return err
 	}

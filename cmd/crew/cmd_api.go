@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"crew/internal/coord"
+	"crew/internal/hub"
 	"crew/internal/docref"
 	"crew/internal/model"
 	"crew/internal/redact"
@@ -132,6 +133,11 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		ID     string `json:"id"`
 		Offset int    `json:"offset"`
 		Start  bool   `json:"start"`
+		// runs: sessions only
+		Sessions bool `json:"sessions"`
+		// add_project: a git URL to clone, and where
+		URL string `json:"url"`
+		Dir string `json:"dir"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -142,7 +148,25 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 	case "version":
 		return map[string]any{"version": version, "api": apiVersion, "home": stateSummary()}, nil
 	case "runs":
-		return s.runs(p.Repo, p.Limit)
+		return s.runs(p.Repo, p.Limit, p.Sessions)
+	case "projects":
+		return knownProjects(), nil
+	case "add_project":
+		root, err := addProject(firstNonEmpty(p.URL, p.Repo), p.Dir)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"repo": root, "has_team": teamFileIn(root) != ""}, nil
+	case "remove_project":
+		return nil, removeProject(p.Repo)
+	case "supervisors":
+		return repoSupervisors(p.Repo)
+	case "machines", "queue":
+		var out json.RawMessage
+		err := hub.Ask(hubDir(), method, nil, &out)
+		return out, err
+	case "cancel_queued":
+		return nil, hub.Ask(hubDir(), "cancel", map[string]string{"id": p.ID}, nil)
 	case "start":
 		return s.start(params)
 	case "start_session":
@@ -401,14 +425,16 @@ func (s *apiServer) pump(runID string, cl *rpc.Client) {
 }
 
 // runs lists run summaries, newest first, optionally for one repository.
-func (s *apiServer) runs(repo string, limit int) (any, error) {
+func (s *apiServer) runs(repo string, limit int, sessions bool) (any, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
-	var keep func(*model.Run) bool
+	want := ""
 	if repo != "" {
-		want := sameRepoKey(firstNonEmpty(gitRoot(repo), repo))
-		keep = func(r *model.Run) bool { return sameRepoKey(r.RepoPath) == want }
+		want = sameRepoKey(firstNonEmpty(gitRoot(repo), repo))
+	}
+	keep := func(r *model.Run) bool {
+		return (want == "" || sameRepoKey(r.RepoPath) == want) && (!sessions || r.IsSession())
 	}
 	out, err := listStatuses(limit, keep)
 	if out == nil {

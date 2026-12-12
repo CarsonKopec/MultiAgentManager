@@ -78,6 +78,16 @@ func run(args []string) int {
 		err = cmdSession(rest)
 	case "discord":
 		err = cmdDiscord(rest)
+	case "server":
+		err = cmdServer(rest)
+	case "link":
+		err = cmdLink(rest)
+	case "hub":
+		err = cmdHub(rest)
+	case "queue":
+		err = cmdQueue(rest)
+	case "projects":
+		err = cmdProjects(rest)
 	case "task":
 		err = cmdTask(rest)
 	case "retry", "reassign":
@@ -147,7 +157,7 @@ func run(args []string) int {
 // does not, nor do answers that need no credentials.
 func loadsKeys(cmd string) bool {
 	switch cmd {
-	case "mcp-bridge", "agy-hook", "version", "--version", "-v", "help", "--help", "-h", "schema", "keys":
+	case "mcp-bridge", "agy-hook", "version", "--version", "-v", "help", "--help", "-h", "schema", "keys", "hub", "queue":
 		return false
 	}
 	return true
@@ -176,6 +186,24 @@ sends the work to its workers and reports back, until you end it)
 Discord (talk to sessions away from your computer: a channel per session)
   crew discord [--guild ID]             run the crew bot until Ctrl+C
   crew discord invite                   print the link that adds the bot to a server
+
+Server (crew on an always-on machine, such as a container on a Proxmox node)
+  crew server install [--user NAME]     make crew a systemd service on this Linux machine
+                                        (as root); it starts with the machine
+  crew server run [--guild ID] [--no-discord]
+                                        what the service runs: every project's scheduled jobs,
+                                        interrupted runs picked back up, the Discord bot, and
+                                        the hub your computers link to
+  crew server status                    projects, linked computers and what waits for them
+  crew projects [list] | add <folder or git URL> [--dir DIR] | remove <folder>
+                                        the repositories crew works on here (a URL is cloned)
+  crew link [--server USER@HOST] [--name NAME] [--no-jobs]
+                                        on your computer: stay linked to the server over SSH
+                                        while it is on, so the server reaches its sessions and
+                                        work queued for it runs; also runs this computer's
+                                        scheduled jobs, ones that came due while it was off too
+  crew link status | forget
+  crew queue [list] | cancel ID         on the server: work waiting for a computer to be on
 
 Watch
   crew status [run] [--json]            list runs, or show one

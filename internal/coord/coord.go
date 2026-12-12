@@ -37,6 +37,8 @@ type Coordinator struct {
 	Repo     string
 	Base     string
 	Branch   string
+	// lead is the supervisor a session talks with; empty for a run.
+	lead string
 	// Ext holds the external MCP servers; nil when the team lists none.
 	Ext *integrations.Manager
 
@@ -62,7 +64,7 @@ type Coordinator struct {
 func New(st *store.Store, run *model.Run, cfg *config.Team, bus *events.Bus, red *redact.Redactor, runDir, instance string) *Coordinator {
 	c := &Coordinator{
 		St: st, RunID: run.ID, Cfg: cfg, Bus: bus, Red: red, RunDir: runDir, Instance: instance,
-		Repo: run.RepoPath, Base: run.BaseCommit, Branch: run.Branch,
+		Repo: run.RepoPath, Base: run.BaseCommit, Branch: run.Branch, lead: run.SessionLead(),
 		checks:       map[string]context.CancelFunc{},
 		approvalWait: map[string]chan struct{}{},
 	}

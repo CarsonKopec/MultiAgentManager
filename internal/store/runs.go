@@ -301,3 +301,23 @@ func (q *Q) InsertSession(id, runID, agentID, backend, native, status, reason st
 		id, runID, agentID, backend, native, status, reason, ts(time.Now()))
 	return err
 }
+
+// SessionWaiting reports whether a session waits only for the human's next
+// message: no request is being worked on and no message waits for its
+// supervisor. Such a session needs no runner; the next message starts one.
+func (q *Q) SessionWaiting(run *model.Run) bool {
+	if !run.IsSession() || run.Status != model.RunRunning {
+		return false
+	}
+	tasks, err := q.ListTasks(run.ID)
+	if err != nil {
+		return false
+	}
+	for _, t := range tasks {
+		if !t.State.Terminal() {
+			return false
+		}
+	}
+	n, err := q.CountPendingDeliveries(run.ID, run.SessionLead())
+	return err == nil && n == 0
+}

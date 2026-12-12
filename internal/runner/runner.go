@@ -140,6 +140,10 @@ func (r *Runner) wake() {
 var ErrLeaseHeld = errors.New("another runner is already coordinating this run")
 
 // Run serves the run until it reaches a terminal state or ctx ends.
+// SessionIdleStop is how long a session's runner waits for the human's next
+// message before it stops (the message starts a new one).
+var SessionIdleStop = 10 * time.Minute
+
 func (r *Runner) Run(ctx context.Context) error {
 	ok, err := r.St.AcquireRunner(r.RunID, os.Getpid(), r.Instance, 20*time.Second)
 	if err != nil {
@@ -221,7 +225,7 @@ func (r *Runner) Run(ctx context.Context) error {
 
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	idleSince := time.Time{}
+	idleSince, sessionIdleSince := time.Time{}, time.Time{}
 	waiting, waitingKnown := false, false
 	for {
 		select {
@@ -268,6 +272,19 @@ func (r *Runner) Run(ctx context.Context) error {
 		idle := started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 && !r.C.RetryPending()
 		// While nothing works and nothing can start, the run waits on the
 		// operator, CI or a limit; that time does not count toward its limit.
+		// A session that only waits for the human's next message needs no
+		// runner: it stops, and the next message starts one again.
+		if idle && run.Status == model.RunRunning && r.C.SessionLead() != "" && r.C.SessionWaiting() && !r.C.WatchingCI() && !r.C.WaitDeferred() {
+			if sessionIdleSince.IsZero() {
+				sessionIdleSince = time.Now()
+			} else if time.Since(sessionIdleSince) > SessionIdleStop {
+				r.Log.Printf("session waiting for the human; stopping until the next message")
+				r.shutdown()
+				return nil
+			}
+		} else {
+			sessionIdleSince = time.Time{}
+		}
 		if idle != waiting || !waitingKnown {
 			if err := r.C.SetWaiting(idle); err != nil {
 				r.Log.Printf("waiting clock: %v", err)

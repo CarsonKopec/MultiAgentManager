@@ -136,12 +136,34 @@ func (c *Coordinator) TurnPrompt(ctx context.Context, ts *TurnStart, workdir str
 	var b strings.Builder
 	run, _ := c.St.GetRun(c.RunID)
 	fmt.Fprintf(&b, "# crew turn %s\nRun %s · %s\nYou are %s (%s). ", ts.Turn.ID, c.RunID, time.Now().UTC().Format(time.RFC3339), ts.Agent.Name, ts.Agent.Role)
-	if ts.Purpose == "inbox" {
+	switch {
+	case c.chatTurn(ts):
+		b.WriteString("Purpose: answer the human in your session.\n")
+	case ts.Purpose == "inbox":
 		b.WriteString("Purpose: process new messages addressed to you.\n")
-	} else {
+	default:
 		b.WriteString("Purpose: work on your task.\n")
 	}
-	if run != nil {
+	switch {
+	case run != nil && c.session():
+		// The goal of work in a session is the request it belongs to; the
+		// lead also sees where the session stands.
+		if ts.Task != nil {
+			if tasks, err := c.St.ListTasks(c.RunID); err == nil {
+				for _, req := range tasks {
+					if req.Kind == model.KindPlan && req.ParentID == "" && sameRequest(tasks, ts.Task, req) {
+						fmt.Fprintf(&b, "\n## Goal\n%s\n", req.Description)
+					}
+				}
+			}
+		}
+		if ts.Agent.Name == c.lead {
+			b.WriteString(c.sessionSection(run))
+		}
+		if c.chatTurn(ts) {
+			b.WriteString(c.conversationSection(ts))
+		}
+	case run != nil:
 		fmt.Fprintf(&b, "\n## Goal\n%s\n", run.Goal)
 	}
 	b.WriteString(c.documentsSection(ts))
@@ -221,6 +243,9 @@ func (c *Coordinator) instruction(ts *TurnStart) string {
 	if ts.Purpose == "inbox" && ts.Agent.Role == config.RoleResearcher {
 		return "Investigate every research request above (read-only: the code, its documentation, the web) and answer each one with submit_findings(question_id, summary, findings). A quick factual question can be answered with reply(question_id, text). Do not edit files. Then end your turn.\n"
 	}
+	if c.chatTurn(ts) {
+		return c.chatInstruction()
+	}
 	if ts.Purpose == "inbox" {
 		return "Read the new messages. Answer every question addressed to you with reply(question_id, text). Acknowledge handoffs if useful. Do not start other work in this turn, and do not edit files. Then end your turn.\n"
 	}
@@ -243,7 +268,11 @@ func (c *Coordinator) instruction(ts *TurnStart) string {
 		case n > 0:
 			left = fmt.Sprintf("You can send follow-ups %d more time(s).", n)
 		}
-		return "Check the combined work against the request and the plan: read the parts above, the combined change, and the files in your workspace (a read-only copy of the run branch with every part merged). Do not edit anything. If it does what was asked and the parts fit together, call accept_work(summary) with what you checked. If something is missing, broken or the parts do not fit together, call request_followup(summary, parts) with one part per piece of missing work, each sized small or large, then end your turn. " + left + "\n"
+		report := ""
+		if c.session() {
+			report = " In this session the accept_work summary is your report to the human on their request: say what was done and anything they should know."
+		}
+		return "Check the combined work against the request and the plan: read the parts above, the combined change, and the files in your workspace (a read-only copy of the run branch with every part merged). Do not edit anything. If it does what was asked and the parts fit together, call accept_work(summary) with what you checked. If something is missing, broken or the parts do not fit together, call request_followup(summary, parts) with one part per piece of missing work, each sized small or large, then end your turn. " + left + report + "\n"
 	case model.KindImplement:
 		if t.Revision > 0 {
 			return fmt.Sprintf("Changes were requested on revision %d. Address every finding listed in the messages and review history, run checks, then call submit_for_review(summary) and end your turn.\n", t.Revision)

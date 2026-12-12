@@ -160,7 +160,7 @@ func (c *Coordinator) FinalizeCancel(uncertain []string) error {
 			reason = "cancelled; uncertain execution state: " + strings.Join(uncertain, "; ")
 			t.Emit(model.EvWorkspace, "", "", "coordinator", "uncertain state after cancellation", map[string]any{"uncertain": uncertain})
 		}
-		return t.finishRun(model.RunCancelled, reason)
+		return t.closeRun(model.RunCancelled, reason)
 	})
 }
 
@@ -366,7 +366,9 @@ func (t *Txn) wake(name, reason string) error {
 }
 
 func (c *Coordinator) humanMessage(to, taskRef, text, key string, docs []docref.Doc) (*model.Message, error) {
-	if taskRef == "" {
+	// In a session, what the human says to the lead is conversation, not
+	// about the last task.
+	if taskRef == "" && !(c.session() && to == c.lead) {
 		// Default to the recipient's current or most recent task.
 		if a, err := c.Agent(to); err == nil {
 			taskRef = a.CurrentTask

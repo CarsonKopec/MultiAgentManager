@@ -170,6 +170,7 @@ func (m *homeModel) loadRuns() ([]*model.Run, map[string]bool) {
 		if aps, err := m.opts.Store.ListApprovals(r.ID, true); err == nil && len(aps) > 0 {
 			needsHuman = true
 		}
+		needsHuman = needsHuman || m.opts.Store.SessionWaiting(r)
 		if r.Interrupted(now, needsHuman) {
 			stuck[r.ID] = true
 		}

@@ -32,6 +32,9 @@ func (c *Coordinator) ToolsFor(ctx context.Context, a *model.Agent, managed bool
 		if d.Name == "escalate" && a.Name != c.delegate() {
 			continue
 		}
+		if d.Name == "open_pull_request" && (c.lead == "" || a.Name != c.lead) {
+			continue
+		}
 		defs = append(defs, d)
 	}
 	for _, t := range c.Ext.ToolsFor(ctx, a.Name, a.Role) {

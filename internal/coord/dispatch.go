@@ -130,7 +130,9 @@ If you cannot continue without the answer, end your turn now; you will be resume
 	case "report_blocked":
 		return c.reportBlocked(caller, tools.Str(args, "task_id"), tools.Str(args, "reason"))
 	case "submit_plan":
-		return c.SubmitPlan(caller, tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"), partsArg(args))
+		return c.SubmitPlan(caller, tools.Str(args, "request"), tools.Str(args, "summary"), tools.Str(args, "plan"), tools.Strs(args, "acceptance_criteria"), partsArg(args))
+	case "open_pull_request":
+		return c.OpenPullRequest(caller)
 	case "accept_work":
 		return c.AcceptWork(caller, tools.Str(args, "summary"))
 	case "request_followup":

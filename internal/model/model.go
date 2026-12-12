@@ -5,6 +5,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -60,12 +61,29 @@ type Run struct {
 	PausedAt     *time.Time      `json:"paused_at,omitempty"`
 	PRURL        string          `json:"pr_url,omitempty"`
 	// Source labels runs that were not started by hand, for example
-	// "automation:marketing".
+	// "automation:marketing", and sessions: "session:<supervisor>".
 	Source string `json:"source,omitempty"`
 	// WaitingMillis and WaitingAt record time when no agent worked and none
 	// could start: the run waited on the operator, CI or a limit.
 	WaitingMillis int64      `json:"waiting_ms"`
 	WaitingAt     *time.Time `json:"waiting_at,omitempty"`
+}
+
+// SessionPrefix starts the source of a session: a run that is a
+// conversation with one supervisor. It has no fixed goal; each request the
+// supervisor takes on is planned, built, reviewed and checked like a run's,
+// and the session stays open for the next until the human ends it.
+const SessionPrefix = "session:"
+
+// IsSession reports whether the run is a session.
+func (r *Run) IsSession() bool { return strings.HasPrefix(r.Source, SessionPrefix) }
+
+// SessionLead is the supervisor a session talks with; empty for a run.
+func (r *Run) SessionLead() string {
+	if !r.IsSession() {
+		return ""
+	}
+	return strings.TrimPrefix(r.Source, SessionPrefix)
 }
 
 // StaleBeat is how old a runner's heartbeat gets before the runner counts
@@ -557,6 +575,7 @@ const (
 	EvApplied          = "run.applied"      // approved work merged into the operator's repository
 	EvApplyFailed      = "run.apply_failed" // the merge changed nothing; the payload says why
 	EvIntegrated       = "task.integrated"  // an approved part merged into the run branch
+	EvSession          = "session.request"  // a session's request finished, failed or was published
 	EvLog              = "log"
 )
 

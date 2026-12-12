@@ -18,7 +18,7 @@ import (
 // SubmitPlan records a proposed plan and requests approval when required.
 // With several workers, parts split the work: each becomes an
 // implementation task built in parallel by a worker of the part's size.
-func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria []string, parts []planPart) tools.Result {
+func (c *Coordinator) SubmitPlan(caller Caller, request, summary, body string, criteria []string, parts []planPart) tools.Result {
 	var res tools.Result
 	if len(parts) == 1 {
 		parts = nil // one part is the whole plan
@@ -37,6 +37,13 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 	body = withParts(body, parts)
 	err := c.Update(func(t *Txn) error {
 		task, err := t.GetTask(caller.TaskID)
+		if c.session() && caller.Agent.Name == c.lead && (err != nil || task.Kind != model.KindPlan || task.State != model.TaskRunning) {
+			// In a session the lead plans straight from the conversation:
+			// the plan starts a new request.
+			if task, err = t.startRequest(caller.Agent, request, summary); err != nil {
+				return err
+			}
+		}
 		if err != nil || task.Kind != model.KindPlan {
 			return errors.New("submit_plan is only valid during a planning task turn")
 		}
@@ -203,6 +210,9 @@ func (t *Txn) afterTaskTerminal() error {
 	if started, err := t.startChecks(tasks, run); err != nil || started {
 		return err
 	}
+	if t.c.session() {
+		return t.requestOutcome(tasks)
+	}
 	if completedImpl == 0 {
 		allCancelled := true
 		for _, task := range tasks {
@@ -239,32 +249,8 @@ func (t *Txn) afterTaskTerminal() error {
 			return t.finishRun(model.RunCompleted, "completed; publication is disabled by data policy local_only")
 		}
 		// The review and the reviewer's turn both end here; ask once.
-		if aps, err := t.ListApprovals(t.c.RunID, false); err == nil {
-			for _, a := range aps {
-				if a.Kind == model.ApprovePublish && a.Revision == final.ReviewedCommit && (a.Status == model.ApprovalPending || a.Status == model.ApprovalApproved) {
-					return nil
-				}
-			}
-		}
-		title := strings.TrimPrefix(strings.TrimPrefix(final.Title, "Implement: "), ciFixPrefix)
-		action := fmt.Sprintf("Push %s and open a draft pull request", t.c.Branch)
-		if run.PRURL != "" {
-			action = fmt.Sprintf("Push %s to %s (updates %s)", short(final.ReviewedCommit), t.c.Branch, run.PRURL)
-		}
-		args, _ := json.Marshal(map[string]any{"remote": t.c.Cfg.Publish.Remote, "branch": t.c.Branch, "base": t.c.Cfg.Publish.Base, "title": title})
-		ap := &model.Approval{ID: ids.New("ap"), RunID: t.c.RunID, TaskID: final.ID, Kind: model.ApprovePublish,
-			Action: action, Target: t.c.Cfg.Publish.Remote,
-			Args: args, Revision: final.ReviewedCommit, Requester: "coordinator", Status: model.ApprovalPending}
-		if *t.c.Cfg.Workflow.ApprovePublication {
-			return t.requestApproval(ap, 24*time.Hour)
-		}
-		ap.Status = model.ApprovalApproved
-		if err := t.requestApproval(ap, 0); err != nil {
-			return err
-		}
-		_ = t.Tx.DecideApproval(ap.ID, model.ApprovalApproved, "policy", "approve_publication: false", "")
-		t.After(func() { go t.c.Publish(context.Background(), ap.ID) })
-		return nil
+		_, err := t.publishApproval(run, final, "coordinator")
+		return err
 	}
 	if run.PRURL != "" {
 		if t.c.WatchingCI() {
@@ -275,7 +261,17 @@ func (t *Txn) afterTaskTerminal() error {
 	return t.finishRun(model.RunCompleted, "all tasks completed")
 }
 
+// finishRun ends the run. In a session it ends only the request: the outcome
+// goes into the conversation and the session waits for the next message.
 func (t *Txn) finishRun(st model.RunStatus, reason string) error {
+	if t.c.session() {
+		return t.requestFinished(st, reason)
+	}
+	return t.closeRun(st, reason)
+}
+
+// closeRun ends the run or session.
+func (t *Txn) closeRun(st model.RunStatus, reason string) error {
 	if err := t.SetRunStatus(t.c.RunID, st, reason); err != nil {
 		return err
 	}

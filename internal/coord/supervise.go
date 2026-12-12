@@ -189,7 +189,8 @@ func (t *Txn) checkTrees(tasks []*model.Task) []*checkTree {
 // since its last check to its supervisor to check. It reports whether a
 // check started, in which case the run goes on.
 func (t *Txn) startChecks(tasks []*model.Task, run *model.Run) (bool, error) {
-	if !t.c.Cfg.Workflow.Supervising() || run.PRURL != "" {
+	// A run's pull request ends it; a session keeps taking requests after.
+	if !t.c.Cfg.Workflow.Supervising() || (run.PRURL != "" && !t.c.session()) {
 		return false, nil
 	}
 	started := false

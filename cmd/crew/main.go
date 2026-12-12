@@ -197,7 +197,7 @@ Clean up
                                         kept unless --delete-branches.
 
 Set up
-  crew init [--preset claude|supervised|antigravity|mixed|grok-ollama|local|company|company-mock|mock] [--file team.yaml]
+  crew init [--preset claude|supervised|antigravity|mixed|grok-ollama|local|company|company-mock|proxmox|mock] [--file team.yaml]
   crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
   crew config [--team team.yaml]        effective configuration and where each value comes from
   crew keys [list] [--repo DIR] [--json]

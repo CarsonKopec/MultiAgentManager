@@ -22,6 +22,7 @@ export const PRESETS = [
   { name: "grok-ollama", description: "Grok and a local Ollama model" },
   { name: "local", description: "local models only" },
   { name: "company", description: "recurring marketing and engineering jobs, questions answered by an operations agent" },
+  { name: "proxmox", description: "daily health and weekly backup reports on a Proxmox VE cluster, read-only" },
   { name: "mock", description: "scripted agents, no model calls (try crew out)" },
 ];
 

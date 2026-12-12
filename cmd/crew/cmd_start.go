@@ -336,6 +336,7 @@ var presetInfo = []tui.Preset{
 	{Name: "grok-ollama", Description: "Grok supervises through xAI; local Ollama models build and review"},
 	{Name: "local", Description: "Ollama only: nothing leaves this machine"},
 	{Name: "company", Description: "Claude runs recurring marketing and engineering jobs; an operations agent answers routine questions"},
+	{Name: "proxmox", Description: "Claude reports on a Proxmox VE cluster every day (health) and week (backups), read-only"},
 	{Name: "mock", Description: "scripted agents: try the workflow with no credentials"},
 }
 

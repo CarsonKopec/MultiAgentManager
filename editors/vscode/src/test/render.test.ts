@@ -658,6 +658,7 @@ test("message text: code blocks, inline code, bold and links, all escaped", () =
     `PR: <a href="#" data-cmd="openUrl" data-arg="https://github.com/o/r/pull/7" title="https://github.com/o/r/pull/7">https://github.com/o/r/pull/7</a>.`,
   );
   assert.ok(!chatText("`https://x.y`").includes("<a "), "no links inside code");
+  assert.equal(chatText("before\n```\nx\n```"), "before<pre><code>x</code></pre>", "no empty line above a code block");
 });
 
 test("a team's supervisors, in the file's order", () => {

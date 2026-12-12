@@ -1537,6 +1537,11 @@ body.has-composer {
   overflow-wrap: anywhere;
 }
 
+.msg.note .when {
+  flex: none;
+  white-space: nowrap;
+}
+
 .typing .stream {
   margin-top: 6px;
   color: var(--muted);

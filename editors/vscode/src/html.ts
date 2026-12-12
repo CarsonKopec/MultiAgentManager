@@ -300,8 +300,10 @@ export function chatText(text: string): string {
       out.push(`<pre><code>${esc(part.replace(/\n$/, ""))}</code></pre>`);
       return;
     }
+    // The line break before a code block would show as an empty line.
+    const text = i + 1 < parts.length ? part.replace(/\n$/, "") : part;
     out.push(
-      part
+      text
         .split(/(`[^`\n]+`)/)
         .map((seg) => (seg.length > 2 && seg.startsWith("`") && seg.endsWith("`") ? `<code>${esc(seg.slice(1, -1))}</code>` : inline(seg)))
         .join(""),
@@ -477,8 +479,10 @@ export function applyCard(s: Snapshot, now = Date.now()): string {
   const commit = `<code>${esc(shortRev(a.commit))}</code>`;
   const repo = `<code title="${esc(a.repo)}">${esc(a.repo)}</code>`;
   const into = a.branch ? `<code>${esc(a.branch)}</code> in ${repo}` : repo;
+  const unit = isSession(s.run) ? "session" : "run";
   if (a.state === "applied") {
-    const who = a.actor === "coordinator" ? "Applied when the run completed" : a.actor ? `Applied by ${esc(a.actor)}` : "Merged";
+    const auto = isSession(s.run) ? "Applied when the request was done" : "Applied when the run completed";
+    const who = a.actor === "coordinator" ? auto : a.actor ? `Applied by ${esc(a.actor)}` : "Merged";
     const when = a.at ? ` ${esc(ago(a.at, now))}` : "";
     return `<section class="card apply">
   <h2>Work applied to your folder<span class="grow"></span>${pill("applied", "good", "✓")}</h2>
@@ -494,7 +498,7 @@ export function applyCard(s: Snapshot, now = Date.now()): string {
   const target = a.branch ? `Apply merges it into ${into}.` : `${repo} has no branch checked out; check one out to apply the work.`;
   return `<section class="card ${failed ? "attention" : "apply"}">
   <h2>${failed ? "The work is not in your folder yet" : "Approved work, ready to apply"}<span class="grow"></span>${failed ? pill("not applied", "bad", "!") : pill("ready", "active", "○")}</h2>
-  <p>The reviewed work (${commit}) is on the run's branch <code>${esc(s.run.branch)}</code>. ${target}</p>
+  <p>The reviewed work (${commit}) is on the ${unit}'s branch <code>${esc(s.run.branch)}</code>. ${target}</p>
   ${why}
   <div class="toolbar">${button(failed ? "Try again" : "Apply to my folder", "apply", { kind: "primary", title: "Merge the approved work into the branch checked out in your folder" })}${button("Changes", "diff", { kind: "ghost", title: "Show the run's changes" })}</div>
 </section>`;

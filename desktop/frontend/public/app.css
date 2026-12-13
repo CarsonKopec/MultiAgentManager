@@ -258,6 +258,7 @@ html.backdrop .sidebar {
 .run-row:focus-visible,
 .side-run:focus-visible,
 .project-name:focus-visible,
+.twisty:focus-visible,
 .need-main:focus-visible,
 .crumbs button.crumb:focus-visible,
 .side-new:focus-visible,
@@ -568,6 +569,11 @@ button.link:hover {
   margin-top: 7px;
 }
 
+.project {
+  /* Opening and closing a project: its chevron turns while its run list
+     grows or shrinks and fades, together. */
+  --disclose-time: 0.18s;
+}
 .project + .project {
   margin-top: 2px;
 }
@@ -605,15 +611,17 @@ button.link:hover {
   height: 28px;
   padding: 0;
   border: 0;
+  border-radius: var(--radius-s);
   background: none;
   color: var(--dim);
   cursor: pointer;
 }
-.twisty:hover {
+.twisty:hover,
+.twisty:focus-visible {
   color: var(--fg);
 }
 .twisty .icon {
-  transition: transform 0.15s ease;
+  transition: transform var(--disclose-time) ease;
 }
 .project.open .twisty .icon {
   transform: rotate(90deg);
@@ -651,8 +659,31 @@ button.link:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* The run list sits in a one-row grid whose row goes from 0fr to 1fr, so it
+   grows to its own height. A closed list turns invisible once it has shrunk,
+   which also keeps its buttons out of the tab order (main.ts makes it inert
+   at once). */
+.project-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows var(--disclose-time) ease, visibility 0s;
+}
+.project:not(.open) > .project-body {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows var(--disclose-time) ease, visibility 0s linear var(--disclose-time);
+}
+.project-clip {
+  min-height: 0;
+  overflow: hidden;
+}
 .project-runs {
   padding: 2px 0 6px;
+  transition: opacity var(--disclose-time) ease, transform var(--disclose-time) ease;
+}
+.project:not(.open) .project-runs {
+  opacity: 0;
+  transform: translateY(-4px);
 }
 .side-run,
 .side-more,
@@ -1674,5 +1705,12 @@ pre.output.small {
   *::after {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
+  }
+  /* A project opens or closes at once, its list hidden without a delay. */
+  .project-body,
+  .project-clip,
+  .project-runs,
+  .twisty .icon {
+    transition: none !important;
   }
 }

@@ -1449,6 +1449,19 @@ body.has-composer {
   align-self: flex-start;
 }
 
+/* A message that just arrived fades in and rises a little; run.js marks it
+   (the same 180ms is there) and leaves the ones shown before alone. */
+.msg.arrive {
+  animation: msg-arrive 0.18s ease-out;
+}
+
+@keyframes msg-arrive {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
 .msg .who {
   display: flex;
   align-items: center;

@@ -266,12 +266,17 @@ function chat(s: Snapshot, now: number): string {
   return `<section class="chat" aria-label="Conversation with ${esc(lead)}">${items.join("\n")}</section>`;
 }
 
+/**
+ * One message of the conversation. The user's and the agents' messages carry
+ * their ID, so the page's script (media/run.js) can tell one that just
+ * arrived from those it showed before and bring only that one in.
+ */
 function chatItem(s: Snapshot, m: Message, now: number): string {
   const when = `<span class="when" title="${esc(m.created_at)}">${esc(ago(m.created_at, now))}</span>`;
   if (m.sender === "human") {
     const lead = sessionLead(s.run);
     const to = m.recipient !== lead ? `to ${esc(m.recipient)} · ` : "";
-    return `<div class="msg me"><div class="bubble">${chatText(m.body)}</div><div class="meta-line">${to}${when}</div></div>`;
+    return `<div class="msg me" data-msg="${esc(m.id)}"><div class="bubble">${chatText(m.body)}</div><div class="meta-line">${to}${when}</div></div>`;
   }
   if (m.sender === "coordinator" || m.type === "system") {
     const tone = /^(Done|Published)\b/.test(m.body) ? "good" : /^Cancelled\b/.test(m.body) ? "dim" : /^Not finished\b/.test(m.body) ? "warn" : "none";
@@ -282,7 +287,7 @@ function chatItem(s: Snapshot, m: Message, now: number): string {
   const q = m.type === "question" ? (s.questions ?? []).find((x) => x.id === m.question_id) : undefined;
   const asks = m.type === "question" ? ` <span class="muted small">asks</span>` : "";
   const answer = q && q.status === "open" ? `<div class="msg-actions">${button("Reply…", "reply", { arg: q.id, kind: "primary", small: true })}</div>` : "";
-  return `<div class="msg them">
+  return `<div class="msg them" data-msg="${esc(m.id)}">
   <div class="who"><span class="avatar mini role-${esc(role)}">${esc(a ? agentSym(a) : "?")}</span>${esc(m.sender)}${asks}${when}</div>
   <div class="bubble">${chatText(m.body)}</div>${answer}
 </div>`;

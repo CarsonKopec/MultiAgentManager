@@ -376,7 +376,9 @@ func newServer(t *testing.T, c Client) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	ct, st := mcp.NewInMemoryTransports()
-	if _, err := NewServer(c, "crew", "test").Connect(ctx, st, nil); err != nil {
+	s := NewServer("test")
+	AddExec(s, c, "crew")
+	if _, err := s.Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
 	}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx, ct, nil)

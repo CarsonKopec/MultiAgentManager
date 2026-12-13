@@ -717,7 +717,8 @@ test("the page of servers for every project edits global.yaml's servers", () => 
   assert.match(html, /data-server="proxmox-exec" data-path="\[&quot;mcp_servers&quot;,&quot;proxmox-exec&quot;\]"/);
   assert.match(html, /title="Remove this server from crew&#39;s servers for every project"|title="Remove this server from crew's servers for every project"/);
   assert.match(html, /in any project's team|in any project&#39;s team/);
-  assert.match(html, /data-cmd="addServer" data-arg="proxmox-exec"/);
+  assert.match(html, /data-cmd="addServer" data-arg="proxmox"/);
+  assert.doesNotMatch(html, /data-cmd="addServer" data-arg="proxmox-exec"/, "one Proxmox server: its commands come with Add Proxmox");
   assert.doesNotMatch(html, /From every project/);
   assert.match(html, /These servers read|The keys and tokens these servers read/);
   assert.match(html, /PROXMOX_API_TOKEN/);

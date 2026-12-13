@@ -402,9 +402,6 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   } else if (kind === "proxmox") {
     tpl = "proxmox";
     suggested = "proxmox";
-  } else if (kind === "proxmox-exec") {
-    tpl = "proxmox-exec";
-    suggested = "proxmox-exec";
   } else if (kind === "github") {
     tpl = await choose<ServerTemplate>("Add GitHub", [
       { label: "GitHub's hosted server", description: "api.githubcopilot.com, nothing to install", value: "github-hosted" },
@@ -480,41 +477,15 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
     target = cmd.trim();
   } else if (tpl === "proxmox") {
     return askProxmox(name);
-  } else if (tpl === "proxmox-exec") {
-    return askProxmoxExec(name);
   }
   return { name, server: serverTemplate(tpl, target) };
-}
-
-/** Asks for the node crew's runner is on, and whether commands wait for approval. */
-async function askProxmoxExec(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
-  const host = await prompt({
-    title: "Proxmox VE node",
-    prompt: "The node crew reaches over SSH to run commands in its containers: the one you set up with crew proxmox setup root@<node>. Its containers on other nodes of the cluster are reached through it.",
-    placeholder: "pve.lan or 192.168.1.10",
-    validate: (v) => {
-      const a = proxmoxAddress(v);
-      return typeof a === "string" ? a : "";
-    },
-  });
-  if (!host) {
-    return undefined;
-  }
-  const ask = await choose<boolean>("Commands in containers", [
-    { label: "Run without asking", description: "crew's runner reaches only unprivileged containers in crew's pool", value: false },
-    { label: "Ask before each command", description: "every command waits for your approval", value: true },
-  ], "Should agents' commands wait for your approval?");
-  if (ask === undefined) {
-    return undefined;
-  }
-  return { name, server: serverTemplate("proxmox-exec", host, { ask }) };
 }
 
 /** Asks for the Proxmox node, the token's user and the node's certificate fingerprint. */
 async function askProxmox(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
   const host = await prompt({
     title: "Proxmox VE host",
-    prompt: "The node agents reach the Proxmox API on, as in the web UI's address (port 8006 unless you add another).",
+    prompt: "The node agents reach the Proxmox API on, as in the web UI's address (port 8006 unless you add another). crew runs commands in its containers through this node too.",
     placeholder: "pve.lan or 192.168.1.10:8006",
     validate: (v) => {
       const a = proxmoxAddress(v);
@@ -542,5 +513,12 @@ async function askProxmox(name: string): Promise<{ name: string; server: MCPServ
   if (fp === undefined) {
     return undefined;
   }
-  return { name, server: serverTemplate("proxmox", host, { user, fingerprint: fp }) };
+  const ask = await choose<boolean>("Commands in containers", [
+    { label: "Run without asking", description: "crew's runner reaches only unprivileged containers in crew's pool", value: false },
+    { label: "Ask before each command", description: "every command waits for your approval", value: true },
+  ], "Should agents' commands in containers wait for your approval?");
+  if (ask === undefined) {
+    return undefined;
+  }
+  return { name, server: serverTemplate("proxmox", host, { user, fingerprint: fp, ask }) };
 }

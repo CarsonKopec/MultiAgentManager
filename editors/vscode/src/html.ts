@@ -1164,7 +1164,6 @@ function toolsSection(team: Team, info: TeamInfo, global = false): string {
     button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }),
     button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }),
     button("Add Proxmox…", "addServer", { arg: "proxmox", kind: "secondary" }),
-    button("Add Proxmox commands…", "addServer", { arg: "proxmox-exec", kind: "secondary" }),
     button("Add another server…", "addServer", { arg: "other", kind: "ghost" }),
   ];
   const intro = global

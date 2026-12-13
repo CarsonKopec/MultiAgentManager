@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -116,24 +117,33 @@ func proxmoxSetup(args []string) error {
 	if err != nil {
 		return fmt.Errorf("the node is set up, but crew cannot reach its runner: %w", err)
 	}
+	user := "crew@pve"
+	if u, _, ok := strings.Cut(*grant, "!"); ok {
+		user = u
+	}
 	fmt.Printf(`
 crew reaches its runner (%s).
 
-Next, give agents the tool: in the team's settings, Tools, Add Proxmox commands…,
-with node %s. Or in team.yaml:
+Next, give agents the tools: in the team's settings, Tools, Add Proxmox…, with
+node %s; its container_exec runs commands in the pool's containers. Or in
+team.yaml (global.yaml for every project):
 
   mcp_servers:
-    proxmox-exec:
+    proxmox:
       command: crew
       args: [proxmox, mcp]
       env:
         PROXMOX_HOST: %s
-      allow: ["*"]            # run without asking; the runner limits what it reaches
+        PROXMOX_USER: %s
+        PROXMOX_TOKEN_NAME: ${PROXMOX_TOKEN_NAME}
+        PROXMOX_TOKEN_VALUE: ${PROXMOX_API_TOKEN}
+        PROXMOX_TLS_FINGERPRINT: ${PROXMOX_TLS_FINGERPRINT}
+      allow: [container_exec]  # commands run without asking; the runner limits them
       timeout_seconds: 600
 
 Agents create containers for it with pool=%s and unprivileged=1. Run this setup on
 every computer that runs the team: each uses a key of its own (%s).
-`, who, host, host, *pool, dir)
+`, who, host, host, user, *pool, dir)
 	if *grant == "" {
 		fmt.Printf(`
 For agents to make containers with the Proxmox server too, run this setup again
@@ -221,8 +231,10 @@ func proxmoxKey() error {
 	return nil
 }
 
-// proxmoxMCP serves container_exec on stdin and stdout, for a team's
-// mcp_servers entry (command: crew, args: [proxmox, mcp]).
+// proxmoxMCP serves crew's Proxmox server on stdin and stdout, for a team's
+// mcp_servers entry (command: crew, args: [proxmox, mcp]): container_exec,
+// and with an API token in its settings the Proxmox API's tools too, from
+// the Proxmox VE MCP server that it runs in Docker.
 func proxmoxMCP() error {
 	pool := os.Getenv("PROXMOX_POOL")
 	if pool == "" {
@@ -231,7 +243,39 @@ func proxmoxMCP() error {
 	c := pveexec.Client{Host: os.Getenv("PROXMOX_HOST"), Port: os.Getenv("PROXMOX_SSH_PORT")}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := pveexec.NewServer(c, pool, version).Run(ctx, &mcp.StdioTransport{})
+	s := pveexec.NewServer(version)
+	var own []string
+	if !pveexec.ReadOnly(os.Getenv) {
+		pveexec.AddExec(s, c, pool)
+		own = append(own, pveexec.ExecTool)
+	}
+	if pveexec.WantsAPI(os.Getenv) {
+		// Within crew's 45 seconds for a server to start.
+		start, cancel := context.WithTimeout(ctx, 40*time.Second)
+		api, err := pveexec.StartAPI(start, version)
+		cancel()
+		if err != nil {
+			return err
+		}
+		var closing atomic.Bool
+		defer func() {
+			closing.Store(true)
+			api.Close()
+		}()
+		go func() {
+			// Without the API server the tools it served would only fail;
+			// stopping lets crew start both again on the next call.
+			err := api.Wait()
+			if !closing.Load() {
+				fmt.Fprintf(os.Stderr, "crew proxmox mcp: the Proxmox API server stopped (%v)\n", err)
+				os.Exit(1)
+			}
+		}()
+		if _, err := pveexec.AddAPI(ctx, s, api, own); err != nil {
+			return err
+		}
+	}
+	err := s.Run(ctx, &mcp.StdioTransport{})
 	if errors.Is(err, context.Canceled) {
 		return nil
 	}

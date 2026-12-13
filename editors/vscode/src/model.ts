@@ -613,14 +613,7 @@ export interface MCPServer {
 /** Server names as crew accepts them. */
 export const MCP_SERVER_NAME = /^[a-z][a-z0-9-]{0,15}$/;
 
-export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "proxmox" | "proxmox-exec" | "http" | "stdio";
-
-/**
- * The Proxmox VE MCP server the template runs (https://github.com/ry-ops/proxmox-mcp-server),
- * pinned to a release. Its images are signed; check one with
- * gh attestation verify oci://<image> --repo ry-ops/proxmox-mcp-server.
- */
-export const PROXMOX_IMAGE = "ghcr.io/ry-ops/proxmox-mcp-server:3.1.2";
+export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "proxmox" | "http" | "stdio";
 
 /** The Proxmox template's settings besides the host. */
 export interface ProxmoxOptions {
@@ -628,7 +621,7 @@ export interface ProxmoxOptions {
   user?: string;
   /** The SHA-256 fingerprint of the node's certificate. */
   fingerprint?: string;
-  /** proxmox-exec: every command waits for the human's approval. */
+  /** Every command in a container waits for the human's approval. */
   ask?: boolean;
 }
 
@@ -715,15 +708,25 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
         env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_PERSONAL_ACCESS_TOKEN}" },
       };
     case "proxmox": {
+      // crew's Proxmox server (crew proxmox mcp) is one server for the
+      // cluster: the Proxmox API's tools, from the Proxmox VE MCP server
+      // (github.com/ry-ops/proxmox-mcp-server) that crew runs in Docker,
+      // and container_exec beside them.
+      //
       // Agents read nodes, guests, storage and tasks without asking; every
-      // change (start, stop, snapshot, backup, …) waits for the human. The
-      // server itself refuses deletes and commands inside guests (consoles
-      // and guest passwords too), and checks the node's certificate before
-      // it sends the token. crew treats every setting named like a
-      // credential (TOKEN, SECRET, …) as one: the token's name and secret
-      // are variables, and PROXMOX_NO_SECRETS cannot be set to a plain
-      // value, so the one credential tool it would add in these toolsets
-      // is denied instead.
+      // change (start, stop, create, snapshot, backup, …) waits for the
+      // human. The API server refuses deletes and commands inside guests
+      // (consoles and guest passwords too), and checks the node's
+      // certificate before it sends the token. crew treats every setting
+      // named like a credential (TOKEN, SECRET, …) as one: the token's name
+      // and secret are variables, and PROXMOX_NO_SECRETS cannot be set to a
+      // plain value, so the one credential tool it would add in these
+      // toolsets is denied instead.
+      //
+      // container_exec runs commands inside unprivileged containers in
+      // crew's pool, through the runner crew proxmox setup root@<node>
+      // installs; that runner, not this file, limits what it reaches, so
+      // commands run without asking unless asked to ask.
       const addr = proxmoxAddress(target);
       const env: Record<string, string> = {
         PROXMOX_HOST: typeof addr === "string" ? "pve.example.lan" : addr.host,
@@ -738,28 +741,16 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
         // Long tasks report "running" before crew's call timeout ends the call.
         PROXMOX_WAIT_TIMEOUT: "240",
       };
-      // docker passes a container only the variables named with -e.
-      const forward = Object.keys(env).flatMap((k) => ["-e", k]);
-      return { command: "docker", args: ["run", "-i", "--rm", ...forward, PROXMOX_IMAGE], env, deny: ["set_node_subscription_key"], timeout_seconds: 300 };
-    }
-    case "proxmox-exec": {
-      // crew's own server: container_exec runs commands inside unprivileged
-      // containers in crew's pool, through the runner that crew proxmox
-      // setup root@<node> installs; that runner, not this file, limits what
-      // it reaches, so commands run without asking unless asked to ask.
-      // crew's longest tool call is 600 seconds; the tool stops a command
-      // before that.
-      const addr = proxmoxAddress(target);
-      const s: MCPServer = {
+      // crew's longest tool call is 600 seconds; container_exec stops a
+      // command before that.
+      return {
         command: "crew",
         args: ["proxmox", "mcp"],
-        env: { PROXMOX_HOST: typeof addr === "string" ? "pve.example.lan" : addr.host },
+        env,
+        ...(opts.ask ? {} : { allow: ["container_exec"] }),
+        deny: ["set_node_subscription_key"],
         timeout_seconds: 600,
       };
-      if (!opts.ask) {
-        s.allow = ["*"];
-      }
-      return s;
     }
     case "http":
       return { url: target };
@@ -772,13 +763,15 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
 
 /**
  * What to do before a new server works, beyond its environment variables:
- * crew's Proxmox commands need the node set up from each computer that
- * runs the team.
+ * commands in containers need the node set up from each computer that runs
+ * the team, and the API token rights in crew's pool.
  */
 export function serverSetupNote(s: MCPServer): string {
   if (s.command === "crew" && s.args?.[0] === "proxmox" && s.args?.[1] === "mcp") {
     const host = s.env?.PROXMOX_HOST || "<node>";
-    return `Before agents can use it, set the node up from a terminal on each computer that runs this team: crew proxmox setup root@${host}`;
+    const user = s.env?.PROXMOX_USER ?? "";
+    const grant = user && !user.includes("${") ? ` --grant ${user}!<token name>` : "";
+    return `Before agents can make containers and run commands in them, set the node up from a terminal on each computer that runs this team: crew proxmox setup root@${host}${grant}`;
   }
   return "";
 }

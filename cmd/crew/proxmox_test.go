@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -18,42 +17,20 @@ import (
 	"crew/internal/tui"
 )
 
-// proxmoxImage is the release the proxmox preset and the editors' Add
-// Proxmox template (editors/vscode/src/model.ts) run.
-var proxmoxImage = regexp.MustCompile(`^ghcr\.io/ry-ops/proxmox-mcp-server:\d+\.\d+\.\d+$`)
-
-// checkProxmoxDocker checks a Proxmox server that runs in Docker: a pinned
-// release, and every setting in env passed into the container. docker hands
-// a container only the variables named with -e, so a setting without one is
-// silently lost (a lost PROXMOX_READ_ONLY would let writes through).
-func checkProxmoxDocker(t *testing.T, s *config.MCPServer) {
+// checkProxmoxServer checks crew's Proxmox server as the proxmox preset and
+// the editors' Add Proxmox (editors/vscode/src/model.ts) write it: crew runs
+// the API server in Docker itself, the token's secret is a reference, and
+// calls may outlast the API server's own wait for a task.
+func checkProxmoxServer(t *testing.T, s *config.MCPServer) {
 	t.Helper()
-	if s == nil || s.Command != "docker" || len(s.Args) < 4 || !slices.Equal(s.Args[:3], []string{"run", "-i", "--rm"}) {
-		t.Fatalf("not a docker run -i --rm server: %+v", s)
-	}
-	if img := s.Args[len(s.Args)-1]; !proxmoxImage.MatchString(img) {
-		t.Errorf("image %q is not a pinned release of ry-ops/proxmox-mcp-server", img)
-	}
-	var forwarded []string
-	for i, a := range s.Args[:len(s.Args)-1] {
-		if i > 0 && s.Args[i-1] == "-e" {
-			forwarded = append(forwarded, a)
-		}
-	}
-	var set []string
-	for k := range s.Env {
-		set = append(set, k)
-	}
-	slices.Sort(forwarded)
-	slices.Sort(set)
-	if !slices.Equal(forwarded, set) {
-		t.Errorf("forwarded with -e: %v; set in env: %v", forwarded, set)
+	if s == nil || s.Command != "crew" || !slices.Equal(s.Args, []string{"proxmox", "mcp"}) {
+		t.Fatalf("not crew's Proxmox server: %+v", s)
 	}
 	if s.Env["PROXMOX_TOKEN_VALUE"] != "${PROXMOX_API_TOKEN}" {
 		t.Errorf("the token secret must be ${PROXMOX_API_TOKEN}, got %q", s.Env["PROXMOX_TOKEN_VALUE"])
 	}
-	if s.TimeoutSeconds <= 240 {
-		t.Errorf("timeout_seconds %d must outlast PROXMOX_WAIT_TIMEOUT 240", s.TimeoutSeconds)
+	if s.TimeoutSeconds < 600 {
+		t.Errorf("timeout_seconds %d: container_exec may take 570 seconds, API tasks 240", s.TimeoutSeconds)
 	}
 }
 
@@ -71,7 +48,7 @@ func TestProxmoxPreset(t *testing.T) {
 		}
 	}
 	s := team.MCPServers["proxmox"]
-	checkProxmoxDocker(t, s)
+	checkProxmoxServer(t, s)
 	if !s.ReadOnly || s.Env["PROXMOX_READ_ONLY"] != "true" {
 		t.Error("the preset's reports must not be able to change the cluster")
 	}
@@ -100,10 +77,8 @@ agents:
 execution: {mode: local}
 mcp_servers:
   proxmox:
-    command: docker
-    args: [run, -i, --rm, -e, PROXMOX_HOST, -e, PROXMOX_PORT, -e, PROXMOX_USER, -e, PROXMOX_TOKEN_NAME,
-      -e, PROXMOX_TOKEN_VALUE, -e, PROXMOX_TLS_FINGERPRINT, -e, PROXMOX_TOOLSETS, -e, PROXMOX_NO_DELETE,
-      -e, PROXMOX_NO_GUEST_EXEC, -e, PROXMOX_WAIT_TIMEOUT, ghcr.io/ry-ops/proxmox-mcp-server:3.1.2]
+    command: crew
+    args: [proxmox, mcp]
     env:
       PROXMOX_HOST: 192.168.1.10
       PROXMOX_PORT: "8006"
@@ -115,14 +90,15 @@ mcp_servers:
       PROXMOX_NO_DELETE: "true"
       PROXMOX_NO_GUEST_EXEC: "true"
       PROXMOX_WAIT_TIMEOUT: "240"
+    allow: [container_exec]
     deny: [set_node_subscription_key]
-    timeout_seconds: 300
+    timeout_seconds: 600
 `
 	team, err := config.Parse([]byte(body), "team.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkProxmoxDocker(t, team.MCPServers["proxmox"])
+	checkProxmoxServer(t, team.MCPServers["proxmox"])
 	_, err = config.Parse([]byte(strings.Replace(body, "${PROXMOX_TOKEN_NAME}", "automation", 1)), "team.yaml")
 	if err == nil || !strings.Contains(err.Error(), "PROXMOX_TOKEN_NAME") {
 		t.Errorf("a literal token name must be refused: %v", err)
@@ -179,9 +155,10 @@ func TestProxmoxToolPolicy(t *testing.T) {
 }
 
 // crew proxmox mcp is a team's tool server like any other: with allow: ["*"]
-// its one tool runs without asking, and before the setup has run on this
-// computer it says what to do instead of failing obscurely.
-func TestProxmoxExecServer(t *testing.T) {
+// its container_exec runs without asking, and before the setup has run on
+// this computer it says what to do instead of failing obscurely. Read-only,
+// it offers no commands; with an API token it needs Docker, and says so.
+func TestProxmoxServer(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("APPDATA", dir)
 	t.Setenv("XDG_CONFIG_HOME", dir)
@@ -197,7 +174,7 @@ agents:
   worker: {backend: claude-code}
   reviewer: {backend: claude-code}
 mcp_servers:
-  proxmox-exec:
+  proxmox:
     command: crew
     args: [proxmox, mcp]
     env:
@@ -208,24 +185,43 @@ mcp_servers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := *team.MCPServers["proxmox-exec"]
-	s.Command = exe // the test binary, running as crew
-	m := integrations.New(map[string]*config.MCPServer{"proxmox-exec": &s}, t.TempDir(), nil, t.Logf)
-	defer m.Close()
 	ctx := context.Background()
+	manager := func(env map[string]string) *integrations.Manager {
+		s := *team.MCPServers["proxmox"]
+		s.Command = exe // the test binary, running as crew
+		s.Env = map[string]string{"PROXMOX_HOST": "pve.lan"}
+		for k, v := range env {
+			s.Env[k] = v
+		}
+		m := integrations.New(map[string]*config.MCPServer{"proxmox": &s}, t.TempDir(), nil, t.Logf)
+		t.Cleanup(m.Close)
+		return m
+	}
+
+	m := manager(nil)
 	var got []string
 	for _, tl := range m.ToolsFor(ctx, "worker", "worker") {
 		got = append(got, tl.Exposed+":"+tl.Mode.String())
 	}
-	if !slices.Equal(got, []string{"proxmox-exec__container_exec:run"}) {
+	if !slices.Equal(got, []string{"proxmox__container_exec:run"}) {
 		t.Fatalf("agents see %v", got)
 	}
-	tl, err := m.Tool(ctx, "proxmox-exec__container_exec")
+	tl, err := m.Tool(ctx, "proxmox__container_exec")
 	if err != nil {
 		t.Fatal(err)
 	}
 	res, err := m.Call(ctx, tl, json.RawMessage(`{"vmid":107,"command":"ping -c 4 google.com"}`))
 	if err != nil || !res.IsError || !strings.Contains(res.Text, "crew proxmox setup root@pve.lan") {
 		t.Fatalf("before setup: %+v %v", res, err)
+	}
+
+	st := manager(map[string]string{"PROXMOX_READ_ONLY": "true"}).Status(ctx)
+	if len(st) != 1 || st[0].Err != "" || len(st[0].Tools) != 0 {
+		t.Errorf("read-only without a token: %+v", st)
+	}
+
+	st = manager(map[string]string{"PROXMOX_USER": "crew@pve", "PATH": t.TempDir()}).Status(ctx)
+	if len(st) != 1 || !strings.Contains(st[0].Err, "Docker, which is not installed") {
+		t.Errorf("with a token but without Docker: %+v", st)
 	}
 }

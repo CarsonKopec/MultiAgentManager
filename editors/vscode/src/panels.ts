@@ -512,7 +512,7 @@ class TeamPanel {
         "# leaves some or all out with skip_global_mcp_servers: [name] (or [*]).",
         "#",
         "# mcp_servers:",
-        "#   proxmox-exec:",
+        "#   proxmox:",
         "#     command: crew",
         "#     args: [proxmox, mcp]",
         "#     env: {PROXMOX_HOST: pve.lan}",
@@ -758,9 +758,6 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   } else if (kind === "proxmox") {
     tpl = "proxmox";
     suggested = "proxmox";
-  } else if (kind === "proxmox-exec") {
-    tpl = "proxmox-exec";
-    suggested = "proxmox-exec";
   } else if (kind === "github") {
     const pick = await vscode.window.showQuickPick(
       [
@@ -847,45 +844,15 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
     target = cmd.trim();
   } else if (tpl === "proxmox") {
     return askProxmox(name);
-  } else if (tpl === "proxmox-exec") {
-    return askProxmoxExec(name);
   }
   return { name, server: serverTemplate(tpl, target) };
-}
-
-/** Asks for the node crew's runner is on, and whether commands wait for approval. */
-async function askProxmoxExec(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
-  const host = await vscode.window.showInputBox({
-    title: "Proxmox VE node",
-    prompt: "The node crew reaches over SSH to run commands in its containers: the one you set up with crew proxmox setup root@<node>. Its containers on other nodes of the cluster are reached through it.",
-    placeHolder: "pve.lan or 192.168.1.10",
-    ignoreFocusOut: true,
-    validateInput: (v) => {
-      const a = proxmoxAddress(v);
-      return typeof a === "string" ? a : undefined;
-    },
-  });
-  if (!host) {
-    return undefined;
-  }
-  const pick = await vscode.window.showQuickPick(
-    [
-      { label: "Run without asking", description: "crew's runner reaches only unprivileged containers in crew's pool", ask: false },
-      { label: "Ask before each command", description: "every command waits for your approval", ask: true },
-    ],
-    { title: "Commands in containers", placeHolder: "Should agents' commands wait for your approval?", ignoreFocusOut: true },
-  );
-  if (!pick) {
-    return undefined;
-  }
-  return { name, server: serverTemplate("proxmox-exec", host, { ask: pick.ask }) };
 }
 
 /** Asks for the Proxmox node, the token's user and the node's certificate fingerprint. */
 async function askProxmox(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
   const host = await vscode.window.showInputBox({
     title: "Proxmox VE host",
-    prompt: "The node agents reach the Proxmox API on, as in the web UI's address (port 8006 unless you add another).",
+    prompt: "The node agents reach the Proxmox API on, as in the web UI's address (port 8006 unless you add another). crew runs commands in its containers through this node too.",
     placeHolder: "pve.lan or 192.168.1.10:8006",
     ignoreFocusOut: true,
     validateInput: (v) => {
@@ -916,7 +883,17 @@ async function askProxmox(name: string): Promise<{ name: string; server: MCPServ
   if (fp === undefined) {
     return undefined;
   }
-  return { name, server: serverTemplate("proxmox", host, { user, fingerprint: fp }) };
+  const pick = await vscode.window.showQuickPick(
+    [
+      { label: "Run without asking", description: "crew's runner reaches only unprivileged containers in crew's pool", ask: false },
+      { label: "Ask before each command", description: "every command waits for your approval", ask: true },
+    ],
+    { title: "Commands in containers", placeHolder: "Should agents' commands in containers wait for your approval?", ignoreFocusOut: true },
+  );
+  if (!pick) {
+    return undefined;
+  }
+  return { name, server: serverTemplate("proxmox", host, { user, fingerprint: fp, ask: pick.ask }) };
 }
 
 /** Says which environment variables a new server needs, by name only, and offers to set the missing ones. */

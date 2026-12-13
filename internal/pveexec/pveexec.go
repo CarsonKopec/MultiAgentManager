@@ -6,7 +6,8 @@
 // that key runs the runner and nothing else. The runner accepts only
 // unprivileged containers in one pool (crew's), on any node of the cluster,
 // and runs the command inside the container, never on the node. Client
-// talks to it over ssh, and NewServer offers it to agents as an MCP tool.
+// talks to it over ssh, and AddExec offers it to agents as an MCP tool, in
+// crew's Proxmox server beside the Proxmox API's tools (see api.go).
 package pveexec
 
 import (
@@ -438,12 +439,20 @@ const (
 	maxSecs     = 570
 )
 
-// NewServer offers the runner to agents as one tool, container_exec.
-func NewServer(c Client, pool, version string) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "crew-proxmox", Version: version}, nil)
+// ExecTool is the name of the tool that runs commands in containers.
+const ExecTool = "container_exec"
+
+// NewServer is crew's Proxmox server, without tools yet: AddExec and AddAPI
+// add them.
+func NewServer(version string) *mcp.Server {
+	return mcp.NewServer(&mcp.Implementation{Name: "crew-proxmox", Version: version}, nil)
+}
+
+// AddExec offers the runner to agents as one tool, container_exec.
+func AddExec(s *mcp.Server, c Client, pool string) {
 	yes := true
 	mcp.AddTool(s, &mcp.Tool{
-		Name: "container_exec",
+		Name: ExecTool,
 		Description: "Run a shell command as root inside an LXC container on the Proxmox VE cluster, and get its output and exit status. " +
 			"Only running, unprivileged containers in the " + pool + " pool qualify: create containers with pool=" + pool +
 			" and unprivileged=1 to use this (Proxmox refuses crew's API token a container outside that pool, with a 403). The command runs with /bin/sh -c, without a terminal or input, so use " +
@@ -482,7 +491,6 @@ func NewServer(c Client, pool, version string) *mcp.Server {
 		}
 		return toolText(r.Code == exitTimedOut, strings.TrimRight(b.String(), "\n")), nil, nil
 	})
-	return s
 }
 
 func toolText(isErr bool, text string) *mcp.CallToolResult {

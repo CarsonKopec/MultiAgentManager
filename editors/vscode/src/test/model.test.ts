@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, NO_LIMIT, PROXMOX_IMAGE, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, splitCommand, tlsFingerprint, globalSkipList } from "../model";
+import { MCP_SERVER_NAME, NO_LIMIT, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, splitCommand, tlsFingerprint, globalSkipList } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -22,17 +22,15 @@ test("server templates reference credentials by name only", () => {
   assert.deepEqual(serverTemplate("stdio", "solo"), { command: "solo" });
 });
 
-test("the Proxmox template runs the pinned server in Docker with the token by reference", () => {
+test("the Proxmox template is crew's one Proxmox server, with the token by reference", () => {
   const fp = "ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89:ab:cd:ef:01:23:45:67:89";
   const s = serverTemplate("proxmox", "https://pve.lan:8443/#v1:0:18:4", { user: " ops@pve ", fingerprint: fp });
-  assert.equal(s.command, "docker");
+  // crew runs the API server in Docker itself (internal/pveexec/api.go),
+  // beside its container_exec.
+  assert.equal(s.command, "crew");
+  assert.deepEqual(s.args, ["proxmox", "mcp"]);
   assert.equal(s.url, undefined);
-  assert.equal(s.args?.at(-1), PROXMOX_IMAGE);
-  assert.match(PROXMOX_IMAGE, /^ghcr\.io\/ry-ops\/proxmox-mcp-server:\d+\.\d+\.\d+$/, "a released version, not latest");
   const env = s.env ?? {};
-  // docker hands the container only the variables named with -e: every one the template sets.
-  const forwarded = (s.args ?? []).filter((_, i, a) => a[i - 1] === "-e");
-  assert.deepEqual(forwarded.sort(), Object.keys(env).sort());
   assert.equal(env.PROXMOX_HOST, "pve.lan");
   assert.equal(env.PROXMOX_PORT, "8443");
   assert.equal(env.PROXMOX_USER, "ops@pve");
@@ -49,26 +47,25 @@ test("the Proxmox template runs the pinned server in Docker with the token by re
     assert.ok(!credentialName.test(k) || /^\$\{[A-Z_]+\}$/.test(v), `${k} needs a \${NAME} reference`);
   }
   assert.deepEqual(s.deny, ["set_node_subscription_key"]);
-  // A wait inside the server ends before crew's call timeout does.
+  // A wait inside the API server, and container_exec's longest command (570
+  // seconds), end before crew's call timeout does.
   assert.ok(Number(env.PROXMOX_WAIT_TIMEOUT) < (s.timeout_seconds ?? 60));
-  assert.equal(s.allow, undefined, "writes wait for approval: the server marks its read tools read-only");
+  assert.equal(s.timeout_seconds, 600);
+  // Commands in containers run without asking (crew's runner limits them);
+  // API writes wait for approval: the server marks its read tools read-only.
+  assert.deepEqual(s.allow, ["container_exec"]);
+  assert.equal(serverTemplate("proxmox", "pve.lan", { ask: true }).allow, undefined, "every command waits for approval too");
+  assert.equal(
+    serverSetupNote(s),
+    "Before agents can make containers and run commands in them, set the node up from a terminal on each computer that runs this team: crew proxmox setup root@pve.lan --grant ops@pve!<token name>",
+  );
+  assert.equal(serverSetupNote({ command: "crew", args: ["proxmox", "mcp"], env: { PROXMOX_HOST: "pve01" } }).endsWith("crew proxmox setup root@pve01"), true);
+  assert.equal(serverSetupNote(serverTemplate("jenkins")), "");
 
   const later = serverTemplate("proxmox", "192.168.1.10");
   assert.equal(later.env?.PROXMOX_PORT, "8006");
   assert.equal(later.env?.PROXMOX_USER, "crew@pve");
   assert.deepEqual(serverEnvRefs(later), ["PROXMOX_TOKEN_NAME", "PROXMOX_API_TOKEN", "PROXMOX_TLS_FINGERPRINT"]);
-});
-
-test("Proxmox commands run on crew's own server, limited by its runner on the node", () => {
-  const s = serverTemplate("proxmox-exec", "https://pve01.lan:8006/");
-  assert.deepEqual(s, { command: "crew", args: ["proxmox", "mcp"], env: { PROXMOX_HOST: "pve01.lan" }, timeout_seconds: 600, allow: ["*"] });
-  assert.deepEqual(serverEnvRefs(s), [], "no credentials: crew's own SSH key reaches the runner");
-  assert.ok(MCP_SERVER_NAME.test("proxmox-exec"));
-  assert.equal(serverSetupNote(s), "Before agents can use it, set the node up from a terminal on each computer that runs this team: crew proxmox setup root@pve01.lan");
-  const asking = serverTemplate("proxmox-exec", "192.168.1.10", { ask: true });
-  assert.equal(asking.allow, undefined, "every command waits for approval");
-  assert.equal(asking.env?.PROXMOX_HOST, "192.168.1.10");
-  assert.equal(serverSetupNote(serverTemplate("proxmox", "pve.lan")), "");
 });
 
 test("Proxmox hosts, users and fingerprints as people type them", () => {

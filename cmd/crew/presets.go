@@ -290,8 +290,8 @@ automations:
 #     approve: ["publish_*", "post_*"] # always ask you first
 `,
 	"proxmox": `# Scheduled reports on a Proxmox VE cluster, on Claude Code. Agents read the
-# cluster through the Proxmox MCP server (github.com/ry-ops/proxmox-mcp-server,
-# run in Docker) and change nothing. Keep this file in the repository that
+# cluster through crew's Proxmox server, which runs the Proxmox VE MCP server
+# (github.com/ry-ops/proxmox-mcp-server) in Docker, and change nothing. Keep this file in the repository that
 # describes your infrastructure (Ansible, Terraform, notes), so agents can
 # compare what runs with what is written down. Before the first run:
 #   1. On a node, create a read-only user and token for crew:
@@ -342,12 +342,9 @@ limits:                       # per run
 
 mcp_servers:
   proxmox:
-    command: docker
-    args: [run, -i, --rm, -e, PROXMOX_HOST, -e, PROXMOX_PORT, -e, PROXMOX_USER,
-      -e, PROXMOX_TOKEN_NAME, -e, PROXMOX_TOKEN_VALUE, -e, PROXMOX_TLS_FINGERPRINT,
-      -e, PROXMOX_TOOLSETS, -e, PROXMOX_READ_ONLY, -e, PROXMOX_WAIT_TIMEOUT,
-      ghcr.io/ry-ops/proxmox-mcp-server:3.1.2]
-    env:                      # docker passes the container only the variables named with -e
+    command: crew
+    args: [proxmox, mcp]
+    env:
       PROXMOX_HOST: pve.example.lan   # your node, without https:// or the port
       PROXMOX_PORT: "8006"
       PROXMOX_USER: crew@pve
@@ -355,11 +352,11 @@ mcp_servers:
       PROXMOX_TOKEN_VALUE: ${PROXMOX_API_TOKEN}
       PROXMOX_TLS_FINGERPRINT: ${PROXMOX_TLS_FINGERPRINT}
       PROXMOX_TOOLSETS: nodes,qemu,lxc,storage,cluster
-      PROXMOX_READ_ONLY: "true"       # the server refuses every write
+      PROXMOX_READ_ONLY: "true"       # refuses every write, and leaves out commands in containers
       PROXMOX_WAIT_TIMEOUT: "240"
     agents: [ops-lead, reviewer]
     read_only: true           # agents see only the read tools
-    timeout_seconds: 300
+    timeout_seconds: 600
 
 # Each job starts one run when due, never more than one unfinished run per job.
 automations:

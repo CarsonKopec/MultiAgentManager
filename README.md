@@ -208,7 +208,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--team team.yaml \| --global] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …), its own and those for every project, and list every tool with its policy; `--global` lists the servers for every project |
-| `crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]`, `crew proxmox check\|exec\|key\|mcp` | Let agents run commands inside unprivileged containers in crew's pool on a Proxmox VE cluster; see [Commands inside crew's containers](#commands-inside-crews-containers) |
+| `crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]`, `crew proxmox check\|exec\|key\|mcp` | crew's Proxmox server (`mcp`): the Proxmox API's tools, and commands inside unprivileged containers in crew's pool once `setup` has run; see [Proxmox VE](#proxmox-ve) |
 | `crew api` | JSON-lines API on stdin/stdout for editor integrations (used by the VS Code extension) |
 
 ### Cleaning up runs
@@ -436,14 +436,13 @@ Servers you want in every project, such as Proxmox, go once in crew's settings f
 # global.yaml
 mcp_servers:
   proxmox:
-    command: docker
-    args: [run, -i, --rm, ...]
-    agents: [supervisor]       # names or roles, in any project's team
-  proxmox-exec:
     command: crew
     args: [proxmox, mcp]
-    env: {PROXMOX_HOST: pve01}
-    allow: ["*"]
+    env:                       # the settings Add Proxmox writes; see Proxmox VE
+      PROXMOX_HOST: pve01
+      PROXMOX_USER: crew@pve
+    agents: [supervisor]       # names or roles, in any project's team
+    allow: [container_exec]
     timeout_seconds: 600
 ```
 
@@ -456,7 +455,7 @@ mcp_servers:
 
 ## Proxmox VE
 
-Agents can read a Proxmox VE cluster and, with your approval, manage it through [ry-ops/proxmox-mcp-server](https://github.com/ry-ops/proxmox-mcp-server), an MCP server that crew runs in Docker. Add it to a team from team settings (**Tools**, **Add Proxmox…**), or start a team that reports on a cluster with `crew init --preset proxmox`.
+Agents can read a Proxmox VE cluster, manage it with your approval, and run commands inside crew's containers, through one server: crew's own, `crew proxmox mcp`. For the Proxmox API's tools it runs [ry-ops/proxmox-mcp-server](https://github.com/ry-ops/proxmox-mcp-server) in Docker and passes its tools through unchanged; beside them it offers `container_exec` ([Commands inside crew's containers](#commands-inside-crews-containers)). Add it to a team from team settings (**Tools**, **Add Proxmox…**), or start a team that reports on a cluster with `crew init --preset proxmox`.
 
 **A token for crew.** On a node, create a user for crew and an API token for it. Proxmox shows the token's secret only once:
 
@@ -475,10 +474,8 @@ PVEAuditor lets agents read everything and change nothing. Before agents can ask
 ```yaml
 mcp_servers:
   proxmox:
-    command: docker
-    args: [run, -i, --rm, -e, PROXMOX_HOST, -e, PROXMOX_PORT, -e, PROXMOX_USER, -e, PROXMOX_TOKEN_NAME,
-      -e, PROXMOX_TOKEN_VALUE, -e, PROXMOX_TLS_FINGERPRINT, -e, PROXMOX_TOOLSETS, -e, PROXMOX_NO_DELETE,
-      -e, PROXMOX_NO_GUEST_EXEC, -e, PROXMOX_WAIT_TIMEOUT, ghcr.io/ry-ops/proxmox-mcp-server:3.1.2]
+    command: crew                 # crew's own binary, wherever it is installed
+    args: [proxmox, mcp]
     env:
       PROXMOX_HOST: pve.lan
       PROXMOX_PORT: "8006"
@@ -490,19 +487,21 @@ mcp_servers:
       PROXMOX_NO_DELETE: "true"
       PROXMOX_NO_GUEST_EXEC: "true"
       PROXMOX_WAIT_TIMEOUT: "240"
+    allow: [container_exec]       # commands in containers run without asking
     deny: [set_node_subscription_key]
-    timeout_seconds: 300
+    timeout_seconds: 600
 ```
 
-- **Settings reach the container only with `-e`.** Docker passes a container only the variables named with `-e`, so add `-e NAME` to `args` for every setting you add to `env`.
-- **Reads run, changes wait for you.** The server marks its read tools read-only, so agents list nodes, guests, storage, tasks and logs without asking. Starting, stopping, snapshots, backups and every other change wait for your approval. The server itself refuses deletes and commands inside guests, including consoles and guest passwords. Add `PROXMOX_PROTECTED_VMIDS: "100,101"` to keep guests out of reach altogether, or `PROXMOX_NO_POWER: "true"` to hide power actions. `PROXMOX_NO_SECRETS` cannot be used, because crew requires a `${NAME}` value for any setting named like a credential; the one credential tool in these toolsets is denied instead.
+- **One server, two parts.** With a token in its settings, crew starts the API server (`docker run -i --rm` with the pinned image) and hands it every `PROXMOX_` setting by name, never on a command line; `PROXMOX_POOL` and `PROXMOX_SSH_PORT` are crew's own. Leave out `PROXMOX_USER` and the `PROXMOX_TOKEN_` settings for `container_exec` alone. Without Docker, the server says so. `crew mcp proxmox` lists the tools agents see, with their policy.
+- **Reads run, changes wait for you.** The server marks its read tools read-only, so agents list nodes, guests, storage, tasks and logs without asking. Starting, stopping, snapshots, backups and every other change wait for your approval. The server itself refuses deletes and commands inside guests, including consoles and guest passwords. Add `PROXMOX_PROTECTED_VMIDS: "100,101"` to keep guests out of reach altogether, or `PROXMOX_NO_POWER: "true"` to hide power actions. `PROXMOX_NO_SECRETS` cannot be used, because crew requires a `${NAME}` value for any setting named like a credential; the one credential tool in these toolsets is denied instead. Commands in containers run without asking (`allow: [container_exec]`), because crew's runner limits what they reach; answer **Ask before each command** in Add Proxmox to have them wait for you too.
 - **Every tool costs context.** These toolsets hold about 190 tools, roughly 27k tokens in each turn of every agent that may use the server. Give the server only to the agents that need it (`agents: [supervisor]`), and narrow `PROXMOX_TOOLSETS` (`nodes`, `qemu`, `lxc`, `storage`, `cluster`, `access`, `firewall`, `disks`, `ceph`, …). `crew mcp proxmox` lists the tools agents see, with their policy.
 - **Long tasks.** Clones, backups and migrations return a task ID; with `wait: true` the server waits for the task, up to `PROXMOX_WAIT_TIMEOUT` seconds, then reports it as still running. Keep that below `timeout_seconds`, so crew never cuts a call off and marks it uncertain.
-- **A pinned release.** The image is a release, not `latest`. To update, change the tag; check an image with `gh attestation verify oci://ghcr.io/ry-ops/proxmox-mcp-server:<tag> --repo ry-ops/proxmox-mcp-server`.
+- **A pinned release.** crew runs a release of the API server, not `latest` (`ghcr.io/ry-ops/proxmox-mcp-server:3.1.2`), and moves it with crew's own updates. Check an image with `gh attestation verify oci://ghcr.io/ry-ops/proxmox-mcp-server:<tag> --repo ry-ops/proxmox-mcp-server`. Docker pulls it the first time; if crew gives up waiting for the server while it does, run `docker pull` with that image once.
+- **Older team files** that run the API server with `command: docker` and commands as a second `crew proxmox mcp` server keep working. To make them one, give the `crew proxmox mcp` server the API server's `env` (not its `args`), add `container_exec` to its `allow` and `timeout_seconds: 600`, and remove the Docker one.
 
 ### Commands inside crew's containers
 
-The Proxmox API cannot run a command inside an LXC container, so neither can the Proxmox MCP server. crew can: `crew proxmox setup` installs a small runner on a node, and agents get a `container_exec` tool that reaches it. Together with the Proxmox server, agents can then make a container, start it, and work inside it (install packages, run updates, check its network) without you.
+The Proxmox API cannot run a command inside an LXC container, so neither can the API server. crew can: `crew proxmox setup` installs a small runner on a node, and crew's Proxmox server offers a `container_exec` tool that reaches it, beside the API's tools. Agents can then make a container, start it, and work inside it (install packages, run updates, check its network) without you.
 
 **What crew may reach.** The runner runs commands only inside running, unprivileged containers in one pool, `crew`, on any node of the cluster (it reaches other nodes the way Proxmox does, over the cluster's own SSH). The command runs inside the container as its root, never on the node. crew logs in with an SSH key of its own, which root's `authorized_keys` allows to run the runner and nothing else (`command=…,restrict`: no shell, terminal or forwarding). Your other guests stay out of reach, and so do privileged containers, even in the pool.
 
@@ -524,20 +523,9 @@ Try it with `crew proxmox exec pve01 <CTID> -- ping -c 4 google.com`.
 
 Proxmox lets the token make a container only when the request names the pool, so agents create containers with `pool=crew` (and `unprivileged=1`, which the runner requires); the tool's description tells them so.
 
-**Give agents the tool.** In the team's settings, **Tools**, **Add Proxmox commands…** asks for the node and whether commands wait for you; to give it to every project at once, use the same button on the page of [servers for every project](#servers-for-every-project). It writes:
+**Agents' tool.** `container_exec` comes with the Proxmox server, on the node in its `PROXMOX_HOST`; **Add Proxmox…** asks whether commands wait for you. To give it to every project at once, use the same button on the page of [servers for every project](#servers-for-every-project).
 
-```yaml
-mcp_servers:
-  proxmox-exec:
-    command: crew                 # crew's own binary, wherever it is installed
-    args: [proxmox, mcp]
-    env:
-      PROXMOX_HOST: pve01
-    allow: ["*"]                  # run without asking; the runner limits what it reaches
-    timeout_seconds: 600
-```
-
-- **Without asking, end to end.** For agents to make and start containers without waiting for you too, add `allow: ["*"]` to the Proxmox server (its **Allow** list in team settings). The token's rights are then what keeps agents in the pool, and `PROXMOX_NO_DELETE` still keeps deletes out of reach.
+- **Without asking, end to end.** For agents to make and start containers without waiting for you too, set the Proxmox server's `allow` to `["*"]` (its **Allow** list in team settings). The token's rights are then what keeps agents in the pool, and `PROXMOX_NO_DELETE` still keeps deletes out of reach.
 - **Long commands.** A command may run for up to 570 seconds (crew waits at most 600 for a tool). Agents start longer work in the background (`nohup … > /root/job.log 2>&1 &`) and read its log later. Output is cut to its last 64 KiB.
 - **Taking it back.** Remove crew's line (it starts with `command="/usr/local/sbin/crew-pct-exec"`) from `/root/.ssh/authorized_keys` on a node; on Proxmox that file is shared by the whole cluster. Then delete the runner, and remove the token's rights under Datacenter, Permissions.
 
@@ -548,7 +536,7 @@ mcp_servers:
 - **health**, daily: quorum and offline nodes, high CPU, memory or load, storage over 85% full, tasks that failed in the last 24 hours (with the end of their logs), and guests set to start at boot that are not running.
 - **backups**, weekly: guests no backup job covers, guests with no successful backup in the last 7 days, failed backup tasks, and snapshots older than 30 days.
 
-The `ops-lead` supervisor answers each job with a report, and the reviewer spot-checks it against the cluster; only those two may use the server. Both `read_only: true` (crew shows agents only the read tools) and `PROXMOX_READ_ONLY` (the server refuses every write) are set. Set `PROXMOX_HOST` in the file, save `PROXMOX_TOKEN_NAME`, `PROXMOX_API_TOKEN` and `PROXMOX_TLS_FINGERPRINT`, check with `crew mcp`, try the jobs with `crew automate once`, then schedule them with `crew automate watch`.
+The `ops-lead` supervisor answers each job with a report, and the reviewer spot-checks it against the cluster; only those two may use the server. Both `read_only: true` (crew shows agents only the read tools) and `PROXMOX_READ_ONLY` (the API server refuses every write, and crew offers no commands in containers) are set. Set `PROXMOX_HOST` in the file, save `PROXMOX_TOKEN_NAME`, `PROXMOX_API_TOKEN` and `PROXMOX_TLS_FINGERPRINT`, check with `crew mcp`, try the jobs with `crew automate once`, then schedule them with `crew automate watch`.
 
 To let agents act, remove both read-only settings and give the token the rights: every change then waits for your approval in the TUI, `crew inbox` or `crew approve`, unless an `allow` glob such as `create_vm_snapshot` lets it run. The file has a commented-out weekly snapshot job to start from.
 
@@ -581,7 +569,7 @@ pct start 210
 | --- | --- | --- |
 | Template | Debian 13 standard (12 works too) | `crew server install` sets up a systemd service |
 | Unprivileged | yes | root in the container is not root on the node |
-| Features | `nesting=1,keyctl=1` | Docker inside the container, for the Proxmox MCP server and `execution.mode: container`; Debian 13's systemd wants nesting too |
+| Features | `nesting=1,keyctl=1` | Docker inside the container, for the Proxmox server's API tools and `execution.mode: container`; Debian 13's systemd wants nesting too |
 | Cores | 4 (2 at least) | every agent is a CLI process of its own, and builds and tests run here |
 | Memory | 8 GB and 2 GB swap (4 GB at least) | a Claude Code agent takes about 0.5 GB; a team of three or four and a build fit |
 | Disk | 64 GB (32 at least) | every run gets a git worktree of its own, besides package caches and Docker images |
@@ -592,7 +580,7 @@ pct start 210
 - **A fixed address.** Reserve the container's address on your router (`pct config 210` shows its MAC address), or give it one in `--net0`: `ip=192.168.1.50/24,gw=192.168.1.1`.
 - **Storage.** `local-lvm` is the node's default storage; use yours (`local-zfs`, …).
 - **Large builds.** Gradle builds and other memory-hungry projects want 12–16 GB. Or keep those projects on your PC: work for them waits on the server until the PC is on (see Linking your PC below).
-- **Without Docker** (no Proxmox MCP server, `execution.mode: local`), `keyctl=1` can go; keep `nesting=1`. Proxmox recommends a VM for Docker: if Docker misbehaves in the container, a VM with the same sizes works the same way.
+- **Without Docker** (no Proxmox API tools, `execution.mode: local`), `keyctl=1` can go; keep `nesting=1`. Proxmox recommends a VM for Docker: if Docker misbehaves in the container, a VM with the same sizes works the same way.
 - **Tailscale in the container** needs the tunnel device. Add these lines to `/etc/pve/lxc/210.conf` and restart the container, or run Tailscale on the node as a subnet router instead:
 
   ```

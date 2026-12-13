@@ -268,8 +268,9 @@ Set up
                                         the node that crew's own SSH key may run, and nothing else
                                         (--grant: the Proxmox server's API token may make containers in the pool too)
   crew proxmox check NODE | exec NODE CTID -- COMMAND | key
-  crew proxmox mcp                      the container_exec tool, for a team's mcp_servers
-                                        (command: crew, args: [proxmox, mcp], PROXMOX_HOST)
+  crew proxmox mcp                      crew's Proxmox server, for a team's mcp_servers (command: crew,
+                                        args: [proxmox, mcp]): container_exec, and with an API token
+                                        the Proxmox API's tools, which it runs in Docker
   crew api                              JSON-lines API on stdin/stdout for editor integrations
   crew version
 

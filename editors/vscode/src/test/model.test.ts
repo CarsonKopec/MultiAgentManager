@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, NO_LIMIT, PROXMOX_IMAGE, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, splitCommand, tlsFingerprint } from "../model";
+import { MCP_SERVER_NAME, NO_LIMIT, PROXMOX_IMAGE, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, splitCommand, tlsFingerprint } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -57,6 +57,18 @@ test("the Proxmox template runs the pinned server in Docker with the token by re
   assert.equal(later.env?.PROXMOX_PORT, "8006");
   assert.equal(later.env?.PROXMOX_USER, "crew@pve");
   assert.deepEqual(serverEnvRefs(later), ["PROXMOX_TOKEN_NAME", "PROXMOX_API_TOKEN", "PROXMOX_TLS_FINGERPRINT"]);
+});
+
+test("Proxmox commands run on crew's own server, limited by its runner on the node", () => {
+  const s = serverTemplate("proxmox-exec", "https://pve01.lan:8006/");
+  assert.deepEqual(s, { command: "crew", args: ["proxmox", "mcp"], env: { PROXMOX_HOST: "pve01.lan" }, timeout_seconds: 600, allow: ["*"] });
+  assert.deepEqual(serverEnvRefs(s), [], "no credentials: crew's own SSH key reaches the runner");
+  assert.ok(MCP_SERVER_NAME.test("proxmox-exec"));
+  assert.equal(serverSetupNote(s), "Before agents can use it, set the node up from a terminal on each computer that runs this team: crew proxmox setup root@pve01.lan");
+  const asking = serverTemplate("proxmox-exec", "192.168.1.10", { ask: true });
+  assert.equal(asking.allow, undefined, "every command waits for approval");
+  assert.equal(asking.env?.PROXMOX_HOST, "192.168.1.10");
+  assert.equal(serverSetupNote(serverTemplate("proxmox", "pve.lan")), "");
 });
 
 test("Proxmox hosts, users and fingerprints as people type them", () => {

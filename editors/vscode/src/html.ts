@@ -1119,6 +1119,7 @@ function toolsSection(team: Team, info: TeamInfo): string {
     button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }),
     button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }),
     button("Add Proxmox…", "addServer", { arg: "proxmox", kind: "secondary" }),
+    button("Add Proxmox commands…", "addServer", { arg: "proxmox-exec", kind: "secondary" }),
     button("Add another server…", "addServer", { arg: "other", kind: "ghost" }),
   ];
   return `<section class="card settings" id="tools"><h2>Tools (MCP servers) <span class="count">${names.length}</span></h2>

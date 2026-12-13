@@ -208,6 +208,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
+| `crew proxmox setup root@NODE [--pool crew]`, `crew proxmox check\|exec\|key\|mcp` | Let agents run commands inside unprivileged containers in crew's pool on a Proxmox VE cluster; see [Commands inside crew's containers](#commands-inside-crews-containers) |
 | `crew api` | JSON-lines API on stdin/stdout for editor integrations (used by the VS Code extension) |
 
 ### Cleaning up runs
@@ -472,6 +473,51 @@ mcp_servers:
 - **Every tool costs context.** These toolsets hold about 190 tools, roughly 27k tokens in each turn of every agent that may use the server. Give the server only to the agents that need it (`agents: [supervisor]`), and narrow `PROXMOX_TOOLSETS` (`nodes`, `qemu`, `lxc`, `storage`, `cluster`, `access`, `firewall`, `disks`, `ceph`, …). `crew mcp proxmox` lists the tools agents see, with their policy.
 - **Long tasks.** Clones, backups and migrations return a task ID; with `wait: true` the server waits for the task, up to `PROXMOX_WAIT_TIMEOUT` seconds, then reports it as still running. Keep that below `timeout_seconds`, so crew never cuts a call off and marks it uncertain.
 - **A pinned release.** The image is a release, not `latest`. To update, change the tag; check an image with `gh attestation verify oci://ghcr.io/ry-ops/proxmox-mcp-server:<tag> --repo ry-ops/proxmox-mcp-server`.
+
+### Commands inside crew's containers
+
+The Proxmox API cannot run a command inside an LXC container, so neither can the Proxmox MCP server. crew can: `crew proxmox setup` installs a small runner on a node, and agents get a `container_exec` tool that reaches it. Together with the Proxmox server, agents can then make a container, start it, and work inside it (install packages, run updates, check its network) without you.
+
+**What crew may reach.** The runner runs commands only inside running, unprivileged containers in one pool, `crew`, on any node of the cluster (it reaches other nodes the way Proxmox does, over the cluster's own SSH). The command runs inside the container as its root, never on the node. crew logs in with an SSH key of its own, which root's `authorized_keys` allows to run the runner and nothing else (`command=…,restrict`: no shell, terminal or forwarding). Your other guests stay out of reach, and so do privileged containers, even in the pool.
+
+**Rights for the token.** For agents to make containers in that pool, the Proxmox token needs more than PVEAuditor. Make the pool and grant only what making a container needs (with Privilege Separation off for the token, so it has its user's rights):
+
+```sh
+pveum user token modify crew@pve <token> --privsep 0
+pveum pool add crew --comment "guests crew manages"
+pveum acl modify /pool/crew --users crew@pve --roles PVEVMAdmin              # guests in the pool
+pveum acl modify /storage/local --users crew@pve --roles PVEDatastoreUser    # templates
+pveum acl modify /storage/local-lvm --users crew@pve --roles PVEDatastoreUser # root disks
+pveum acl modify /sdn/zones/localnetwork/vmbr0 --users crew@pve --roles PVESDNUser  # the bridge
+pveum user token permissions crew@pve <token>                                 # check
+```
+
+Agents create containers with `pool=crew` and `unprivileged=1`; the token can make no other kind.
+
+**Set a node up**, from a terminal on each computer that runs the team (each has a key of its own; on a crew server, as the service's user):
+
+```powershell
+crew proxmox setup root@pve01
+```
+
+ssh asks for root's password once. The setup makes crew's key (in crew's settings folder, `proxmox/`), installs the runner as `/usr/local/sbin/crew-pct-exec`, makes the `crew` pool if it is missing (`--pool` names another), allows the key to run the runner, and checks that crew reaches it. Try it with `crew proxmox exec pve01 <CTID> -- ping -c 4 google.com`.
+
+**Give agents the tool.** In the team's settings, **Tools**, **Add Proxmox commands…** asks for the node and whether commands wait for you. It writes:
+
+```yaml
+mcp_servers:
+  proxmox-exec:
+    command: crew                 # crew's own binary, wherever it is installed
+    args: [proxmox, mcp]
+    env:
+      PROXMOX_HOST: pve01
+    allow: ["*"]                  # run without asking; the runner limits what it reaches
+    timeout_seconds: 600
+```
+
+- **Without asking, end to end.** For agents to make and start containers without waiting for you too, add `allow: ["*"]` to the Proxmox server (its **Allow** list in team settings). The token's rights are then what keeps agents in the pool, and `PROXMOX_NO_DELETE` still keeps deletes out of reach.
+- **Long commands.** A command may run for up to 570 seconds (crew waits at most 600 for a tool). Agents start longer work in the background (`nohup … > /root/job.log 2>&1 &`) and read its log later. Output is cut to its last 64 KiB.
+- **Taking it back.** Remove crew's line (it starts with `command="/usr/local/sbin/crew-pct-exec"`) from `/root/.ssh/authorized_keys` on a node; on Proxmox that file is shared by the whole cluster. Then delete the runner.
 
 ### Scheduled Proxmox reports
 

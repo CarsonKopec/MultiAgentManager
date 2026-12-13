@@ -581,7 +581,7 @@ export interface MCPServer {
 /** Server names as crew accepts them. */
 export const MCP_SERVER_NAME = /^[a-z][a-z0-9-]{0,15}$/;
 
-export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "proxmox" | "http" | "stdio";
+export type ServerTemplate = "jenkins" | "github-hosted" | "github-local" | "github-docker" | "proxmox" | "proxmox-exec" | "http" | "stdio";
 
 /**
  * The Proxmox VE MCP server the template runs (https://github.com/ry-ops/proxmox-mcp-server),
@@ -596,6 +596,8 @@ export interface ProxmoxOptions {
   user?: string;
   /** The SHA-256 fingerprint of the node's certificate. */
   fingerprint?: string;
+  /** proxmox-exec: every command waits for the human's approval. */
+  ask?: boolean;
 }
 
 /**
@@ -708,6 +710,25 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
       const forward = Object.keys(env).flatMap((k) => ["-e", k]);
       return { command: "docker", args: ["run", "-i", "--rm", ...forward, PROXMOX_IMAGE], env, deny: ["set_node_subscription_key"], timeout_seconds: 300 };
     }
+    case "proxmox-exec": {
+      // crew's own server: container_exec runs commands inside unprivileged
+      // containers in crew's pool, through the runner that crew proxmox
+      // setup root@<node> installs; that runner, not this file, limits what
+      // it reaches, so commands run without asking unless asked to ask.
+      // crew's longest tool call is 600 seconds; the tool stops a command
+      // before that.
+      const addr = proxmoxAddress(target);
+      const s: MCPServer = {
+        command: "crew",
+        args: ["proxmox", "mcp"],
+        env: { PROXMOX_HOST: typeof addr === "string" ? "pve.example.lan" : addr.host },
+        timeout_seconds: 600,
+      };
+      if (!opts.ask) {
+        s.allow = ["*"];
+      }
+      return s;
+    }
     case "http":
       return { url: target };
     case "stdio": {
@@ -715,6 +736,19 @@ export function serverTemplate(kind: ServerTemplate, target = "", opts: ProxmoxO
       return args.length ? { command, args } : { command };
     }
   }
+}
+
+/**
+ * What to do before a new server works, beyond its environment variables:
+ * crew's Proxmox commands need the node set up from each computer that
+ * runs the team.
+ */
+export function serverSetupNote(s: MCPServer): string {
+  if (s.command === "crew" && s.args?.[0] === "proxmox" && s.args?.[1] === "mcp") {
+    const host = s.env?.PROXMOX_HOST || "<node>";
+    return `Before agents can use it, set the node up from a terminal on each computer that runs this team: crew proxmox setup root@${host}`;
+  }
+  return "";
 }
 
 /** The changes that write a server into the team file, one per field. */

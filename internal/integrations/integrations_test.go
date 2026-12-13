@@ -203,6 +203,24 @@ func TestStdioServer(t *testing.T) {
 	}
 }
 
+// command: crew runs crew's own binary, wherever it is installed (here,
+// the test binary, which serves the fake server).
+func TestCrewCommandIsThisBinary(t *testing.T) {
+	cfg := map[string]*config.MCPServer{
+		"self": {Command: "crew", Args: []string{"-test.run=^$"}, TimeoutSeconds: 10, Env: map[string]string{mcptest.EnvStdio: "1"}},
+	}
+	m := New(cfg, t.TempDir(), redact.New(), t.Logf)
+	defer m.Close()
+	ctx := context.Background()
+	get, err := m.Tool(ctx, "self__get_thing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := m.Call(ctx, get, json.RawMessage(`{"id":"7"}`)); err != nil || res.Text != "thing 7" {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
 // A server behind an access gateway answers with a redirect to its sign-in
 // page. crew does not follow it, and says what to do without the gateway's
 // long URL and the tokens in its query.

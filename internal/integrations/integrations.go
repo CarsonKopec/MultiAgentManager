@@ -426,6 +426,13 @@ func (s *server) transport() (mcp.Transport, error) {
 		return &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: hc, DisableStandaloneSSE: true, MaxRetries: 2}, nil
 	}
 	command := expand(s.cfg.Command)
+	if command == "crew" {
+		// crew's own servers (crew proxmox mcp) run on this very binary,
+		// which need not be on PATH (the desktop app bundles it).
+		if self, err := os.Executable(); err == nil {
+			command = self
+		}
+	}
 	args := make([]string, len(s.cfg.Args))
 	for i, a := range s.cfg.Args {
 		args[i] = expand(a)

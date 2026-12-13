@@ -114,6 +114,8 @@ func run(args []string) int {
 		err = cmdModels(rest)
 	case "mcp":
 		err = cmdMCP(rest)
+	case "proxmox":
+		err = cmdProxmox(rest)
 	case "api":
 		err = cmdAPI(rest)
 	case "demo":
@@ -157,7 +159,7 @@ func run(args []string) int {
 // does not, nor do answers that need no credentials.
 func loadsKeys(cmd string) bool {
 	switch cmd {
-	case "mcp-bridge", "agy-hook", "version", "--version", "-v", "help", "--help", "-h", "schema", "keys", "hub", "queue":
+	case "mcp-bridge", "agy-hook", "version", "--version", "-v", "help", "--help", "-h", "schema", "keys", "hub", "queue", "proxmox":
 		return false
 	}
 	return true
@@ -260,6 +262,13 @@ Set up
   crew mcp [server...] [--team team.yaml] [--json]
                                         connect to the team's MCP servers (GitHub, Jenkins)
                                         and list each tool with its policy
+  crew proxmox setup root@NODE [--pool crew]
+                                        let agents run commands inside unprivileged containers
+                                        in the pool on a Proxmox VE cluster: installs a runner on
+                                        the node that crew's own SSH key may run, and nothing else
+  crew proxmox check NODE | exec NODE CTID -- COMMAND | key
+  crew proxmox mcp                      the container_exec tool, for a team's mcp_servers
+                                        (command: crew, args: [proxmox, mcp], PROXMOX_HOST)
   crew api                              JSON-lines API on stdin/stdout for editor integrations
   crew version
 

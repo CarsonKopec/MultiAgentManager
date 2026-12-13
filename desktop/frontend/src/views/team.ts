@@ -4,7 +4,7 @@
 // to crew api set_key; the page only ever sees names.
 
 import { SAVE_BAR, envSection, modelCatalogHtml, teamPage } from "../../../../editors/vscode/src/html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
@@ -336,9 +336,10 @@ export class TeamView implements View {
     const needs = refs.length ? ` It reads ${refs.join(" and ")}.` : "";
     const one = missing.length === 1;
     const unset = missing.length ? ` ${missing.join(" and ")} ${one ? "has" : "have"} no value yet: set ${one ? "it" : "them"} under Environment, and runs started afterwards get ${one ? "it" : "them"}.` : "";
+    const setup = serverSetupNote(server);
     const pick = await confirm({
       title: `Added the ${name} server`,
-      detail: `${needs}${unset}`.trim() || undefined,
+      detail: `${needs}${unset}${setup ? ` ${setup}.` : ""}`.trim() || undefined,
       ok: "List tools",
       extra: missing.length ? "Set values…" : undefined,
     });
@@ -365,6 +366,9 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   } else if (kind === "proxmox") {
     tpl = "proxmox";
     suggested = "proxmox";
+  } else if (kind === "proxmox-exec") {
+    tpl = "proxmox-exec";
+    suggested = "proxmox-exec";
   } else if (kind === "github") {
     tpl = await choose<ServerTemplate>("Add GitHub", [
       { label: "GitHub's hosted server", description: "api.githubcopilot.com, nothing to install", value: "github-hosted" },
@@ -440,8 +444,34 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
     target = cmd.trim();
   } else if (tpl === "proxmox") {
     return askProxmox(name);
+  } else if (tpl === "proxmox-exec") {
+    return askProxmoxExec(name);
   }
   return { name, server: serverTemplate(tpl, target) };
+}
+
+/** Asks for the node crew's runner is on, and whether commands wait for approval. */
+async function askProxmoxExec(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
+  const host = await prompt({
+    title: "Proxmox VE node",
+    prompt: "The node crew reaches over SSH to run commands in its containers: the one you set up with crew proxmox setup root@<node>. Its containers on other nodes of the cluster are reached through it.",
+    placeholder: "pve.lan or 192.168.1.10",
+    validate: (v) => {
+      const a = proxmoxAddress(v);
+      return typeof a === "string" ? a : "";
+    },
+  });
+  if (!host) {
+    return undefined;
+  }
+  const ask = await choose<boolean>("Commands in containers", [
+    { label: "Run without asking", description: "crew's runner reaches only unprivileged containers in crew's pool", value: false },
+    { label: "Ask before each command", description: "every command waits for your approval", value: true },
+  ], "Should agents' commands wait for your approval?");
+  if (ask === undefined) {
+    return undefined;
+  }
+  return { name, server: serverTemplate("proxmox-exec", host, { ask }) };
 }
 
 /** Asks for the Proxmox node, the token's user and the node's certificate fingerprint. */

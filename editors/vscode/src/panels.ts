@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
 import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverTemplate, taskTitle, tlsFingerprint } from "./model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -717,6 +717,9 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
   } else if (kind === "proxmox") {
     tpl = "proxmox";
     suggested = "proxmox";
+  } else if (kind === "proxmox-exec") {
+    tpl = "proxmox-exec";
+    suggested = "proxmox-exec";
   } else if (kind === "github") {
     const pick = await vscode.window.showQuickPick(
       [
@@ -803,8 +806,38 @@ async function askServer(kind: string, taken: string[]): Promise<{ name: string;
     target = cmd.trim();
   } else if (tpl === "proxmox") {
     return askProxmox(name);
+  } else if (tpl === "proxmox-exec") {
+    return askProxmoxExec(name);
   }
   return { name, server: serverTemplate(tpl, target) };
+}
+
+/** Asks for the node crew's runner is on, and whether commands wait for approval. */
+async function askProxmoxExec(name: string): Promise<{ name: string; server: MCPServer } | undefined> {
+  const host = await vscode.window.showInputBox({
+    title: "Proxmox VE node",
+    prompt: "The node crew reaches over SSH to run commands in its containers: the one you set up with crew proxmox setup root@<node>. Its containers on other nodes of the cluster are reached through it.",
+    placeHolder: "pve.lan or 192.168.1.10",
+    ignoreFocusOut: true,
+    validateInput: (v) => {
+      const a = proxmoxAddress(v);
+      return typeof a === "string" ? a : undefined;
+    },
+  });
+  if (!host) {
+    return undefined;
+  }
+  const pick = await vscode.window.showQuickPick(
+    [
+      { label: "Run without asking", description: "crew's runner reaches only unprivileged containers in crew's pool", ask: false },
+      { label: "Ask before each command", description: "every command waits for your approval", ask: true },
+    ],
+    { title: "Commands in containers", placeHolder: "Should agents' commands wait for your approval?", ignoreFocusOut: true },
+  );
+  if (!pick) {
+    return undefined;
+  }
+  return { name, server: serverTemplate("proxmox-exec", host, { ask: pick.ask }) };
 }
 
 /** Asks for the Proxmox node, the token's user and the node's certificate fingerprint. */
@@ -854,7 +887,8 @@ async function announceServer(name: string, server: MCPServer, env: KeyList | nu
   const one = missing.length === 1;
   const needs = refs.length ? ` It reads ${refs.join(" and ")}.` : "";
   const unset = missing.length ? ` ${missing.join(" and ")} ${one ? "has" : "have"} no value yet: set ${one ? "it" : "them"} under Environment, and runs started afterwards get ${one ? "it" : "them"}.` : "";
-  const pick = await vscode.window.showInformationMessage(`crew: added the ${name} server.${needs}${unset}`, ...(missing.length ? ["Set Values"] : []), "List Tools");
+  const setup = serverSetupNote(server);
+  const pick = await vscode.window.showInformationMessage(`crew: added the ${name} server.${needs}${unset}${setup ? ` ${setup}.` : ""}`, ...(missing.length ? ["Set Values"] : []), "List Tools");
   if (pick === "List Tools") {
     await listTools();
   } else if (pick === "Set Values") {

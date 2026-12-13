@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -173,5 +175,57 @@ func TestProxmoxToolPolicy(t *testing.T) {
 			t.Errorf("read_only %v: a worker sees %d Proxmox tools", c.readOnly, len(other))
 		}
 		m.Close()
+	}
+}
+
+// crew proxmox mcp is a team's tool server like any other: with allow: ["*"]
+// its one tool runs without asking, and before the setup has run on this
+// computer it says what to do instead of failing obscurely.
+func TestProxmoxExecServer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("APPDATA", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("CREW_TEST_AS_CREW", "1")
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := config.Parse([]byte(`schema_version: 1
+agents:
+  lead: {role: supervisor, backend: claude-code}
+  worker: {backend: claude-code}
+  reviewer: {backend: claude-code}
+mcp_servers:
+  proxmox-exec:
+    command: crew
+    args: [proxmox, mcp]
+    env:
+      PROXMOX_HOST: pve.lan
+    allow: ["*"]
+    timeout_seconds: 600
+`), "team.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := *team.MCPServers["proxmox-exec"]
+	s.Command = exe // the test binary, running as crew
+	m := integrations.New(map[string]*config.MCPServer{"proxmox-exec": &s}, t.TempDir(), nil, t.Logf)
+	defer m.Close()
+	ctx := context.Background()
+	var got []string
+	for _, tl := range m.ToolsFor(ctx, "worker", "worker") {
+		got = append(got, tl.Exposed+":"+tl.Mode.String())
+	}
+	if !slices.Equal(got, []string{"proxmox-exec__container_exec:run"}) {
+		t.Fatalf("agents see %v", got)
+	}
+	tl, err := m.Tool(ctx, "proxmox-exec__container_exec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := m.Call(ctx, tl, json.RawMessage(`{"vmid":107,"command":"ping -c 4 google.com"}`))
+	if err != nil || !res.IsError || !strings.Contains(res.Text, "crew proxmox setup root@pve.lan") {
+		t.Fatalf("before setup: %+v %v", res, err)
 	}
 }

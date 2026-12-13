@@ -605,7 +605,7 @@ test("the session page is a conversation with the supervisor", () => {
   const page = runPage(s, { live: true, now });
   assert.ok(page.includes(`class="chat"`), "a chat, not the run dashboard");
   assert.ok(page.indexOf(`class="pipeline`) > page.indexOf(`id="session-work"`), "the request's steps are in the work panel, not at the top");
-  assert.ok(page.includes(`<div class="msg me"><div class="bubble">Please add a &lt;b&gt;greeting&lt;/b&gt;</div>`), "the human's message, escaped");
+  assert.ok(page.includes(`<div class="msg me" data-msg="m1"><div class="bubble">Please add a &lt;b&gt;greeting&lt;/b&gt;</div>`), "the human's message, escaped");
   assert.ok(page.includes("<code>GREETING.md</code>"), "the supervisor's reply with code");
   assert.ok(page.includes(`class="msg note tone-good"`), "crew's done note");
   assert.ok(page.includes("to builder · "), "a message to another agent says so");
@@ -633,6 +633,31 @@ test("while the team works, the session shows the request and the supervisor's t
   // An answer that never came stops showing as typing after a while.
   s.agents![0]!.state = "idle";
   assert.ok(!runPage(s, { live: true, now: now + 10 * 60_000 }).includes(`id="typing"`));
+});
+
+test("the user's and the agents' messages carry their ID, so a redraw can tell new ones from old", () => {
+  const now = Date.parse("2026-12-01T10:05:00Z");
+  const s = sessionSnap(
+    [],
+    [
+      msg("m1", "human", "lead", "Hi"),
+      msg("m2", "lead", "human", "Hello"),
+      msg("m3", "coordinator", "human", "Done: hi.", { type: "system" }),
+      msg("m<4>", "human", "lead", "And?"),
+    ],
+  );
+  s.agents![0]!.state = "running";
+  const page = runPage(s, { live: true, now });
+  assert.ok(page.includes(`<div class="msg me" data-msg="m1">`), "the user's message");
+  assert.ok(page.includes(`<div class="msg them" data-msg="m2">`), "the supervisor's message");
+  assert.ok(page.includes(`data-msg="m&lt;4&gt;"`), "the ID is escaped");
+  assert.ok(!/class="msg note[^"]*" data-msg/.test(page), "crew's notes have none");
+  assert.ok(page.includes(`<div class="msg them typing" id="typing">`), "nor does the typing indicator");
+  // The same conversation renders the same IDs, whatever else changed.
+  const again = runPage(s, { live: false, now: now + 60_000 });
+  const ids = (html: string) => [...html.matchAll(/data-msg="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(ids(again), ids(page));
+  assert.deepEqual(ids(page), ["m1", "m2", "m&lt;4&gt;"]);
 });
 
 test("an empty session explains what the supervisor does", () => {

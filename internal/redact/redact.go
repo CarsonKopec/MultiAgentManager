@@ -4,6 +4,8 @@ package redact
 
 import (
 	"os"
+
+	"crew/internal/keys"
 	"regexp"
 	"sort"
 	"strings"
@@ -50,6 +52,10 @@ func New(explicit ...string) *Redactor {
 		if secretEnvName.MatchString(kv[:i]) {
 			r.Add(kv[i+1:])
 		}
+	}
+	// Keys saved in crew are secret whatever their names.
+	for _, name := range keys.Names() {
+		r.Add(os.Getenv(name))
 	}
 	for _, s := range explicit {
 		r.Add(s)
@@ -106,6 +112,21 @@ func (r *Redactor) String(s string) string {
 		return sub[1] + sub[2] + Mask
 	})
 	return s
+}
+
+// IsSecretName reports whether an environment variable name suggests that it
+// holds a secret.
+func IsSecretName(name string) bool { return secretEnvName.MatchString(name) }
+
+// LooksSecret reports whether s contains a value in a well-known secret
+// format or a password-style assignment.
+func LooksSecret(s string) bool {
+	for _, p := range patterns {
+		if p.MatchString(s) {
+			return true
+		}
+	}
+	return keyValue.MatchString(s)
 }
 
 // Bytes masks secrets in b.

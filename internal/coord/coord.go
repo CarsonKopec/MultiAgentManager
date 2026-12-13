@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"crew/internal/config"
 	"crew/internal/events"
 	"crew/internal/ids"
+	"crew/internal/integrations"
 	"crew/internal/model"
 	"crew/internal/redact"
 	"crew/internal/store"
@@ -35,6 +37,10 @@ type Coordinator struct {
 	Repo     string
 	Base     string
 	Branch   string
+	// lead is the supervisor a session talks with; empty for a run.
+	lead string
+	// Ext holds the external MCP servers; nil when the team lists none.
+	Ext *integrations.Manager
 
 	mu     sync.Mutex
 	wakeFn func()
@@ -46,13 +52,19 @@ type Coordinator struct {
 	approvalWait   map[string]chan struct{}
 
 	pubLock sync.Mutex // serializes publication attempts
+
+	ciMu     sync.Mutex  // one CI watcher at a time
+	ciActive atomic.Bool // a CI watcher is running
+
+	applyMu     sync.Mutex // one merge into the operator's repository at a time
+	integrateMu sync.Mutex // one change to the run worktree's branch at a time (parallel parts)
 }
 
 // New builds a coordinator for a run loaded from the store.
 func New(st *store.Store, run *model.Run, cfg *config.Team, bus *events.Bus, red *redact.Redactor, runDir, instance string) *Coordinator {
 	c := &Coordinator{
 		St: st, RunID: run.ID, Cfg: cfg, Bus: bus, Red: red, RunDir: runDir, Instance: instance,
-		Repo: run.RepoPath, Base: run.BaseCommit, Branch: run.Branch,
+		Repo: run.RepoPath, Base: run.BaseCommit, Branch: run.Branch, lead: run.SessionLead(),
 		checks:       map[string]context.CancelFunc{},
 		approvalWait: map[string]chan struct{}{},
 	}
@@ -217,9 +229,22 @@ func (t *Txn) SaveArtifact(taskID, kind, revision string, content []byte) (*mode
 }
 
 func (c *Coordinator) saveArtifact(q interface{ InsertArtifact(*model.Artifact) error }, taskID, kind, revision string, content []byte) (*model.Artifact, error) {
-	content = c.Red.Bytes(content)
+	return c.saveNamedArtifact(q, taskID, kind, "", revision, content)
+}
+
+func (c *Coordinator) saveNamedArtifact(q interface{ InsertArtifact(*model.Artifact) error }, taskID, kind, name, revision string, content []byte) (*model.Artifact, error) {
+	a, err := WriteArtifact(c.RunDir, c.RunID, taskID, kind, name, revision, c.Red.Bytes(content))
+	if err != nil {
+		return nil, err
+	}
+	return a, q.InsertArtifact(a)
+}
+
+// WriteArtifact stores content under the run's artifact directory and returns
+// the record to insert. Callers redact the content first.
+func WriteArtifact(runDir, runID, taskID, kind, name, revision string, content []byte) (*model.Artifact, error) {
 	id := ids.New("art")
-	dir := c.ArtifactsDir()
+	dir := filepath.Join(runDir, "artifacts")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -227,9 +252,8 @@ func (c *Coordinator) saveArtifact(q interface{ InsertArtifact(*model.Artifact) 
 	if err := os.WriteFile(path, content, 0o600); err != nil {
 		return nil, err
 	}
-	a := &model.Artifact{ID: id, RunID: c.RunID, TaskID: taskID, Kind: kind, Path: path, SHA256: sha(content),
-		Size: int64(len(content)), Revision: revision, CreatedAt: time.Now().UTC()}
-	return a, q.InsertArtifact(a)
+	return &model.Artifact{ID: id, RunID: runID, TaskID: taskID, Kind: kind, Name: name, Path: path, SHA256: sha(content),
+		Size: int64(len(content)), Revision: revision, CreatedAt: time.Now().UTC()}, nil
 }
 
 // ReadArtifact returns a page of an artifact's content.

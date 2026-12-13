@@ -128,7 +128,7 @@ func TestTUIApprovePlanAndViews(t *testing.T) {
 	m.Update(msg)
 	run(m, m.fetchTimeline(m.selectedTask().ID))
 	view := m.View()
-	for _, want := range []string{"TEAM", "TASKS", "planner", "INPUT NEEDED", "Conversation", "WAITING"} {
+	for _, want := range []string{"Team", "Tasks", "planner", "Needs you", "Approve plan v1", "i to review", "Conversation", "waiting"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("view lacks %q:\n%s", want, view)
 		}
@@ -165,7 +165,7 @@ func TestTUIApprovePlanAndViews(t *testing.T) {
 		t.Fatalf("diff view should show the candidate change:\n%s", m.View())
 	}
 	run(m, key(m, "t"))
-	if !strings.Contains(m.View(), "PASSED") {
+	if !strings.Contains(m.View(), "✓ passed") {
 		t.Fatalf("checks view should show the passing check:\n%s", m.View())
 	}
 	// Palette, help and resize down to an unsupported size.

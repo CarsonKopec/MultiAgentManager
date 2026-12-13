@@ -19,15 +19,16 @@ import (
 	"crew/internal/events"
 	"crew/internal/execm"
 	"crew/internal/ids"
+	"crew/internal/integrations"
 	"crew/internal/model"
 	"crew/internal/redact"
 	"crew/internal/rpc"
 	"crew/internal/store"
-	"crew/internal/tools"
 
 	// Register backend adapters.
 	_ "crew/internal/adapter/antigravity"
 	_ "crew/internal/adapter/claudecode"
+	_ "crew/internal/adapter/coderabbit"
 	_ "crew/internal/adapter/codex"
 	_ "crew/internal/adapter/gemini"
 	_ "crew/internal/adapter/managed"
@@ -122,6 +123,9 @@ func Open(opt Options) (*Runner, error) {
 		active: map[string]*activeTurn{}, tokens: map[string]*activeTurn{}, wakeCh: make(chan struct{}, 1)}
 	r.C = coord.New(st, run, cfg, r.Bus, red, dir, r.Instance)
 	r.C.SetWake(r.wake)
+	if len(cfg.MCPServers) > 0 {
+		r.C.SetExternal(integrations.New(cfg.MCPServers, run.RepoPath, red, r.Log.Printf))
+	}
 	return r, nil
 }
 
@@ -136,6 +140,10 @@ func (r *Runner) wake() {
 var ErrLeaseHeld = errors.New("another runner is already coordinating this run")
 
 // Run serves the run until it reaches a terminal state or ctx ends.
+// SessionIdleStop is how long a session's runner waits for the human's next
+// message before it stops (the message starts a new one).
+var SessionIdleStop = 10 * time.Minute
+
 func (r *Runner) Run(ctx context.Context) error {
 	ok, err := r.St.AcquireRunner(r.RunID, os.Getpid(), r.Instance, 20*time.Second)
 	if err != nil {
@@ -145,6 +153,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		return ErrLeaseHeld
 	}
 	defer r.St.ReleaseRunner(r.RunID, r.Instance)
+	// The run's clock runs only while a runner serves it: it stops when
+	// this runner does (or, if it dies, at its last heartbeat; see
+	// AcquireRunner), and the first scheduling pass restarts it if there
+	// is work.
+	defer r.stopClock()
+	defer r.C.Ext.Close() // stop external MCP servers
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -205,11 +219,14 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	if ap := r.C.PendingExternal(); ap != "" {
 		go r.C.Publish(ctx, ap)
+	} else if id := r.C.PendingCI(); id != "" {
+		go r.C.WatchCI(ctx, id)
 	}
 
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	idleSince := time.Time{}
+	idleSince, sessionIdleSince := time.Time{}, time.Time{}
+	waiting, waitingKnown := false, false
 	for {
 		select {
 		case <-ctx.Done():
@@ -240,17 +257,45 @@ func (r *Runner) Run(ctx context.Context) error {
 			}
 			continue
 		case model.RunCompleted, model.RunFailed, model.RunCancelled:
-			if r.activeCount() == 0 {
+			if r.activeCount() == 0 && r.C.ActiveOperations() == 0 {
 				// Give attached clients a moment to receive the final events.
 				time.Sleep(1500 * time.Millisecond)
+				if r.C.ActiveOperations() > 0 {
+					continue // applying the work to the repository
+				}
 				r.shutdown()
 				return nil
 			}
 			continue
 		}
 		started := r.schedule(ctx, run)
+		idle := started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 && !r.C.RetryPending()
+		// While nothing works and nothing can start, the run waits on the
+		// operator, CI or a limit; that time does not count toward its limit.
+		// A session that only waits for the human's next message needs no
+		// runner: it stops, and the next message starts one again.
+		if idle && run.Status == model.RunRunning && r.C.SessionLead() != "" && r.C.SessionWaiting() && !r.C.WatchingCI() && !r.C.WaitDeferred() {
+			if sessionIdleSince.IsZero() {
+				sessionIdleSince = time.Now()
+			} else if time.Since(sessionIdleSince) > SessionIdleStop {
+				r.Log.Printf("session waiting for the human; stopping until the next message")
+				r.shutdown()
+				return nil
+			}
+		} else {
+			sessionIdleSince = time.Time{}
+		}
+		if idle != waiting || !waitingKnown {
+			if err := r.C.SetWaiting(idle); err != nil {
+				r.Log.Printf("waiting clock: %v", err)
+			} else {
+				waiting, waitingKnown = idle, true
+			}
+		}
+		// An agent waiting out a usage limit continues on its own, so a run
+		// with nothing else to do is not stuck.
 		if r.OnIdle != nil {
-			if started == 0 && r.activeCount() == 0 && r.C.ActiveOperations() == 0 && !r.C.RetryPending() {
+			if idle && !(run.Status == model.RunRunning && r.C.WaitDeferred()) {
 				if idleSince.IsZero() {
 					idleSince = time.Now()
 				} else if time.Since(idleSince) > 3*time.Second {
@@ -273,6 +318,18 @@ func (r *Runner) Run(ctx context.Context) error {
 				idleSince = time.Time{}
 			}
 		}
+	}
+}
+
+// stopClock starts the waiting clock as the runner stops, so time without a
+// runner does not count toward the run's time limit.
+func (r *Runner) stopClock() {
+	run, err := r.St.GetRun(r.RunID)
+	if err != nil || run.Status.Terminal() {
+		return
+	}
+	if err := r.C.SetWaiting(true); err != nil {
+		r.Log.Printf("waiting clock: %v", err)
 	}
 }
 
@@ -316,10 +373,13 @@ func (r *Runner) shutdown() {
 	r.cancelAll()
 	r.C.CancelOperations()
 	deadline := time.Now().Add(20 * time.Second)
-	for r.activeCount() > 0 && time.Now().Before(deadline) {
+	// A merge into the operator's repository is not cancelled; it finishes.
+	for (r.activeCount() > 0 || r.C.ActiveOperations() > 0) && time.Now().Before(deadline) {
 		time.Sleep(100 * time.Millisecond)
 	}
-	_ = os.Remove(filepath.Join(r.RunDir, "runner.json"))
+	// runner.json is left behind on purpose: removing it would race with a
+	// newer runner publishing its own, and Alive ignores a stale descriptor
+	// (it checks the process and dials the endpoint with the run's token).
 }
 
 // schedule starts turns within concurrency and writer limits.
@@ -369,28 +429,42 @@ func (r *Runner) schedule(ctx context.Context, run *model.Run) int {
 	return started
 }
 
-// workdirFor picks the workspace and access for a turn: developers write in
-// the run worktree; planners read a snapshot; reviewers read an isolated
-// checkout of the exact candidate.
+// workdirFor picks the workspace and access for a turn: workers write in
+// the run worktree (with several workers, in their part's own copy);
+// supervisors read a snapshot (for a check, of the run branch with every
+// part merged); reviewers read an isolated checkout of the
+// exact candidate.
 func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, bool, error) {
 	a := ts.Agent
 	task := ts.Task
 	if ts.Purpose == "owner" && task != nil {
 		switch task.Kind {
 		case model.KindImplement:
-			return r.C.WS.Worktree, true, nil
+			ws, err := r.C.PrepareTaskWS(ctx, task)
+			if err != nil {
+				return "", false, err
+			}
+			return ws.Worktree, true, nil
 		case model.KindReview:
-			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12], task.CandidateCommit)
+			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12]+"-"+a.Name, task.CandidateCommit)
 			return p, false, err
 		}
 	}
 	switch a.Role {
-	case config.RoleDeveloper:
+	case config.RoleWorker:
 		return r.C.WS.Worktree, false, nil
 	case config.RoleReviewer:
 		if task != nil && task.CandidateCommit != "" {
-			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12], task.CandidateCommit)
+			p, err := r.C.WS.Checkout(ctx, "review-"+task.CandidateCommit[:12]+"-"+a.Name, task.CandidateCommit)
 			return p, false, err
+		}
+	case config.RoleResearcher:
+		// Research for a part sees that part's copy as last committed.
+		if task != nil && task.Kind == model.KindImplement {
+			if head, err := r.C.TaskWS(task).Head(ctx); err == nil {
+				p, err := r.C.WS.Checkout(ctx, "research-"+a.Name, head)
+				return p, false, err
+			}
 		}
 	}
 	head, err := r.C.WS.Head(ctx)
@@ -401,8 +475,21 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 	return p, false, err
 }
 
+// turnMinutes is an agent's turn time limit.
+func (r *Runner) turnMinutes(agentID string) config.Limit {
+	if a := r.Cfg.Agents[r.C.AgentName(agentID)]; a != nil && a.MaxTurnMinutes != 0 {
+		return a.MaxTurnMinutes
+	}
+	return r.Cfg.Limits.MaxTurnMinutes
+}
+
 func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
-	lease := time.Duration(r.Cfg.Limits.MaxTurnMinutes+5) * time.Minute
+	minutes := r.turnMinutes(cand.AgentID)
+	// A turn with no time limit keeps its task for as long as it runs.
+	lease := minutes.Minutes() + 5*time.Minute
+	if minutes.Unlimited() {
+		lease = 7 * 24 * time.Hour
+	}
 	ts, err := r.C.BeginTurn(cand.AgentID, cand.TaskID, cand.Purpose, lease)
 	if err != nil {
 		return err
@@ -421,7 +508,13 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 	}
 	native := ad.Capabilities().ToolInterface == "mcp"
 	caller := coord.Caller{Agent: ts.Agent, TurnID: ts.Turn.ID, TaskID: cand.TaskID, Workdir: workdir, Writable: writable, Native: native}
-	tctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Cfg.Limits.MaxTurnMinutes)*time.Minute)
+	var tctx context.Context
+	var cancel context.CancelFunc
+	if minutes.Unlimited() {
+		tctx, cancel = context.WithCancel(context.Background())
+	} else {
+		tctx, cancel = context.WithTimeout(context.Background(), minutes.Minutes())
+	}
 	at := &activeTurn{ts: ts, caller: caller, cancel: cancel, token: ids.Token(), writer: writable, started: time.Now(),
 		backend: acfg.Backend, textSeen: map[string]bool{}, done: make(chan struct{})}
 	r.mu.Lock()
@@ -431,12 +524,12 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 
 	req := adapter.TurnRequest{
 		RunID: r.RunID, TurnID: ts.Turn.ID, AgentName: ts.Agent.Name, Role: ts.Agent.Role, Agent: *acfg,
-		Workdir: workdir, Writable: writable, Purpose: ts.Purpose,
+		Workdir: workdir, Writable: writable, Purpose: ts.Purpose, Base: r.C.Base,
 		SystemPrompt:  r.C.SystemPrompt(ts.Agent, native),
 		Prompt:        r.Red.String(r.C.TurnPrompt(ctx, ts, workdir, writable)),
 		NativeSession: ts.Agent.SessionID,
-		Tools:         tools.For(ts.Agent.Permissions, !native),
-		MaxSteps:      r.Cfg.Limits.MaxStepsPerTurn,
+		Tools:         r.C.ToolsFor(ctx, ts.Agent, !native),
+		MaxSteps:      int(r.Cfg.Limits.MaxStepsPerTurn),
 		ScratchDir:    filepath.Join(r.RunDir, "tmp"),
 		Host:          &host{r: r, at: at},
 		Inference:     r.Cfg.Inference,
@@ -446,6 +539,21 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 	go func() {
 		defer cancel()
 		res, err := r.runAdapter(tctx, ad, req)
+		if err != nil && adapter.KindOf(err) == coord.FailSessionLost && req.NativeSession != "" && tctx.Err() == nil {
+			// The backend no longer has the agent's conversation (its
+			// working directory moved, or the conversation is gone):
+			// continue this turn in a new one that starts with a recap.
+			r.Log.Printf("turn %s: %s's conversation %s could not be resumed: %v", ts.Turn.ID, ts.Agent.Name, req.NativeSession, err)
+			r.C.SessionLost(ts, req.NativeSession, err)
+			lost := res
+			req.NativeSession = ""
+			req.Prompt = r.Red.String(r.C.Recap(ts.Agent)) + req.Prompt
+			res, err = r.runAdapter(tctx, ad, req)
+			res.CostUSD += lost.CostUSD
+			res.CostKnown = res.CostKnown || lost.CostKnown
+			res.InputTokens += lost.InputTokens
+			res.OutputTokens += lost.OutputTokens
+		}
 		out := coord.TurnOutcome{CostUSD: res.CostUSD, CostKnown: res.CostKnown, InputTokens: res.InputTokens,
 			OutputTokens: res.OutputTokens, NativeSession: res.NativeSession, FinalText: res.FinalText}
 		if err != nil {
@@ -453,9 +561,13 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 			out.FailureKind = adapter.KindOf(err)
 			if errors.Is(tctx.Err(), context.DeadlineExceeded) {
 				out.FailureKind = coord.FailTimeout
-				out.Err = fmt.Errorf("turn exceeded max_turn_minutes (%d): %w", r.Cfg.Limits.MaxTurnMinutes, err)
+				out.Err = fmt.Errorf("turn exceeded max_turn_minutes (%d): %w", minutes, err)
 			} else if errors.Is(tctx.Err(), context.Canceled) {
 				out.FailureKind = coord.FailCancelled
+			}
+			if out.FailureKind == coord.FailQuota {
+				out.ResetAt = adapter.ResetAt(err, time.Now())
+				out.PaymentNeeded = adapter.NeedsPayment(err.Error())
 			}
 		}
 		if res.FinalText != "" {

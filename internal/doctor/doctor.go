@@ -50,8 +50,10 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 	} else {
 		r.add("git", "git", "ok", "%s", strings.TrimSpace(string(out)))
 	}
+	root := ""
 	if top, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output(); err == nil {
-		r.add("git", "repository", "ok", "%s", strings.TrimSpace(string(top)))
+		root = strings.TrimSpace(string(top))
+		r.add("git", "repository", "ok", "%s", root)
 	} else {
 		r.add("git", "repository", "warn", "the current directory is not a git repository (use --repo with crew run)")
 	}
@@ -95,7 +97,13 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 		}
 		r.add("execution", "network", "ok", "agent commands run with network=%s", team.Execution.Network)
 	case "local":
-		r.add("execution", "local shell", "warn", "commands run on the host with %s (no container isolation; Git worktrees still isolate changes)", sh)
+		r.add("execution", "local shell", "warn", "agent commands run directly on this machine with %s: no sandbox (Git worktrees still keep changes off your checkout)", sh)
+		if cerr == nil {
+			img, why := SuggestImage(root)
+			r.add("execution", "container mode", "warn", "Docker is available: run agent commands in containers instead with crew doctor --use-containers (image %s, from %s; or pass --image)", img, why)
+		} else {
+			r.add("execution", "container mode", "warn", "install or start Docker to run agent commands in containers (execution.mode: container)")
+		}
 	default:
 		r.add("execution", "local shell", "ok", "%s", sh)
 		if cerr != nil {
@@ -123,6 +131,7 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 			{"", config.Agent{Backend: config.BackendAntigravity}},
 			{"", config.Agent{Backend: config.BackendGrok, APIKeyEnv: "XAI_API_KEY", Endpoint: config.DefaultGrokEndpoint}},
 			{"", config.Agent{Backend: config.BackendOllama, Endpoint: config.DefaultOllamaEndpoint}},
+			{"", config.Agent{Backend: config.BackendCodeRabbit}},
 			{"", config.Agent{Backend: config.BackendMock}},
 		}
 	}
@@ -193,6 +202,7 @@ func Run(ctx context.Context, home string, team *config.Team, online bool) *Repo
 	}
 
 	if team != nil {
+		checkMCP(ctx, r, team, online)
 		if team.Workflow.DraftPullRequest {
 			if out, err := exec.CommandContext(ctx, "gh", "auth", "status").CombinedOutput(); err != nil {
 				r.add("publish", "gh", "fail", "draft pull requests need an authenticated gh CLI: %s", firstLine(string(out)))

@@ -3,33 +3,26 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"os"
-	"os/exec"
-	"os/signal"
-	"path/filepath"
-	"sort"
 	"strings"
-	"time"
 
 	"github.com/mattn/go-isatty"
 
 	"crew/internal/config"
 	"crew/internal/coord"
+	"crew/internal/integrations"
+	"crew/internal/keys"
 	"crew/internal/mcpbridge"
 	"crew/internal/model"
-	"crew/internal/redact"
 	"crew/internal/runner"
-	"crew/internal/sanitize"
-	"crew/internal/store"
-	"crew/internal/tui"
 )
 
 const version = "0.2.0"
+
+func init() { integrations.ClientVersion = version }
 
 func main() {
 	code := run(os.Args[1:])
@@ -38,12 +31,25 @@ func main() {
 
 func run(args []string) int {
 	if len(args) == 0 {
-		printHelp()
-		return exitUsage
+		if !isTTY() || !(isatty.IsTerminal(os.Stdin.Fd()) || isatty.IsCygwinTerminal(os.Stdin.Fd())) {
+			printHelp()
+			return exitUsage
+		}
+		args = []string{"home"}
 	}
 	cmd, rest := args[0], args[1:]
+	if loadsKeys(cmd) {
+		// Keys saved in the system keychain (the desktop app's Setup page,
+		// crew keys) join the environment, so everything below reads them
+		// like any environment variable.
+		if err := keys.Load(); err != nil {
+			eprintf("crew: %v\n", err)
+		}
+	}
 	var err error
 	switch cmd {
+	case "home":
+		err = cmdHome()
 	case "init":
 		err = cmdInit(rest)
 	case "doctor":
@@ -68,16 +74,50 @@ func run(args []string) int {
 		err = cmdApprove(rest)
 	case "message":
 		err = cmdMessage(rest)
+	case "session":
+		err = cmdSession(rest)
+	case "discord":
+		err = cmdDiscord(rest)
+	case "server":
+		err = cmdServer(rest)
+	case "link":
+		err = cmdLink(rest)
+	case "hub":
+		err = cmdHub(rest)
+	case "queue":
+		err = cmdQueue(rest)
+	case "projects":
+		err = cmdProjects(rest)
 	case "task":
 		err = cmdTask(rest)
 	case "retry", "reassign":
 		err = cmdTaskOp(cmd, rest)
 	case "extend":
 		err = cmdExtend(rest)
+	case "apply":
+		err = cmdApply(rest)
+	case "delete":
+		err = cmdDelete(rest)
+	case "prune":
+		err = cmdPrune(rest)
+	case "migrate":
+		err = cmdMigrate(rest)
 	case "config":
 		err = cmdConfig(rest)
 	case "schema":
 		os.Stdout.Write(config.JSONSchema)
+	case "automate":
+		err = cmdAutomate(rest)
+	case "keys":
+		err = cmdKeys(rest)
+	case "models":
+		err = cmdModels(rest)
+	case "mcp":
+		err = cmdMCP(rest)
+	case "proxmox":
+		err = cmdProxmox(rest)
+	case "api":
+		err = cmdAPI(rest)
 	case "demo":
 		err = cmdDemo(rest)
 	case "runner":
@@ -114,51 +154,135 @@ func run(args []string) int {
 	return exitOK
 }
 
+// loadsKeys says whether a command gets the saved keys: everything that may
+// start agents, MCP servers or publishing does. The bridge an agent starts
+// does not, nor do answers that need no credentials.
+func loadsKeys(cmd string) bool {
+	switch cmd {
+	case "mcp-bridge", "agy-hook", "version", "--version", "-v", "help", "--help", "-h", "schema", "keys", "hub", "queue", "proxmox":
+		return false
+	}
+	return true
+}
+
 func printHelp() {
 	fmt.Print(`crew — run a team of AI agents on software engineering tasks
 
-Usage:
-  crew init [--preset claude|antigravity|mixed|grok-ollama|local|mock] [--file team.yaml]
-  crew doctor [--team team.yaml] [--online] [--json]
-  crew run --task "description" | --issue N  [--team team.yaml] [--repo DIR] [--base REF]
-           [--headless] [--detach] [--json] [--set key=value]
-  crew status [run-id] [--json]
-  crew attach <run-id>
-  crew logs <run-id> [--follow] [--json] [--task N]
-  crew pause|resume|cancel <run-id> [--headless]
-  crew export <run-id> [--format json] [-o file]
+Start
+  crew                                  home screen for the repository in this directory:
+                                        start a run (attach files with @path), open runs
+  crew run --task "description" | --issue N
+           [--team team.yaml] [--repo DIR] [--base REF] [--headless] [--detach] [--json] [--set key=value]
+  crew attach <run>                     reopen a run in the TUI (starts its runner if needed)
+  crew demo [--headless]                sample repository with scripted agents
 
-Operator commands (also available in the TUI):
-  crew inbox <run-id> [--json]                    open questions and approvals
-  crew reply <run-id> <question-id> <text>
-  crew approve <run-id> <approval-id> [--reject] [--note text] [--edit-file plan.md]
-  crew message <run-id> <agent> <text>
-  crew task <run-id> <description>                add a task
-  crew retry <run-id> <task>                      requeue a blocked task
-  crew reassign <run-id> <task> <agent>
-  crew extend <run-id> [--turns N] [--minutes M] [--revisions R]
+Talk with a supervisor (a session: no fixed goal; it takes your requests on,
+sends the work to its workers and reports back, until you end it)
+  crew session start [--supervisor NAME] [--team team.yaml] [--chat] [message]
+  crew session chat <session>           talk in the terminal; an empty line leaves
+  crew session say <session> <text>
+  crew session pr <session>             push the reviewed work and open or update the
+                                        draft pull request (approval as the team says)
+  crew session end <session>
 
-Other:
-  crew config [--team team.yaml]                  effective configuration and sources
-  crew schema                                     team configuration JSON Schema
-  crew demo [--headless]                          sample repo with scripted agents
+Discord (talk to sessions away from your computer: a channel per session)
+  crew discord [--guild ID]             run the crew bot until Ctrl+C
+  crew discord invite                   print the link that adds the bot to a server
+
+Server (crew on an always-on machine, such as a container on a Proxmox node)
+  crew server install [--user NAME]     make crew a systemd service on this Linux machine
+                                        (as root); it starts with the machine
+  crew server run [--guild ID] [--no-discord]
+                                        what the service runs: every project's scheduled jobs,
+                                        interrupted runs picked back up, the Discord bot, and
+                                        the hub your computers link to
+  crew server status                    projects, linked computers and what waits for them
+  crew projects [list] | add <folder or git URL> [--dir DIR] | remove <folder>
+                                        the repositories crew works on here (a URL is cloned)
+  crew link [--server USER@HOST] [--name NAME] [--no-jobs]
+                                        on your computer: stay linked to the server over SSH
+                                        while it is on, so the server reaches its sessions and
+                                        work queued for it runs; also runs this computer's
+                                        scheduled jobs, ones that came due while it was off too
+  crew link status | forget
+  crew queue [list] | cancel ID         on the server: work waiting for a computer to be on
+
+Watch
+  crew status [run] [--json]            list runs, or show one
+  crew logs <run> [--follow] [--json] [--task N]
+  crew export <run> [--format json] [-o file]
+
+Act on a run (also in the TUI)
+  crew inbox <run> [--json]             open questions and approvals
+  crew reply <run> <question-id> <text>
+  crew approve <run> <approval-id> [--reject] [--note text] [--edit-file plan.md]
+  crew message <run> <agent> <text>
+  crew task <run> <description>         add a task
+  crew retry <run> <task>               requeue a blocked task
+  crew reassign <run> <task> <agent>
+  crew extend <run> [--turns N] [--minutes M] [--revisions R] [--cost USD]
+                                        unlimited for any of them removes that limit
+  crew apply <run> [--json]             merge the run's approved work into the branch checked
+                                        out in the repository (done when a run completes, unless
+                                        workflow.apply is off)
+  crew pause|resume|cancel <run> [--headless]
+
+Automate
+  crew automate list|once|watch [--repo DIR] [--team team.yaml] [--poll 30s]
+                                        run the team file's recurring jobs (automations):
+                                        list shows each job's next due time and latest run,
+                                        once starts the jobs that are due and returns,
+                                        watch keeps doing that until ctrl+c
+
+Clean up
+  crew delete <run>... [--force] [--delete-branch] [--no-reports] [--export DIR] [--dry-run]
+                                        remove runs: worktree, checkouts, logs and records
+  crew prune [--older-than 7d] [--all] [--delete-branches] [--no-reports] [--export DIR] [--dry-run] [--yes]
+                                        remove this repository's finished runs
+                                        Reviewed reports and answers are kept in .crew/reports.
+                                        A branch with commits that are not merged or pushed is
+                                        kept unless --delete-branches.
+
+Set up
+  crew init [--preset claude|supervised|antigravity|mixed|grok-ollama|local|company|company-mock|proxmox|mock] [--file team.yaml]
+  crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
+  crew config [--team team.yaml]        effective configuration and where each value comes from
+  crew keys [list] [--repo DIR] [--json]
+                                        API keys saved in the system keychain, and which
+                                        ones the team needs (names only, never values)
+  crew keys set NAME                    save a key: crew reads it from the terminal without
+                                        showing it, or from stdin; agents get it from then on
+  crew keys remove NAME
+  crew models [backend...] [--refresh] [--team team.yaml] [--json]
+                                        the models each backend offers here, with context,
+                                        prices and the team roles each suits
+  crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into
+                                        their repositories' .crew folders
+  crew schema                           team configuration JSON Schema
+  crew mcp [server...] [--team team.yaml | --global] [--json]
+                                        connect to the team's MCP servers (GitHub, Jenkins)
+                                        and list each tool with its policy
+  crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]
+                                        let agents run commands inside unprivileged containers
+                                        in the pool on a Proxmox VE cluster: installs a runner on
+                                        the node that crew's own SSH key may run, and nothing else
+                                        (--grant: the Proxmox server's API token may make containers in the pool too)
+  crew proxmox check NODE | exec NODE CTID -- COMMAND | key
+  crew proxmox mcp                      crew's Proxmox server, for a team's mcp_servers (command: crew,
+                                        args: [proxmox, mcp]): container_exec, and with an API token
+                                        the Proxmox API's tools, which it runs in Docker
+  crew api                              JSON-lines API on stdin/stdout for editor integrations
   crew version
+
+@path in a task, message or run description attaches that file (a spec, notes) for
+every agent to read; quote paths with spaces: @"docs/my spec.md".
 
 Exit codes: 0 completed, 1 failed, 2 usage/config error, 3 human input required,
             4 cancelled, 5 blocked by limits or blocked tasks.
-State lives in $CREW_HOME (default ~/.crew).
+Each repository keeps its runs (conversations, events, logs, working copies) in its
+.crew folder, which crew keeps out of Git; ~/.crew lists those repositories. Set
+$CREW_HOME to keep every repository's runs in that one directory instead.
 `)
-}
-
-func home() string { return runner.Home() }
-
-func openStore() (*store.Store, error) { return runner.OpenStore(home()) }
-
-func findRun(st *store.Store, ref string) (*model.Run, error) {
-	if ref == "" {
-		return nil, usageErr("a run id is required (see crew status)")
-	}
-	return st.FindRun(ref)
 }
 
 func printJSON(v any) {
@@ -178,39 +302,6 @@ func defaultTeamFile() string {
 		}
 	}
 	return "team.yaml"
-}
-
-// ---- init ---------------------------------------------------------------
-
-func cmdInit(args []string) error {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	preset := fs.String("preset", "claude", "")
-	file := fs.String("file", "team.yaml", "")
-	force := fs.Bool("force", false, "")
-	if _, err := parse(fs, args); err != nil {
-		return err
-	}
-	body, ok := presets[*preset]
-	if !ok {
-		var names []string
-		for k := range presets {
-			names = append(names, k)
-		}
-		sort.Strings(names)
-		return usageErr("unknown preset %q (%s)", *preset, strings.Join(names, ", "))
-	}
-	if _, err := os.Stat(*file); err == nil && !*force {
-		return usageErr("%s already exists (use --force to overwrite)", *file)
-	}
-	if err := os.WriteFile(*file, []byte(body), 0o644); err != nil {
-		return err
-	}
-	fmt.Printf("wrote %s (preset %s)\n", *file, *preset)
-	if _, err := config.Parse([]byte(body), *file); err != nil {
-		fmt.Printf("\nEdit it before running:\n%v\n", err)
-	}
-	fmt.Println("next: crew doctor --team " + *file)
-	return nil
 }
 
 // ---- config -------------------------------------------------------------
@@ -235,217 +326,17 @@ func loadTeam(path string, sets []string) (*config.Team, error) {
 			return nil, err
 		}
 	}
+	if err := addGlobal(team); err != nil {
+		return nil, err
+	}
 	return team, nil
 }
 
 type multiFlag []string
 
-func (m *multiFlag) String() string     { return strings.Join(*m, ",") }
+func (m *multiFlag) String() string { return strings.Join(*m, ",") }
+
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
-
-func cmdConfig(args []string) error {
-	fs := flag.NewFlagSet("config", flag.ContinueOnError)
-	team := fs.String("team", "", "")
-	asJSON := fs.Bool("json", false, "")
-	if _, err := parse(fs, args); err != nil {
-		return err
-	}
-	t, err := loadTeam(*team, nil)
-	if err != nil {
-		return err
-	}
-	if *asJSON {
-		printJSON(t)
-		return nil
-	}
-	fmt.Print(t.Effective())
-	return nil
-}
-
-// ---- run ----------------------------------------------------------------
-
-func cmdRun(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	task := fs.String("task", "", "")
-	issue := fs.String("issue", "", "")
-	team := fs.String("team", "", "")
-	repo := fs.String("repo", ".", "")
-	base := fs.String("base", "", "")
-	headless := fs.Bool("headless", false, "")
-	detach := fs.Bool("detach", false, "")
-	asJSON := fs.Bool("json", false, "")
-	var sets multiFlag
-	fs.Var(&sets, "set", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if *task == "" && len(pos) > 0 {
-		*task = strings.Join(pos, " ")
-	}
-	if (*task == "") == (*issue == "") {
-		return usageErr("specify exactly one of --task or --issue")
-	}
-	t, err := loadTeam(*team, sets)
-	if err != nil {
-		return err
-	}
-	ctx := context.Background()
-	goal, issueRef := *task, ""
-	if *issue != "" {
-		goal, issueRef, err = fetchIssue(*repo, *issue)
-		if err != nil {
-			return err
-		}
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	created, err := runner.CreateRun(ctx, st, home(), runner.CreateOptions{Repo: *repo, Goal: goal, IssueRef: issueRef, BaseRef: *base, Team: t})
-	st.Close()
-	if err != nil {
-		return err
-	}
-	runID := created.Run.ID
-	if !*asJSON {
-		eprintf("run %s created on branch %s (base %s)\n", runID, created.Run.Branch, created.Run.BaseCommit[:10])
-		for _, w := range created.Warnings {
-			eprintf("warning: %s\n", w)
-		}
-	}
-	switch {
-	case *headless || (!isTTY() && !*detach):
-		return headlessRun(runID, *asJSON)
-	case *detach:
-		if err := runner.Spawn(home(), runID); err != nil {
-			return err
-		}
-		if *asJSON {
-			printJSON(map[string]any{"run_id": runID, "branch": created.Run.Branch, "base": created.Run.BaseCommit})
-		} else {
-			fmt.Println(runID)
-		}
-		return nil
-	}
-	if err := runner.Spawn(home(), runID); err != nil {
-		return err
-	}
-	return attach(runID)
-}
-
-func fetchIssue(repo, num string) (string, string, error) {
-	cmd := exec.Command("gh", "issue", "view", num, "--json", "number,title,body,url")
-	cmd.Dir = repo
-	out, err := cmd.Output()
-	if err != nil {
-		var ee *exec.ExitError
-		msg := err.Error()
-		if errors.As(err, &ee) {
-			msg = strings.TrimSpace(string(ee.Stderr))
-		}
-		return "", "", fmt.Errorf("cannot read issue %s with gh: %s", num, msg)
-	}
-	var is struct {
-		Number int    `json:"number"`
-		Title  string `json:"title"`
-		Body   string `json:"body"`
-		URL    string `json:"url"`
-	}
-	if err := json.Unmarshal(out, &is); err != nil {
-		return "", "", err
-	}
-	goal := fmt.Sprintf("%s (issue #%d)\n\n%s\n\nIssue: %s", is.Title, is.Number, is.Body, is.URL)
-	return goal, is.URL, nil
-}
-
-// headlessRun coordinates the run in this process and streams events. It
-// returns when the run ends or cannot progress without a human.
-func headlessRun(runID string, asJSON bool) error {
-	logPath := filepath.Join(runner.RunDir(home(), runID), "runner.log")
-	logf, _ := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if logf != nil {
-		defer logf.Close()
-	}
-	r, err := runner.Open(runner.Options{Home: home(), RunID: runID, LogOut: logf})
-	if err != nil {
-		return err
-	}
-	defer r.St.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	defer signal.Stop(sig)
-	idleReason := ""
-	r.OnIdle = func(reason string) {
-		idleReason = reason
-		cancel()
-	}
-	sub := r.Bus.Subscribe(8192)
-	go func() {
-		for e := range sub.C {
-			printEvent(e, asJSON)
-		}
-	}()
-	interrupted := false
-	go func() {
-		select {
-		case <-sig:
-			interrupted = true
-			eprintf("\ninterrupt: detaching (the run stays resumable: crew resume %s)\n", runID)
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
-	err = r.Run(ctx)
-	sub.Close()
-	if err != nil && !errors.Is(err, context.Canceled) {
-		return err
-	}
-	run, _ := r.St.GetRun(runID)
-	return finalStatus(run, idleReason, interrupted, asJSON)
-}
-
-func finalStatus(run *model.Run, idle string, interrupted, asJSON bool) error {
-	code := exitOK
-	switch run.Status {
-	case model.RunCompleted:
-		code = exitOK
-	case model.RunFailed:
-		code = exitFailure
-	case model.RunCancelled:
-		code = exitCancelled
-	case model.RunBlocked:
-		code = exitBlocked
-	default:
-		switch {
-		case strings.HasPrefix(idle, "waiting for human"), idle == "paused", interrupted:
-			code = exitInput
-		case idle != "":
-			code = exitBlocked
-		}
-	}
-	if asJSON {
-		printJSON(map[string]any{"run_id": run.ID, "status": run.Status, "reason": firstNonEmpty(idle, run.StatusReason), "pr_url": run.PRURL, "exit_code": code})
-	} else {
-		eprintf("run %s: %s", run.ID, run.Status)
-		if r := firstNonEmpty(idle, run.StatusReason); r != "" {
-			eprintf(" — %s", r)
-		}
-		eprintf("\n")
-		if code == exitInput {
-			eprintf("answer with: crew inbox %s, then: crew resume %s --headless\n", run.ID, run.ID)
-		}
-		if run.PRURL != "" {
-			eprintf("draft pull request: %s\n", run.PRURL)
-		}
-	}
-	if code == exitOK {
-		return nil
-	}
-	return &exitErr{code: code}
-}
 
 func firstNonEmpty(xs ...string) string {
 	for _, x := range xs {
@@ -456,175 +347,9 @@ func firstNonEmpty(xs ...string) string {
 	return ""
 }
 
-func printEvent(e *model.Event, asJSON bool) {
-	if asJSON {
-		b, _ := json.Marshal(e)
-		fmt.Println(string(b))
-		return
-	}
-	if e.Type == model.EvTurnText {
-		var p struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal(e.Payload, &p)
-		fmt.Printf("%s %-9s %s\n", e.CreatedAt.Local().Format("15:04:05"), sanitize.OneLine(e.Actor, 9), sanitize.Terminal(indent(p.Text)))
-		return
-	}
-	fmt.Printf("%s %-9s %s\n", e.CreatedAt.Local().Format("15:04:05"), sanitize.OneLine(e.Actor, 9), sanitize.OneLine(e.Summary, 200))
-}
-
 func indent(s string) string {
 	s = strings.TrimSpace(s)
 	return strings.ReplaceAll(s, "\n", "\n                   ")
-}
-
-// ---- runner / attach ----------------------------------------------------
-
-func cmdRunner(args []string) error {
-	fs := flag.NewFlagSet("runner", flag.ContinueOnError)
-	id := fs.String("run", "", "")
-	if _, err := parse(fs, args); err != nil {
-		return err
-	}
-	r, err := runner.Open(runner.Options{Home: home(), RunID: *id, LogOut: os.Stderr})
-	if err != nil {
-		return err
-	}
-	defer r.St.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	go func() {
-		<-sig
-		cancel()
-	}()
-	err = r.Run(ctx)
-	if errors.Is(err, context.Canceled) {
-		return nil
-	}
-	return err
-}
-
-func cmdAttach(args []string) error {
-	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return usageErr("usage: crew attach <run-id>")
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	run, err := findRun(st, pos[0])
-	st.Close()
-	if err != nil {
-		return err
-	}
-	if !run.Status.Terminal() {
-		if err := runner.EnsureRunner(home(), run); err != nil {
-			return err
-		}
-	}
-	return attach(run.ID)
-}
-
-func attach(runID string) error {
-	if !isTTY() {
-		return usageErr("attach needs a terminal; use crew logs %s --follow for non-interactive output", runID)
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	return tui.Run(tui.Options{Home: home(), RunID: runID, Store: st})
-}
-
-// ---- status / logs ------------------------------------------------------
-
-func cmdStatus(args []string) error {
-	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "")
-	limit := fs.Int("limit", 20, "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	if len(pos) == 1 {
-		run, err := findRun(st, pos[0])
-		if err != nil {
-			return err
-		}
-		s := runner.LoadStatus(st, home(), run, true)
-		if *asJSON {
-			printJSON(s)
-			return nil
-		}
-		printRunDetail(st, s)
-		return nil
-	}
-	runs, err := st.ListRuns(*limit)
-	if err != nil {
-		return err
-	}
-	var out []*runner.Status
-	for _, r := range runs {
-		out = append(out, runner.LoadStatus(st, home(), r, false))
-	}
-	if *asJSON {
-		printJSON(out)
-		return nil
-	}
-	if len(out) == 0 {
-		fmt.Println("no runs yet — start one with: crew run --task \"...\"")
-		return nil
-	}
-	fmt.Printf("%-20s %-11s %-8s %-6s %-8s %-6s %s\n", "RUN", "STATUS", "RUNNER", "TURNS", "ELAPSED", "INPUT", "GOAL")
-	for _, s := range out {
-		input := ""
-		if n := s.Questions + s.Approvals; n > 0 {
-			input = fmt.Sprintf("%d", n)
-		}
-		fmt.Printf("%-20s %-11s %-8s %-6d %-8s %-6s %s\n", s.Run.ID, s.Run.Status, s.Runner, s.Run.TotalTurns,
-			s.Run.Elapsed(time.Now()).Round(time.Second), input, sanitize.OneLine(s.Run.Goal, 60))
-	}
-	return nil
-}
-
-func printRunDetail(st *store.Store, s *runner.Status) {
-	r := s.Run
-	fmt.Printf("run      %s\nstatus   %s %s\nrunner   %s\nrepo     %s\nbranch   %s (base %s)\nturns    %d\nelapsed  %s\n",
-		r.ID, r.Status, r.StatusReason, s.Runner, r.RepoPath, r.Branch, short(r.BaseCommit), r.TotalTurns, r.Elapsed(time.Now()).Round(time.Second))
-	if r.CostKnown {
-		fmt.Printf("cost     $%.4f (%d in / %d out tokens)\n", r.CostUSD, r.InputTokens, r.OutputTokens)
-	} else {
-		fmt.Printf("usage    %d in / %d out tokens (cost unavailable)\n", r.InputTokens, r.OutputTokens)
-	}
-	if r.PRURL != "" {
-		fmt.Printf("pr       %s\n", r.PRURL)
-	}
-	fmt.Printf("goal     %s\n\n", sanitize.OneLine(r.Goal, 200))
-	agents, _ := st.ListAgents(r.ID)
-	fmt.Println("AGENTS")
-	for _, a := range agents {
-		fmt.Printf("  %-12s %-9s %-12s %-6s %-16s %s\n", a.Name, a.Role, a.Backend, a.Location, a.State, sanitize.OneLine(a.StateReason, 60))
-	}
-	fmt.Println("TASKS")
-	for _, t := range s.Tasks {
-		fmt.Printf("  #%-3d %-10s %-18s %-12s %s\n", t.Seq, t.Kind, t.State.Label(), nameOf(agents, t.OwnerAgentID), sanitize.OneLine(t.Title+" "+t.StateReason, 70))
-	}
-	if s.Questions+s.Approvals > 0 {
-		fmt.Printf("\n%d question(s) and %d approval(s) need you: crew inbox %s\n", s.Questions, s.Approvals, r.ID)
-	}
 }
 
 func nameOf(agents []*model.Agent, id string) string {
@@ -648,414 +373,22 @@ func short(s string) string {
 	return base + suffix
 }
 
-func cmdLogs(args []string) error {
-	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
-	follow := fs.Bool("follow", false, "")
-	fs.BoolVar(follow, "f", false, "")
-	asJSON := fs.Bool("json", false, "")
-	taskRef := fs.String("task", "", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return usageErr("usage: crew logs <run-id> [--follow]")
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	run, err := findRun(st, pos[0])
-	if err != nil {
-		return err
-	}
-	taskID := ""
-	if *taskRef != "" {
-		t, err := st.FindTask(run.ID, *taskRef)
-		if err != nil {
-			return err
-		}
-		taskID = t.ID
-	}
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt)
-	var cursor int64
-	for {
-		evs, err := st.EventsAfter(run.ID, cursor, taskID, 1000)
-		if err != nil {
-			return err
-		}
-		for _, e := range evs {
-			printEvent(e, *asJSON)
-			cursor = e.Seq
-		}
-		if len(evs) == 1000 {
-			continue
-		}
-		if !*follow {
-			return nil
-		}
-		cur, err := st.GetRun(run.ID)
-		if err == nil && cur.Status.Terminal() && len(evs) == 0 {
-			return nil
-		}
-		select {
-		case <-sig:
-			return nil
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-}
-
 // ---- control ------------------------------------------------------------
 
 // withRun calls the live runner, or performs the operation offline while
 // holding the coordinator lease.
 func withRun(ref string, live func(call func(method string, params any, out any) error) error, offline func(c *coord.Coordinator) error) (*model.Run, error) {
-	st, err := openStore()
+	run, dir, err := locateRun(ref)
 	if err != nil {
 		return nil, err
 	}
-	run, err := findRun(st, ref)
-	st.Close()
-	if err != nil {
-		return nil, err
-	}
-	if _, ok := runner.Alive(home(), run.ID); ok {
-		cl, err := runner.Connect(home(), run.ID)
+	if _, ok := runner.Alive(dir, run.ID); ok {
+		cl, err := runner.Connect(dir, run.ID)
 		if err != nil {
 			return run, err
 		}
 		defer cl.Close()
 		return run, live(cl.Call)
 	}
-	return run, runner.Offline(home(), run.ID, offline)
-}
-
-func cmdControl(cmd string, args []string) error {
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	headless := fs.Bool("headless", false, "")
-	asJSON := fs.Bool("json", false, "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return usageErr("usage: crew %s <run-id>", cmd)
-	}
-	run, err := withRun(pos[0], func(call func(string, any, any) error) error {
-		return call(cmd, nil, nil)
-	}, func(c *coord.Coordinator) error {
-		switch cmd {
-		case "pause":
-			return c.Pause("human")
-		case "resume":
-			return c.Resume("human")
-		default:
-			if err := c.RequestCancel("human"); err != nil {
-				return err
-			}
-			// No runner: nothing is executing, so cancellation completes now.
-			return c.FinalizeCancel(nil)
-		}
-	})
-	if err != nil {
-		return err
-	}
-	switch cmd {
-	case "resume":
-		// resume reconciles interrupted work and continues scheduling.
-		if *headless || !isTTY() {
-			if _, ok := runner.Alive(home(), run.ID); ok {
-				eprintf("run %s resumed in its running runner; follow with: crew logs %s --follow\n", run.ID, run.ID)
-				return nil
-			}
-			return headlessRun(run.ID, *asJSON)
-		}
-		if err := runner.Spawn(home(), run.ID); err != nil {
-			return err
-		}
-		eprintf("run %s resumed\n", run.ID)
-	case "pause":
-		eprintf("run %s paused: no new turns will start; active turns finish at their boundary\n", run.ID)
-	case "cancel":
-		eprintf("cancellation requested for %s; active processes are being stopped (crew status %s)\n", run.ID, run.ID)
-	}
-	return nil
-}
-
-func cmdExtend(args []string) error {
-	fs := flag.NewFlagSet("extend", flag.ContinueOnError)
-	turns := fs.Int("turns", 0, "")
-	minutes := fs.Int("minutes", 0, "")
-	revisions := fs.Int("revisions", 0, "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 || (*turns == 0 && *minutes == 0 && *revisions == 0) {
-		return usageErr("usage: crew extend <run-id> [--turns N] [--minutes M] [--revisions R]")
-	}
-	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("extend", map[string]any{"turns": *turns, "minutes": *minutes, "revisions": *revisions}, nil)
-	}, func(c *coord.Coordinator) error {
-		return c.ExtendLimits(*turns, *minutes, *revisions, "human")
-	})
-	if err == nil {
-		eprintf("limits extended\n")
-	}
-	return err
-}
-
-// ---- human input --------------------------------------------------------
-
-func cmdInbox(args []string) error {
-	fs := flag.NewFlagSet("inbox", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return usageErr("usage: crew inbox <run-id>")
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	run, err := findRun(st, pos[0])
-	if err != nil {
-		return err
-	}
-	qs, _ := st.ListQuestions(run.ID, true)
-	aps, _ := st.ListApprovals(run.ID, true)
-	var human []*model.Question
-	for _, q := range qs {
-		if q.Addressee == model.HumanName {
-			human = append(human, q)
-		}
-	}
-	if *asJSON {
-		printJSON(map[string]any{"questions": human, "approvals": aps})
-		return nil
-	}
-	if len(human)+len(aps) == 0 {
-		fmt.Println("nothing needs your input")
-		return nil
-	}
-	for _, q := range human {
-		fmt.Printf("QUESTION %s from %s (task %s)\n  %s\n  answer: crew reply %s %s \"...\"\n\n", q.ID, q.Asker, q.TaskID,
-			sanitize.Terminal(strings.ReplaceAll(q.Text, "\n", "\n  ")), run.ID, q.ID)
-	}
-	plans, _ := st.ListPlans(run.ID)
-	for _, a := range aps {
-		fmt.Printf("APPROVAL %s [%s] requested by %s\n  action:   %s\n  target:   %s\n  revision: %s\n", a.ID, a.Kind, a.Requester,
-			sanitize.OneLine(a.Action, 200), sanitize.OneLine(a.Target, 200), a.Revision)
-		if a.Kind == model.ApprovePlan {
-			for _, p := range plans {
-				if p.Status == "proposed" {
-					fmt.Printf("\n  Plan v%d by %s: %s\n\n%s\n\n  Acceptance criteria:\n", p.Version, p.Author, sanitize.Terminal(p.Summary), sanitize.Terminal(p.Body))
-					for i, c := range p.Criteria {
-						fmt.Printf("   %d. %s\n", i+1, sanitize.Terminal(c))
-					}
-				}
-			}
-		} else if len(a.Args) > 2 {
-			fmt.Printf("  args:     %s\n", sanitize.OneLine(string(a.Args), 300))
-		}
-		fmt.Printf("\n  decide: crew approve %s %s [--reject] [--note \"...\"] [--edit-file plan.md]\n\n", run.ID, a.ID)
-	}
-	return nil
-}
-
-func cmdReply(args []string) error {
-	fs := flag.NewFlagSet("reply", flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) < 3 {
-		return usageErr("usage: crew reply <run-id> <question-id> <text>")
-	}
-	text := strings.Join(pos[2:], " ")
-	key := "cli-" + pos[1] + "-" + fmt.Sprint(time.Now().UnixNano())
-	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("reply", map[string]any{"question_id": pos[1], "text": text, "key": key}, nil)
-	}, func(c *coord.Coordinator) error {
-		_, err := c.Reply(model.HumanName, pos[1], text, key)
-		return err
-	})
-	if err == nil {
-		eprintf("reply recorded\n")
-	}
-	return err
-}
-
-func cmdApprove(args []string) error {
-	fs := flag.NewFlagSet("approve", flag.ContinueOnError)
-	reject := fs.Bool("reject", false, "")
-	note := fs.String("note", "", "")
-	editFile := fs.String("edit-file", "", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 2 {
-		return usageErr("usage: crew approve <run-id> <approval-id> [--reject] [--note text] [--edit-file plan.md]")
-	}
-	edited := ""
-	if *editFile != "" {
-		b, err := os.ReadFile(*editFile)
-		if err != nil {
-			return err
-		}
-		edited = string(b)
-	}
-	run, err := withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("decide", map[string]any{"approval_id": pos[1], "approve": !*reject, "note": *note, "edited": edited}, nil)
-	}, func(c *coord.Coordinator) error {
-		return c.DecideApproval(pos[1], !*reject, *note, edited, model.HumanName)
-	})
-	if err != nil {
-		return err
-	}
-	verb := "approved"
-	if *reject {
-		verb = "rejected"
-	}
-	eprintf("%s %s; continue with: crew resume %s\n", verb, pos[1], run.ID)
-	return nil
-}
-
-func cmdMessage(args []string) error {
-	fs := flag.NewFlagSet("message", flag.ContinueOnError)
-	taskRef := fs.String("task", "", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) < 3 {
-		return usageErr("usage: crew message <run-id> <agent> <text>")
-	}
-	text := strings.Join(pos[2:], " ")
-	key := "cli-msg-" + fmt.Sprint(time.Now().UnixNano())
-	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("message", map[string]any{"to": pos[1], "task_id": *taskRef, "text": text, "key": key}, nil)
-	}, func(c *coord.Coordinator) error {
-		_, err := c.HumanMessage(pos[1], *taskRef, text, key)
-		return err
-	})
-	if err == nil {
-		eprintf("message queued for %s\n", pos[1])
-	}
-	return err
-}
-
-func cmdTask(args []string) error {
-	fs := flag.NewFlagSet("task", flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) < 2 {
-		return usageErr("usage: crew task <run-id> <description>")
-	}
-	desc := strings.Join(pos[1:], " ")
-	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call("create_task", map[string]any{"text": desc}, nil)
-	}, func(c *coord.Coordinator) error {
-		_, err := c.CreateTask(desc, model.HumanName)
-		return err
-	})
-	if err == nil {
-		eprintf("task created\n")
-	}
-	return err
-}
-
-func cmdTaskOp(cmd string, args []string) error {
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if (cmd == "retry" && len(pos) != 2) || (cmd == "reassign" && len(pos) != 3) {
-		return usageErr("usage: crew retry <run-id> <task> | crew reassign <run-id> <task> <agent>")
-	}
-	agent := ""
-	if len(pos) == 3 {
-		agent = pos[2]
-	}
-	_, err = withRun(pos[0], func(call func(string, any, any) error) error {
-		return call(cmd, map[string]any{"task_id": pos[1], "agent": agent}, nil)
-	}, func(c *coord.Coordinator) error {
-		if cmd == "retry" {
-			return c.RetryTask(pos[1], model.HumanName)
-		}
-		return c.Reassign(pos[1], agent, model.HumanName)
-	})
-	if err == nil {
-		eprintf("%s recorded\n", cmd)
-	}
-	return err
-}
-
-// ---- export -------------------------------------------------------------
-
-func cmdExport(args []string) error {
-	fs := flag.NewFlagSet("export", flag.ContinueOnError)
-	format := fs.String("format", "json", "")
-	out := fs.String("o", "", "")
-	pos, err := parse(fs, args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		return usageErr("usage: crew export <run-id> --format json [-o file]")
-	}
-	if *format != "json" {
-		return usageErr("unsupported format %q (json)", *format)
-	}
-	st, err := openStore()
-	if err != nil {
-		return err
-	}
-	defer st.Close()
-	run, err := findRun(st, pos[0])
-	if err != nil {
-		return err
-	}
-	e, err := coord.BuildExport(&st.Q, run.ID)
-	if err != nil {
-		return err
-	}
-	// Exports follow the same redaction rules as persisted logs.
-	red := redact.New()
-	if cfg, err := config.FromSnapshot(run.ConfigJSON); err == nil {
-		for _, a := range cfg.Agents {
-			if a.APIKeyEnv != "" {
-				red.AddEnv(a.APIKeyEnv)
-			}
-		}
-		if cfg.Publish.TokenEnv != "" {
-			red.AddEnv(cfg.Publish.TokenEnv)
-		}
-	}
-	b, err := json.MarshalIndent(e, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = red.Bytes(b)
-	if *out == "" {
-		os.Stdout.Write(b)
-		fmt.Println()
-		return nil
-	}
-	if err := os.WriteFile(*out, b, 0o600); err != nil {
-		return err
-	}
-	eprintf("exported %s to %s (%d events, %d checks)\n", run.ID, *out, len(e.Events), len(e.Checks))
-	return nil
+	return run, runner.Offline(dir, run.ID, offline)
 }

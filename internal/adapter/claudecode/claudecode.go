@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"crew/internal/adapter"
 	"crew/internal/adapter/cliutil"
@@ -98,23 +99,32 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 	defer os.Remove(cfgPath)
 
 	builtin := "Read,Glob,Grep,TodoWrite"
+	allowed := "mcp__crew"
 	mode := "default"
 	if req.Writable {
 		builtin = "Read,Glob,Grep,Edit,Write,MultiEdit,NotebookEdit,TodoWrite"
 		mode = "acceptEdits"
+	}
+	if req.Role == config.RoleResearcher {
+		// The researcher looks things up on the web; it still cannot edit.
+		builtin += ",WebSearch,WebFetch"
+		allowed += ",WebSearch,WebFetch"
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose",
 		"--mcp-config", cfgPath, "--strict-mcp-config",
 		"--permission-prompt-tool", "mcp__crew__permission_prompt",
 		"--permission-mode", mode,
 		"--tools", builtin,
-		"--allowedTools", "mcp__crew",
+		"--allowedTools", allowed,
 		"--disallowedTools", "Bash,PowerShell",
 		"--setting-sources", "user",
 		"--append-system-prompt", req.SystemPrompt,
 	}
 	if req.Agent.Model != "" {
 		args = append(args, "--model", req.Agent.Model)
+	}
+	if req.Agent.Effort != "" {
+		args = append(args, "--effort", req.Agent.Effort)
 	}
 	session := req.NativeSession
 	if session != "" && !strings.HasPrefix(session, "managed:") {
@@ -127,6 +137,10 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 
 	var resultErr error
 	var gotResult bool
+	// A rejected rate_limit_event means the account hit a usage limit; it
+	// says when the limit resets.
+	var limited bool
+	var limitReset time.Time
 	var texts []string
 	toolNames := map[string]string{}
 	onLine := func(line []byte) {
@@ -138,6 +152,7 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 			// result
 			IsError    bool            `json:"is_error"`
 			Result     string          `json:"result"`
+			Errors     []string        `json:"errors"`
 			TotalCost  *float64        `json:"total_cost_usd"`
 			Usage      json.RawMessage `json:"usage"`
 			APIError   any             `json:"api_error_status"`
@@ -146,7 +161,9 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 				Status string `json:"status"`
 			} `json:"mcp_servers"`
 			RateLimit *struct {
-				Status string `json:"status"`
+				Status   string `json:"status"`
+				ResetsAt int64  `json:"resetsAt"`
+				Type     string `json:"rateLimitType"`
 			} `json:"rate_limit_info"`
 		}
 		if json.Unmarshal(line, &ev) != nil {
@@ -199,7 +216,18 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 			}
 		case "rate_limit_event":
 			if ev.RateLimit != nil && ev.RateLimit.Status != "allowed" {
-				h.Emit(adapter.Event{Kind: adapter.EvStatus, Text: "rate limit: " + ev.RateLimit.Status})
+				text := "rate limit: " + ev.RateLimit.Status
+				if ev.RateLimit.Type != "" {
+					text += " (" + strings.ReplaceAll(ev.RateLimit.Type, "_", " ") + ")"
+				}
+				if ev.RateLimit.Status == "rejected" {
+					limited = true
+					if ev.RateLimit.ResetsAt > 0 {
+						limitReset = adapter.EpochTime(ev.RateLimit.ResetsAt)
+						text += ", resets " + limitReset.Local().Format("Mon 3:04 PM")
+					}
+				}
+				h.Emit(adapter.Event{Kind: adapter.EvStatus, Text: text})
 			}
 		case "result":
 			gotResult = true
@@ -217,8 +245,16 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 			res.InputTokens = u.In + u.Cache + u.Creat
 			res.OutputTokens = u.Out
 			h.Emit(adapter.Event{Kind: adapter.EvUsage, Meta: map[string]any{"cost_usd": res.CostUSD, "input_tokens": res.InputTokens, "output_tokens": res.OutputTokens}})
-			if ev.IsError || (ev.Subtype != "" && ev.Subtype != "success") {
+			// A turn refused for a usage limit can end as a "success"
+			// whose result is only the limit message.
+			refused := limited && len(ev.Result) < 300 && adapter.Classify(ev.Result) == "quota"
+			if ev.IsError || refused || (ev.Subtype != "" && ev.Subtype != "success") {
 				msg := ev.Result
+				if msg == "" {
+					// e.g. error_during_execution with "No conversation found with
+					// session ID: …" when a resumed conversation is gone.
+					msg = strings.Join(ev.Errors, "; ")
+				}
 				if msg == "" {
 					msg = ev.Subtype
 				}
@@ -229,7 +265,14 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 				if strings.HasPrefix(ev.Subtype, "error_max_turns") {
 					kind = "error"
 				}
-				resultErr = adapter.Fail(kind, "Claude Code: %s", h.Redact(msg))
+				if limited && kind == "error" {
+					kind = "quota"
+				}
+				if kind == "quota" {
+					resultErr = adapter.FailLimit(limitReset, "Claude Code: %s", h.Redact(msg))
+				} else {
+					resultErr = adapter.Fail(kind, "Claude Code: %s", h.Redact(msg))
+				}
 			} else {
 				res.FinalText = ev.Result
 			}
@@ -258,6 +301,9 @@ func (c *Claude) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 		var ee *exec.Error
 		if errors.As(err, &ee) {
 			return res, adapter.Fail("incompatible", "cannot start claude: %v", err)
+		}
+		if kind := adapter.Classify(msg); kind == "quota" || (limited && kind == "error") {
+			return res, adapter.FailLimit(limitReset, "claude exited: %s", h.Redact(adapter.Truncate(msg, 2000)))
 		}
 		return res, adapter.Fail(adapter.Classify(msg), "claude exited: %s", h.Redact(adapter.Truncate(msg, 2000)))
 	}

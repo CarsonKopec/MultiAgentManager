@@ -2,13 +2,18 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
 	"crew/internal/config"
+	"crew/internal/coord"
+	"crew/internal/docref"
 	"crew/internal/ids"
 	"crew/internal/model"
+	"crew/internal/redact"
 	"crew/internal/store"
 	"crew/internal/workspace"
 )
@@ -20,6 +25,22 @@ type CreateOptions struct {
 	IssueRef string
 	BaseRef  string
 	Team     *config.Team
+	// Documents are files referenced in the goal with @path; every agent
+	// sees them as part of the request.
+	Documents []docref.Doc
+	// Source labels a run that was not started by hand, such as
+	// "automation:marketing".
+	Source string
+	// Planner names the planner agent that gets the first task. Empty: the
+	// first planner that is not the agent answering the human's questions.
+	Planner string
+	// Session makes the run a session with the Planner supervisor: a
+	// conversation with no plan task; Goal, if any, is its title. The
+	// human's messages start the work (see model.SessionPrefix).
+	Session bool
+	// InTx runs inside the transaction that records the run, so a caller can
+	// tie the run to its own records atomically. An error cancels the run.
+	InTx func(tx *store.Tx, run *model.Run) error
 }
 
 // Created is the result of CreateRun.
@@ -31,11 +52,28 @@ type Created struct {
 // CreateRun validates inputs, prepares the worktree and records a durable
 // run with its agents and root planning task before any work is dispatched.
 func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOptions) (*Created, error) {
-	if strings.TrimSpace(opt.Goal) == "" {
+	if strings.TrimSpace(opt.Goal) == "" && !opt.Session {
 		return nil, fmt.Errorf("a task description or issue is required")
 	}
 	if err := opt.Team.Validate(); err != nil {
 		return nil, err
+	}
+	if opt.Planner != "" {
+		if a := opt.Team.Agents[opt.Planner]; a == nil || a.Role != config.RoleSupervisor || a.Permissions != config.PermPlan {
+			return nil, fmt.Errorf("supervisor %q is not a supervisor with the plan profile in the team", opt.Planner)
+		}
+	}
+	if opt.Session {
+		if opt.Planner == "" {
+			opt.Planner = opt.Team.DefaultPlanner()
+		}
+		if opt.Planner == "" {
+			return nil, fmt.Errorf("a session needs a supervisor with the plan profile; the team has none")
+		}
+		if strings.TrimSpace(opt.Goal) == "" {
+			opt.Goal = "Session with " + opt.Planner
+		}
+		opt.Source = model.SessionPrefix + opt.Planner
 	}
 	runID := ids.Run()
 	dir := RunDir(home, runID)
@@ -49,12 +87,12 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 	}
 	run := &model.Run{ID: runID, Status: model.RunCreated, Goal: opt.Goal, IssueRef: opt.IssueRef, RepoPath: prep.Repo,
 		BaseCommit: prep.Base, Branch: prep.Branch, WorktreePath: prep.Worktree, DataPolicy: opt.Team.DataPolicy,
-		ConfigJSON: snap, ConfigHash: hash, CreatedAt: time.Now().UTC()}
+		ConfigJSON: snap, ConfigHash: hash, CreatedAt: time.Now().UTC(), Source: opt.Source}
 	err = st.Tx(func(tx *store.Tx) error {
 		if err := tx.InsertRun(run); err != nil {
 			return err
 		}
-		var planner *model.Agent
+		var planner, fallback *model.Agent
 		for _, name := range opt.Team.AgentOrder {
 			a := opt.Team.Agents[name]
 			ag := &model.Agent{ID: ids.New("ag"), RunID: runID, Name: name, Role: a.Role, Backend: a.Backend, Model: a.Model,
@@ -62,9 +100,38 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 			if err := tx.InsertAgent(ag); err != nil {
 				return err
 			}
-			if a.Role == config.RolePlanner && planner == nil {
+			if a.Role != config.RoleSupervisor {
+				continue
+			}
+			if fallback == nil {
+				fallback = ag
+			}
+			want := opt.Planner
+			if want == "" {
+				want = opt.Team.DefaultPlanner()
+			}
+			if name == want {
 				planner = ag
 			}
+		}
+		if planner == nil {
+			planner = fallback
+		}
+		if opt.Session {
+			// A session waits for the human's first message.
+			if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvRunCreated, AgentID: planner.ID, Actor: "human",
+				Summary: fmt.Sprintf("session with %s created on %s from %s", planner.Name, prep.Branch, prep.Base[:10]), CreatedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+			for _, w := range prep.Warnings {
+				if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvWorkspace, Actor: "coordinator", Summary: w, CreatedAt: time.Now().UTC()}); err != nil {
+					return err
+				}
+			}
+			if opt.InTx != nil {
+				return opt.InTx(tx, run)
+			}
+			return nil
 		}
 		task := &model.Task{ID: ids.New("t"), RunID: runID, Seq: 1, Kind: model.KindPlan, Title: "Plan: " + firstLine(opt.Goal, 80),
 			Description: opt.Goal, State: model.TaskQueued, OwnerAgentID: planner.ID}
@@ -76,7 +143,7 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		}
 		now := time.Now().UTC()
 		for _, ev := range []*model.Event{
-			{RunID: runID, Type: model.EvRunCreated, Actor: "human", Summary: fmt.Sprintf("run created on %s from %s", prep.Branch, prep.Base[:10]), CreatedAt: now},
+			{RunID: runID, Type: model.EvRunCreated, Actor: "human", Summary: fmt.Sprintf("run created on %s from %s", prep.Branch, prep.Base[:10]) + sourceNote(opt.Source), CreatedAt: now},
 			{RunID: runID, Type: model.EvTaskCreated, TaskID: task.ID, AgentID: planner.ID, Actor: "human", Summary: fmt.Sprintf("#1 plan created for %s", planner.Name), CreatedAt: now},
 		} {
 			if err := tx.InsertEvent(ev); err != nil {
@@ -88,17 +155,43 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 				return err
 			}
 		}
+		red := redact.New()
+		for _, d := range opt.Documents {
+			a, err := coord.WriteArtifact(dir, runID, "", coord.DocumentKind, d.Name, "", red.Bytes([]byte(d.Content)))
+			if err != nil {
+				return err
+			}
+			if err := tx.InsertArtifact(a); err != nil {
+				return err
+			}
+			payload, _ := json.Marshal(map[string]any{"artifact": a.ID, "name": d.Name, "size": a.Size})
+			if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvDocument, TaskID: task.ID, Actor: "human",
+				Summary: fmt.Sprintf("document %s attached to the run (%s)", d.Name, docref.Size(int(a.Size))), Payload: payload, CreatedAt: now}); err != nil {
+				return err
+			}
+		}
+		if opt.InTx != nil {
+			return opt.InTx(tx, run)
+		}
 		return nil
 	})
 	if err != nil {
 		workspace.New(prep.Repo, dir, prep.Branch, prep.Worktree, prep.Base).Remove(ctx, prep.Worktree)
 		_, _ = workspace.Git(ctx, prep.Repo, "branch", "-D", prep.Branch)
+		_ = os.RemoveAll(dir) // nothing refers to this run
 		return nil, err
 	}
 	if _, err := ClientToken(dir); err != nil {
 		return nil, err
 	}
 	return &Created{Run: run, Warnings: prep.Warnings}, nil
+}
+
+func sourceNote(source string) string {
+	if source == "" {
+		return ""
+	}
+	return " (started by " + source + ")"
 }
 
 func firstLine(s string, n int) string {

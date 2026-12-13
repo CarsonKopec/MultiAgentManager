@@ -53,14 +53,18 @@ func (s *scriptedModel) next(system string, msgs []map[string]any) (string, *cal
 		return "", &call{name: "write_file", args: nil}
 	}
 	switch {
-	case strings.Contains(system, ", the planner on a crew"):
+	case strings.Contains(system, ", the supervisor on a crew") && strings.Contains(prompt, "] Check: "):
+		if steps == 0 {
+			return "", &call{"accept_work", map[string]any{"summary": "NOTES.md is there."}}
+		}
+	case strings.Contains(system, ", the supervisor on a crew"):
 		switch steps {
 		case 0:
 			return "Looking at the repository.", &call{"list_files", map[string]any{"max": 20}}
 		case 1:
 			return "", &call{"submit_plan", map[string]any{"summary": "Add NOTES.md", "plan": "Create NOTES.md with the goal.", "acceptance_criteria": []string{"NOTES.md exists"}}}
 		}
-	case strings.Contains(system, ", the developer on a crew"):
+	case strings.Contains(system, ", the worker on a crew"):
 		switch steps {
 		case 0:
 			return "", &call{"write_file", map[string]any{"path": "NOTES.md", "content": "notes from a local model\n"}}

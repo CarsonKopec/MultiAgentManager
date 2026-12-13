@@ -33,3 +33,6 @@ func Alive(pid int) bool {
 func Detach(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 }
+
+// Background configures a helper command (git); nothing is needed here.
+func Background(cmd *exec.Cmd) {}

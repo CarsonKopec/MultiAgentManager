@@ -69,7 +69,7 @@ agents:
 	if err == nil {
 		t.Fatal("expected errors")
 	}
-	for _, want := range []string{"placeholder", "developer role requires the develop profile", "only developer agents may use the develop profile"} {
+	for _, want := range []string{"placeholder", "worker role requires the develop profile", "only workers may use the develop profile"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in:\n%v", want, err)
 		}
@@ -133,5 +133,79 @@ func TestSnapshotRoundTrip(t *testing.T) {
 	_, h2, _ := back.Snapshot()
 	if h1 != h2 {
 		t.Fatal("pinned configuration must round-trip exactly")
+	}
+}
+
+func TestEffortValidation(t *testing.T) {
+	ok := strings.Replace(base, "backend: codex", "backend: codex\n    model: gpt-6.2-sol\n    effort: ultra", 1)
+	if _, err := Parse([]byte(ok), "x"); err != nil {
+		t.Fatalf("codex accepts ultra: %v", err)
+	}
+	bad := strings.Replace(base, "backend: claude-code", "backend: claude-code\n    effort: ultra", 1)
+	if _, err := Parse([]byte(bad), "x"); err == nil || !strings.Contains(err.Error(), "not a claude-code effort") {
+		t.Fatalf("claude-code has no ultra effort: %v", err)
+	}
+	bad = strings.Replace(base, "backend: gemini-cli", "backend: gemini-cli\n    effort: high", 1)
+	if _, err := Parse([]byte(bad), "x"); err == nil || !strings.Contains(err.Error(), "does not take a reasoning effort") {
+		t.Fatalf("gemini-cli takes no effort: %v", err)
+	}
+}
+
+func TestCIDefaultsAndValidation(t *testing.T) {
+	team, err := Parse([]byte(base), "spec")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := team.Workflow.CI
+	if !team.Workflow.Watching() || ci.TimeoutMinutes != 60 || ci.PollSeconds != 30 || ci.OnFailure != "ask" || ci.MaxFixAttempts != 2 || ci.CodeRabbit != "off" {
+		t.Fatalf("CI defaults: %+v", ci)
+	}
+	off := strings.Replace(base, "  approve_publication: true\n", "  approve_publication: true\n  ci:\n    watch: false\n", 1)
+	if team, err := Parse([]byte(off), "off"); err != nil || team.Workflow.Watching() {
+		t.Fatalf("watch false: %v", err)
+	}
+	bad := strings.Replace(base, "  approve_publication: true\n", "  approve_publication: true\n  ci:\n    on_failure: sometimes\n    coderabbit: maybe\n", 1)
+	_, err = Parse([]byte(bad), "bad")
+	if err == nil || !strings.Contains(err.Error(), "workflow.ci.on_failure") || !strings.Contains(err.Error(), "workflow.ci.coderabbit") {
+		t.Fatalf("expected CI validation errors, got %v", err)
+	}
+}
+
+func TestCodeRabbitBackend(t *testing.T) {
+	y := strings.Replace(base, "    backend: gemini-cli\n", "    backend: coderabbit\n    options:\n      gate: minor\n", 1)
+	team, err := Parse([]byte(y), "rabbit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if team.Agents["reviewer"].MaxTurnMinutes != 45 || team.AgentLocation("reviewer") != "cloud" {
+		t.Fatalf("coderabbit defaults: %+v", team.Agents["reviewer"])
+	}
+	y = strings.Replace(base, "    backend: codex\n", "    backend: coderabbit\n", 1)
+	if _, err := Parse([]byte(y), "dev"); err == nil || !strings.Contains(err.Error(), "only reviews code") {
+		t.Fatalf("a coderabbit developer must be rejected: %v", err)
+	}
+	y = strings.Replace(base, "    backend: gemini-cli\n", "    backend: coderabbit\n    options:\n      gate: severe\n", 1)
+	if _, err := Parse([]byte(y), "gate"); err == nil || !strings.Contains(err.Error(), "options.gate") {
+		t.Fatalf("a bad gate must be rejected: %v", err)
+	}
+}
+
+// Limits default high enough for real work; reports get more review
+// rounds than code, and runs pinned before max_report_revisions existed
+// get its default.
+func TestLimitDefaults(t *testing.T) {
+	team, err := Parse([]byte("schema_version: 1\nagents:\n  planner: { backend: mock, permissions: plan }\n  developer: { backend: mock, permissions: develop }\n  reviewer: { backend: mock, permissions: review }\n"), "defaults")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := team.Limits
+	if l.MaxTotalTurns != 100 || l.MaxReviewRevisions != 5 || l.ReportRevisions() != 8 || l.MaxRunMinutes != 120 || l.MaxTurnMinutes != 30 || l.MaxStepsPerTurn != 60 {
+		t.Fatalf("defaults: %+v", l)
+	}
+	if got := (Limits{MaxReviewRevisions: 3}).ReportRevisions(); got != 8 {
+		t.Errorf("a run pinned without max_report_revisions gets %d report rounds, want 8", got)
+	}
+	if got := (Limits{MaxReviewRevisions: 12}).ReportRevisions(); got != 12 {
+		t.Errorf("a higher max_review_revisions should carry over to reports, got %d", got)
 	}
 }

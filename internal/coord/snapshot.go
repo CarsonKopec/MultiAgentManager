@@ -20,12 +20,22 @@ type Snapshot struct {
 	Plans      []*model.Plan     `json:"plans"`
 	Checks     []*model.Check    `json:"checks"`
 	Reviews    []*model.Review   `json:"reviews"`
+	CI         *model.CIStatus   `json:"ci,omitempty"`
 	LastSeq    int64             `json:"last_seq"`
 	ActiveOps  int               `json:"active_operations"`
 	Limits     map[string]any    `json:"limits"`
 	DataPolicy string            `json:"data_policy"`
 	ExecMode   string            `json:"execution_mode"`
 	Now        time.Time         `json:"now"`
+	// ElapsedMS is the time limits.max_run_minutes counts (see
+	// model.Run.Elapsed): paused and waiting time are left out.
+	ElapsedMS int64 `json:"elapsed_ms"`
+	// Apply: a finished run's approved work and whether the operator's
+	// repository has it.
+	Apply *ApplyState `json:"apply,omitempty"`
+	// Conversation is a session's messages to and from the human, oldest
+	// first (the latest 400).
+	Conversation []*model.Message `json:"conversation,omitempty"`
 }
 
 // BuildSnapshot reads the current state of a run from the store.
@@ -43,6 +53,20 @@ func BuildSnapshot(q *store.Q, runID string) (*Snapshot, error) {
 	s.Plans, _ = q.ListPlans(runID)
 	s.Checks, _ = q.ListChecks(runID)
 	s.Reviews, _ = q.ListReviews(runID)
+	s.CI = LatestCI(q, runID)
+	s.Apply = LatestApply(q, s.Run, s.Tasks)
+	if s.Run.IsSession() {
+		if msgs, err := q.ListRunMessages(runID); err == nil {
+			for _, m := range msgs {
+				if m.Recipient == model.HumanName || m.Sender == model.HumanName {
+					s.Conversation = append(s.Conversation, m)
+				}
+			}
+			if n := len(s.Conversation); n > 400 {
+				s.Conversation = s.Conversation[n-400:]
+			}
+		}
+	}
 	var cfg struct {
 		DataPolicy string `json:"data_policy"`
 		Execution  struct {
@@ -52,6 +76,7 @@ func BuildSnapshot(q *store.Q, runID string) (*Snapshot, error) {
 	}
 	_ = json.Unmarshal(s.Run.ConfigJSON, &cfg)
 	s.DataPolicy, s.ExecMode, s.Limits = cfg.DataPolicy, cfg.Execution.Mode, cfg.Limits
+	s.ElapsedMS = s.Run.Elapsed(s.Now).Milliseconds()
 	s.Run.ConfigJSON = nil
 	return s, nil
 }
@@ -83,20 +108,24 @@ func (c *Coordinator) Diff(ctx context.Context, taskRef string) (*DiffView, erro
 		}
 		task = t
 	}
+	ws := c.TaskWS(task)
 	if task != nil && task.CandidateCommit != "" {
-		d, err := c.WS.Diff(ctx, c.Base, task.CandidateCommit)
+		d, err := ws.Diff(ctx, c.diffBase(ctx, task, task.CandidateCommit), task.CandidateCommit)
 		if err != nil {
 			return nil, err
 		}
 		return &DiffView{Label: "candidate commit (revision " + itoa(task.Revision) + ")", Revision: task.CandidateCommit, Diff: c.Red.String(d)}, nil
 	}
-	head, _ := c.WS.Head(ctx)
-	d, err := c.WS.WorkspaceDiff(ctx)
+	if _, err := ws.Head(ctx); err != nil {
+		ws = c.WS // a part not started yet has no copy
+	}
+	head, _ := ws.Head(ctx)
+	d, err := ws.WorkspaceDiff(ctx)
 	if err != nil {
 		return nil, err
 	}
 	label := "workspace snapshot"
-	if dirty, _ := c.WS.Dirty(ctx); dirty {
+	if dirty, _ := ws.Dirty(ctx); dirty {
 		label += " (includes uncommitted changes)"
 	}
 	return &DiffView{Label: label, Revision: head, Diff: c.Red.String(d)}, nil

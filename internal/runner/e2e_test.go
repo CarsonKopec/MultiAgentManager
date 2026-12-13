@@ -183,9 +183,18 @@ func TestEndToEndMockRun(t *testing.T) {
 	if err != nil || !strings.Contains(string(b), "CREW_MOCK.md") {
 		t.Fatalf("CREW_MOCK.md: %v %q", err, b)
 	}
-	// The operator's checkout is untouched.
-	if _, err := os.Stat(filepath.Join(h.repo, "CREW_MOCK.md")); err == nil {
-		t.Fatal("the original working directory was modified")
+	// The approved work lands in the operator's folder: the branch they have
+	// checked out fast-forwards to the reviewed commit.
+	h.waitFor("the work applied to the repository", 30*time.Second, func() bool {
+		_, err := os.Stat(filepath.Join(h.repo, "CREW_MOCK.md"))
+		return err == nil
+	})
+	if got := gitOut(t, h.repo, "rev-parse", "HEAD"); got != impl.ReviewedCommit {
+		t.Fatalf("repository HEAD %s, want the reviewed commit %s", got, impl.ReviewedCommit)
+	}
+	if snap, err := coord.BuildSnapshot(&h.st.Q, h.run.ID); err != nil || snap.Apply == nil ||
+		snap.Apply.State != coord.ApplyApplied || snap.Apply.Branch != "main" || !snap.Apply.FastForward {
+		t.Fatalf("apply state: %+v %v", snap.Apply, err)
 	}
 	checks, _ := h.st.ListChecks(h.run.ID)
 	passedOnFinal := false
@@ -321,5 +330,54 @@ func TestCancelStopsRunningCommand(t *testing.T) {
 		if task.State != model.TaskCancelled {
 			t.Fatalf("task #%d is %s", task.Seq, task.State)
 		}
+	}
+}
+
+// A task whose answer is a report finishes without code changes: the
+// developer submits the report, the reviewer approves it without checks, and
+// publication is skipped because no files changed.
+func TestReportDeliverable(t *testing.T) {
+	team := mockTeam(t, "workflow:\n  draft_pull_request: true\n", map[string]string{"developer": "report"})
+	h := start(t, team, "How could this repository be improved?")
+	h.waitFor("plan approval", 30*time.Second, func() bool { return h.pendingApproval(model.ApprovePlan) != nil })
+	if err := h.r.C.DecideApproval(h.pendingApproval(model.ApprovePlan).ID, true, "", "", "human"); err != nil {
+		t.Fatal(err)
+	}
+	h.waitFor("run completion", 60*time.Second, func() bool { return h.status() == model.RunCompleted })
+	run, _ := h.st.GetRun(h.run.ID)
+	if !strings.Contains(run.StatusReason, "report") {
+		t.Fatalf("status reason %q", run.StatusReason)
+	}
+	if aps, _ := h.st.ListApprovals(h.run.ID, false); len(aps) > 0 {
+		for _, a := range aps {
+			if a.Kind == model.ApprovePublish {
+				t.Fatal("a report must not ask to publish")
+			}
+		}
+	}
+	tasks, _ := h.st.ListTasks(h.run.ID)
+	var impl *model.Task
+	for _, task := range tasks {
+		if task.Kind == model.KindImplement {
+			impl = task
+		}
+	}
+	if impl == nil || impl.State != model.TaskCompleted || impl.ReviewedCommit == "" {
+		t.Fatalf("implementation task: %+v", impl)
+	}
+	arts, _ := h.st.ListArtifacts(h.run.ID)
+	found := false
+	for _, a := range arts {
+		if a.Kind == "report" && a.Revision == impl.ReviewedCommit {
+			b, _ := os.ReadFile(a.Path)
+			found = strings.Contains(string(b), "Nothing needs to change")
+		}
+	}
+	if !found {
+		t.Fatal("the approved report was not stored")
+	}
+	diff, _ := exec.Command("git", "-C", run.WorktreePath, "diff", "--stat", run.BaseCommit, "HEAD").Output()
+	if strings.TrimSpace(string(diff)) != "" {
+		t.Fatalf("a report must not change files: %s", diff)
 	}
 }

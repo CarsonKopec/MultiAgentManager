@@ -297,4 +297,58 @@ CREATE TABLE events (
 CREATE INDEX events_run ON events(run_id, seq);
 CREATE INDEX events_task ON events(run_id, task_id, seq);
 `,
+	// 2: named artifacts (documents the operator references with @path)
+	`
+ALTER TABLE artifacts ADD COLUMN name TEXT NOT NULL DEFAULT '';
+`,
+	// 3: time a run spends waiting (on the operator, CI or a limit), which
+	// does not count toward its time limit
+	`
+ALTER TABLE runs ADD COLUMN waiting_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN waiting_at TEXT;
+`,
+	// 4: runs started before crew kept the waiting clock counted all the
+	// time since they started, including days with no runner. Count only
+	// their turns' time: everything else becomes waiting time, and an
+	// unfinished run's waiting clock starts now (its runner is not going).
+	`
+UPDATE runs SET
+  waiting_ms = MAX(0,
+    CAST((julianday(COALESCE(finished_at, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))) - julianday(started_at)) * 86400000 AS INTEGER)
+    - paused_ms
+    - CASE WHEN paused_at IS NOT NULL AND finished_at IS NULL
+        THEN CAST((julianday('now') - julianday(paused_at)) * 86400000 AS INTEGER) ELSE 0 END
+    - COALESCE((SELECT CAST(SUM((julianday(t.ended_at) - julianday(t.started_at)) * 86400000) AS INTEGER)
+        FROM turns t WHERE t.run_id = runs.id AND t.ended_at IS NOT NULL), 0)),
+  waiting_at = CASE WHEN finished_at IS NULL AND paused_at IS NULL THEN strftime('%Y-%m-%dT%H:%M:%fZ', 'now') ELSE NULL END
+WHERE started_at IS NOT NULL AND waiting_ms = 0 AND waiting_at IS NULL
+  AND created_at < (SELECT applied_at FROM schema_migrations WHERE version = 3);
+`,
+	// 5: questions routed to a delegate agent, with the escalation back to
+	// the human; runs labelled with what started them
+	`
+ALTER TABLE questions ADD COLUMN routed_from TEXT NOT NULL DEFAULT '';
+ALTER TABLE questions ADD COLUMN escalated INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE questions ADD COLUMN escalation_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN source TEXT NOT NULL DEFAULT '';
+`,
+	// 6: durable progress of recurring jobs (crew automate), one row per
+	// repository, team file and job
+	`
+CREATE TABLE automation_jobs (
+  repo TEXT NOT NULL,
+  team TEXT NOT NULL,
+  job TEXT NOT NULL,
+  next_due TEXT NOT NULL,
+  -- not named run_id: deleting a run must not delete the job's progress
+  last_run_id TEXT NOT NULL DEFAULT '',
+  launched INTEGER NOT NULL DEFAULT 0,
+  -- the dispatcher that holds the right to start the runner, and when it
+  -- last confirmed it (unix nanoseconds)
+  launch_owner TEXT NOT NULL DEFAULT '',  launch_claim INTEGER NOT NULL DEFAULT 0,
+  occurrences INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (repo, team, job)
+);
+`,
 }

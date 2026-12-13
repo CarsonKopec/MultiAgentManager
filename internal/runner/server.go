@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"crew/internal/coord"
+	"crew/internal/docref"
 	"crew/internal/model"
 	"crew/internal/rpc"
 	"crew/internal/tools"
@@ -60,23 +61,26 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 		return r.serveAgent(ctx, s, method, params)
 	}
 	var p struct {
-		Cursor     int64  `json:"cursor"`
-		TaskID     string `json:"task_id"`
-		Limit      int    `json:"limit"`
-		ID         string `json:"id"`
-		Offset     int    `json:"offset"`
-		To         string `json:"to"`
-		Text       string `json:"text"`
-		Key        string `json:"key"`
-		QuestionID string `json:"question_id"`
-		ApprovalID string `json:"approval_id"`
-		Approve    bool   `json:"approve"`
-		Note       string `json:"note"`
-		Edited     string `json:"edited"`
-		Agent      string `json:"agent"`
-		Turns      int    `json:"turns"`
-		Minutes    int    `json:"minutes"`
-		Revisions  int    `json:"revisions"`
+		Cursor     int64   `json:"cursor"`
+		TaskID     string  `json:"task_id"`
+		Limit      int     `json:"limit"`
+		ID         string  `json:"id"`
+		Offset     int     `json:"offset"`
+		To         string  `json:"to"`
+		Text       string  `json:"text"`
+		Key        string  `json:"key"`
+		QuestionID string  `json:"question_id"`
+		ApprovalID string  `json:"approval_id"`
+		Approve    bool    `json:"approve"`
+		Note       string  `json:"note"`
+		Edited     string  `json:"edited"`
+		Agent      string  `json:"agent"`
+		Turns      int     `json:"turns"`
+		Minutes    int     `json:"minutes"`
+		Revisions  int     `json:"revisions"`
+		CostUSD    float64 `json:"cost_usd"`
+		// Documents are files the operator referenced with @path.
+		Documents []docref.Doc `json:"documents"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -108,9 +112,9 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 		}
 		return map[string]any{"text": r.Red.String(text), "size": size, "offset": p.Offset}, nil
 	case "create_task":
-		return r.C.CreateTask(p.Text, actor)
+		return r.C.CreateTask(p.Text, actor, p.Documents...)
 	case "message":
-		return r.C.HumanMessage(p.To, p.TaskID, p.Text, p.Key)
+		return r.C.HumanMessage(p.To, p.TaskID, p.Text, p.Key, p.Documents...)
 	case "reply":
 		return r.C.Reply(actor, p.QuestionID, p.Text, p.Key)
 	case "decide":
@@ -128,14 +132,26 @@ func (r *Runner) Serve(ctx context.Context, s *rpc.Session, method string, param
 	case "reassign":
 		return nil, r.C.Reassign(p.TaskID, p.Agent, actor)
 	case "extend":
-		if err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, actor); err != nil {
+		err := r.C.ExtendLimits(p.Turns, p.Minutes, p.Revisions, p.CostUSD, actor)
+		r.wake()
+		return nil, err
+	case "apply":
+		st, err := r.C.ApplyToRepo(ctx, actor)
+		if err != nil {
+			return nil, errors.New(coord.ApplyMessage(st, err))
+		}
+		return st, nil
+	case "end_session":
+		err := r.C.EndSession(actor)
+		r.wake()
+		return nil, err
+	case "publish":
+		msg, err := r.C.PublishSession(actor)
+		r.wake()
+		if err != nil {
 			return nil, err
 		}
-		run, _ := r.C.Run()
-		if run != nil && run.Status == model.RunBlocked {
-			return nil, r.C.Resume(actor)
-		}
-		return nil, nil
+		return map[string]any{"message": msg}, nil
 	case "active":
 		return r.activeInfo(), nil
 	case "config":
@@ -158,7 +174,7 @@ func (r *Runner) serveAgent(ctx context.Context, s *rpc.Session, method string, 
 	}
 	switch method {
 	case "tools/list":
-		defs := tools.For(at.ts.Agent.Permissions, !at.caller.Native)
+		defs := r.C.ToolsFor(ctx, at.ts.Agent, !at.caller.Native)
 		out := make([]map[string]any, 0, len(defs))
 		for _, d := range defs {
 			out = append(out, map[string]any{"name": d.Name, "description": d.Description, "inputSchema": d.Schema})

@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -193,6 +194,26 @@ func (m *Model) call(method string, params any, ok string) tea.Cmd {
 			return flashMsg{text: err.Error(), bad: true}
 		}
 		return flashMsg{text: ok}
+	}
+}
+
+// applyWork merges the run's approved work into its repository: through
+// the runner, or directly once the run finished and its runner stopped.
+func (m *Model) applyWork() tea.Cmd {
+	cl, home, runID := m.client, m.opts.Home, m.opts.RunID
+	return func() tea.Msg {
+		var st *coord.ApplyState
+		var err error
+		if cl != nil {
+			err = cl.CallTimeout("apply", nil, &st, 2*time.Minute)
+		} else {
+			err = runner.Offline(home, runID, func(c *coord.Coordinator) error {
+				var e error
+				st, e = c.ApplyToRepo(context.Background(), model.HumanName)
+				return e
+			})
+		}
+		return flashMsg{text: coord.ApplyMessage(st, err), bad: err != nil}
 	}
 }
 

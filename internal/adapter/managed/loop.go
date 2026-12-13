@@ -99,13 +99,15 @@ func RunLoop(ctx context.Context, req adapter.TurnRequest, p Provider) (adapter.
 	if ctxTokens <= 0 {
 		ctxTokens = p.DefaultContext()
 	}
+	// A negative MaxSteps (limits.max_steps_per_turn: unlimited) lets the
+	// model call tools until it is done or the turn's time runs out.
 	maxSteps := req.MaxSteps
-	if maxSteps <= 0 {
+	if maxSteps == 0 {
 		maxSteps = 40
 	}
 	malformed := 0
 	var final []string
-	for step := 0; step < maxSteps; step++ {
+	for step := 0; maxSteps < 0 || step < maxSteps; step++ {
 		if err := ctx.Err(); err != nil {
 			save()
 			return res, err
@@ -354,7 +356,7 @@ func effectPresent(ctx context.Context, workdir string, tc *model.ToolCall) (boo
 			return true, "patch already applied"
 		}
 		return false, "patch not applied"
-	case "read_file", "list_files", "search_files", "git_status", "git_diff", "get_task", "get_inbox":
+	case "read_file", "list_files", "search_files", "git_status", "git_diff", "get_task", "get_inbox", "read_document":
 		return false, "read-only call; safe to repeat"
 	}
 	return false, "the coordinator recorded no result"

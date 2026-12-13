@@ -54,6 +54,14 @@ func fakeClaude() {
 		return
 	}
 	emit(map[string]any{"type": "system", "subtype": "init", "session_id": "s-claude-1", "mcp_servers": []any{map[string]any{"name": "crew", "status": "connected"}}})
+	if mode := os.Getenv("CREW_FAKE_MODE"); strings.HasPrefix(mode, "limit") {
+		// A usage limit: Claude Code reports it with a rate_limit_event,
+		// then ends the turn with the limit message, as an error or not.
+		emit(map[string]any{"type": "rate_limit_event", "session_id": "s-claude-1", "rate_limit_info": map[string]any{
+			"status": "rejected", "resetsAt": 1764950400, "rateLimitType": "five_hour"}})
+		emit(map[string]any{"type": "result", "subtype": "success", "is_error": mode == "limit", "result": "You've hit your limit · resets 3pm", "session_id": "s-claude-1"})
+		return
+	}
 	emit(map[string]any{"type": "assistant", "session_id": "s-claude-1", "message": map[string]any{"content": []any{
 		map[string]any{"type": "text", "text": "Working on: " + firstLine(in)},
 		map[string]any{"type": "tool_use", "id": "tu1", "name": "mcp__crew__run_check", "input": map[string]any{"command": "go test ./..."}},
@@ -100,21 +108,74 @@ func fakeCodex() {
 		case "thread/start":
 			send(map[string]any{"id": id, "result": map[string]any{"thread": map[string]any{"id": "th-1"}}})
 		case "turn/start":
+			logFake("turn/start", m["params"])
 			send(map[string]any{"id": id, "result": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "inProgress"}}})
+			if os.Getenv("CREW_FAKE_MODE") == "limit" {
+				send(map[string]any{"method": "account/rateLimits/updated", "params": map[string]any{"rateLimits": map[string]any{
+					"primary":   map[string]any{"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1764950400},
+					"secondary": map[string]any{"usedPercent": 40, "windowDurationMins": 10080, "resetsAt": 1765400000}}}})
+				send(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "failed",
+					"error": map[string]any{"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}}}})
+				continue
+			}
+			if os.Getenv("CREW_FAKE_MODE") == "mcpfail" {
+				send(map[string]any{"method": "mcpServer/startupStatus/updated", "params": map[string]any{"name": "crew", "status": "failed", "error": "spawn failed"}})
+				continue
+			}
 			send(map[string]any{"method": "item/started", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "i1", "command": "ls"}}})
 			// Escalation request: the client must answer before the turn ends.
 			send(map[string]any{"id": 900, "method": "item/commandExecution/requestApproval", "params": map[string]any{"threadId": "th-1", "turnId": "tn-1", "itemId": "i1", "command": "curl example.com", "reason": "needs network"}})
 		case nil:
-			if id != nil && fmt.Sprint(id) == "900" {
-				res, _ := m["result"].(map[string]any)
+			rid := fmt.Sprint(id)
+			res, _ := m["result"].(map[string]any)
+			logFake("response-"+rid, res)
+			switch rid {
+			case "900":
 				decision := fmt.Sprint(res["decision"])
 				send(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]any{"type": "commandExecution", "id": "i1", "status": "completed", "aggregatedOutput": "decision=" + decision}}})
+				// v2 file-change, permission and elicitation requests.
+				send(map[string]any{"id": 901, "method": "item/fileChange/requestApproval", "params": map[string]any{"threadId": "th-1", "turnId": "tn-1", "itemId": "i3", "grantRoot": `C:\outside`, "reason": "write outside", "startedAtMs": 1}})
+				send(map[string]any{"id": 902, "method": "item/permissions/requestApproval", "params": map[string]any{"threadId": "th-1", "turnId": "tn-1", "itemId": "i4", "cwd": ".", "permissions": map[string]any{"network": map[string]any{"enabled": true}}, "startedAtMs": 1}})
+				send(map[string]any{"id": 903, "method": "mcpServer/elicitation/request", "params": map[string]any{"serverName": "other"}})
+			case "903":
 				send(map[string]any{"method": "item/completed", "params": map[string]any{"item": map[string]any{"type": "agentMessage", "id": "i2", "text": "Implemented the change."}}})
 				send(map[string]any{"method": "thread/tokenUsage/updated", "params": map[string]any{"tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 30, "outputTokens": 9}, "last": map[string]any{"inputTokens": 30, "outputTokens": 9}}}})
 				send(map[string]any{"method": "turn/completed", "params": map[string]any{"turn": map[string]any{"id": "tn-1", "status": "completed"}}})
 			}
 		}
 	}
+}
+
+// logFake appends what a fake backend received to $CREW_FAKE_LOG so tests can
+// inspect it.
+func logFake(kind string, v any) {
+	p := os.Getenv("CREW_FAKE_LOG")
+	if p == "" {
+		return
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	b, _ := json.Marshal(map[string]any{"kind": kind, "data": v})
+	f.Write(append(b, '\n'))
+}
+
+func readFakeLog(t *testing.T, path string) map[string]map[string]any {
+	t.Helper()
+	b, _ := os.ReadFile(path)
+	out := map[string]map[string]any{}
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		var e struct {
+			Kind string         `json:"kind"`
+			Data map[string]any `json:"data"`
+		}
+		if json.Unmarshal([]byte(line), &e) == nil {
+			out[e.Kind] = e.Data
+		}
+	}
+	return out
 }
 
 func bufioReadAll() (string, error) {
@@ -213,6 +274,27 @@ func TestClaudeAdapterContract(t *testing.T) {
 	if adapter.KindOf(err) != "auth" {
 		t.Fatalf("auth failure must map to kind auth, got %v (%s)", err, adapter.KindOf(err))
 	}
+	// A usage limit carries the reset time from the rate_limit_event, also
+	// when the turn ends as a "success" holding only the limit message.
+	for _, mode := range []string{"limit", "limit-success"} {
+		t.Setenv("CREW_FAKE_MODE", mode)
+		_, err = (&claudecode.Claude{}).RunTurn(ctx, request(t, &host{}, "claude-code"))
+		if adapter.KindOf(err) != "quota" || !adapter.ResetAt(err, time.Now()).Equal(time.Unix(1764950400, 0)) {
+			t.Fatalf("%s: want a quota failure resetting at the event's time, got %v (%s, %v)", mode, err, adapter.KindOf(err), adapter.ResetAt(err, time.Now()))
+		}
+	}
+}
+
+// Codex's usage limit failure resets when its exhausted rate-limit window does.
+func TestCodexUsageLimit(t *testing.T) {
+	useFake(t, "codex", "CREW_CODEX_BIN")
+	t.Setenv("CREW_FAKE_MODE", "limit")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := (&codex.Codex{}).RunTurn(ctx, request(t, &host{}, "codex"))
+	if adapter.KindOf(err) != "quota" || !adapter.ResetAt(err, time.Now()).Equal(time.Unix(1764950400, 0)) {
+		t.Fatalf("want a quota failure resetting with the primary window, got %v (%s, %v)", err, adapter.KindOf(err), adapter.ResetAt(err, time.Now()))
+	}
 }
 
 func TestGeminiAdapterContract(t *testing.T) {
@@ -239,8 +321,12 @@ func TestCodexAdapterContract(t *testing.T) {
 	useFake(t, "codex", "CREW_CODEX_BIN")
 	for _, allow := range []bool{false, true} {
 		h := &host{allow: allow}
+		logPath := t.TempDir() + "/fake.log"
+		t.Setenv("CREW_FAKE_LOG", logPath)
+		req := request(t, h, "codex")
+		req.Agent.Model, req.Agent.Effort = "gpt-6.2-sol", "high"
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		res, err := (&codex.Codex{}).RunTurn(ctx, request(t, h, "codex"))
+		res, err := (&codex.Codex{}).RunTurn(ctx, req)
 		cancel()
 		if err != nil {
 			t.Fatal(err)
@@ -248,8 +334,26 @@ func TestCodexAdapterContract(t *testing.T) {
 		if res.NativeSession != "th-1" || res.InputTokens != 30 || !strings.Contains(res.FinalText, "Implemented") {
 			t.Fatalf("result: %+v", res)
 		}
-		if len(h.decisions) != 1 || !strings.Contains(h.decisions[0], "curl example.com") {
-			t.Fatalf("approval requests must reach crew policy: %v", h.decisions)
+		if len(h.decisions) != 3 || !strings.Contains(h.decisions[0], "curl example.com") || !strings.Contains(strings.Join(h.decisions, "|"), "write outside") {
+			t.Fatalf("command, file-change and permission requests must all reach crew policy: %v", h.decisions)
+		}
+		log := readFakeLog(t, logPath)
+		if ts := log["turn/start"]; ts["model"] != "gpt-6.2-sol" || ts["effort"] != "high" {
+			t.Fatalf("turn/start must carry the agent's model and effort, got %v", ts)
+		}
+		wantFile, wantPerms := "decline", 0
+		if allow {
+			wantFile, wantPerms = "accept", 1
+		}
+		if d := log["response-901"]["decision"]; d != wantFile {
+			t.Fatalf("file-change approval: got %v want %s", d, wantFile)
+		}
+		perms, _ := log["response-902"]["permissions"].(map[string]any)
+		if len(perms) != wantPerms || log["response-902"]["scope"] != "turn" {
+			t.Fatalf("permission request: granted %v (scope %v); declined requests must grant nothing", perms, log["response-902"]["scope"])
+		}
+		if a := log["response-903"]["action"]; a != "decline" {
+			t.Fatalf("elicitations from servers other than crew must be declined, got %v", a)
 		}
 		want := "decision=decline"
 		if allow {
@@ -391,5 +495,16 @@ func TestAntigravityLiveUnauthenticated(t *testing.T) {
 	t.Logf("real agy: %v (after %s)", err, time.Since(began).Round(time.Millisecond))
 	if adapter.KindOf(err) != "auth" {
 		t.Fatalf("expected auth failure, got %v", err)
+	}
+}
+
+func TestCodexReportsMCPStartupFailure(t *testing.T) {
+	useFake(t, "codex", "CREW_CODEX_BIN")
+	t.Setenv("CREW_FAKE_MODE", "mcpfail")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_, err := (&codex.Codex{}).RunTurn(ctx, request(t, &host{}, "codex"))
+	if adapter.KindOf(err) != "incompatible" || !strings.Contains(err.Error(), "crew MCP server failed") {
+		t.Fatalf("expected an incompatible failure naming the crew MCP server, got %v", err)
 	}
 }

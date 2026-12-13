@@ -12,6 +12,11 @@ func TestClassify(t *testing.T) {
 		"model 'qwen3' not found, try pulling it first":                                                                             "model_unavailable",
 		"dial tcp 127.0.0.1:11434: connect: connection refused":                                                                     "network",
 		"something unexpected happened":                                                                                             "error",
+		// Resuming a conversation the backend no longer has, as each CLI says it.
+		"No conversation found with session ID: 6f1c2a3e-0000-4000-8000-000000000000": "session_lost",
+		"Error resuming session: No previous sessions found for this project.":        "session_lost",
+		`error: conversation "6f1c2a3e-0000-4000-8000-000000000000" not found`:        "session_lost",
+		"session expired, model not found":                                            "model_unavailable",
 	}
 	for in, want := range cases {
 		if got := Classify(in); got != want {

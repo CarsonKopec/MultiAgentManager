@@ -10,18 +10,40 @@ import (
 
 	"crew/internal/ids"
 	"crew/internal/model"
-	"crew/internal/store"
 	"crew/internal/tools"
-	"crew/internal/workspace"
 )
 
 // ---- planning -----------------------------------------------------------
 
 // SubmitPlan records a proposed plan and requests approval when required.
-func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria []string) tools.Result {
+// With several workers, parts split the work: each becomes an
+// implementation task built in parallel by a worker of the part's size.
+func (c *Coordinator) SubmitPlan(caller Caller, request, summary, body string, criteria []string, parts []planPart) tools.Result {
 	var res tools.Result
+	if len(parts) == 1 {
+		parts = nil // one part is the whole plan
+	}
+	if len(parts) > 0 && !c.parallel() {
+		return tools.Errorf("this team has one worker, so the plan cannot be split into parts; submit it without parts")
+	}
+	for i, p := range parts {
+		if err := c.checkPart(caller.Agent.Name, i, p); err != nil {
+			return tools.Errorf("%v", err)
+		}
+	}
+	if len(parts) > 12 {
+		return tools.Errorf("at most 12 parts (got %d); combine related work", len(parts))
+	}
+	body = withParts(body, parts)
 	err := c.Update(func(t *Txn) error {
 		task, err := t.GetTask(caller.TaskID)
+		if c.session() && caller.Agent.Name == c.lead && (err != nil || task.Kind != model.KindPlan || task.State != model.TaskRunning) {
+			// In a session the lead plans straight from the conversation:
+			// the plan starts a new request.
+			if task, err = t.startRequest(caller.Agent, request, summary); err != nil {
+				return err
+			}
+		}
 		if err != nil || task.Kind != model.KindPlan {
 			return errors.New("submit_plan is only valid during a planning task turn")
 		}
@@ -66,7 +88,7 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 		if err := t.approvePlan(task, p, "policy"); err != nil {
 			return err
 		}
-		res = tools.OK("Plan v%d recorded and approved by policy. Implementation is assigned to the developer. End your turn now.", v)
+		res = tools.OK("Plan v%d recorded and approved by policy. Implementation is assigned to the workers. End your turn now.", v)
 		return nil
 	})
 	if err != nil {
@@ -75,22 +97,10 @@ func (c *Coordinator) SubmitPlan(caller Caller, summary, body string, criteria [
 	return res
 }
 
-func (t *Txn) requestApproval(ap *model.Approval, ttl time.Duration) error {
-	ap.Binding = ids.Hash(string(ap.Kind), ap.Action, ap.Target, string(ap.Args), ap.Revision)
-	ap.CreatedAt = time.Now().UTC()
-	if ttl > 0 {
-		exp := ap.CreatedAt.Add(ttl)
-		ap.ExpiresAt = &exp
-	}
-	if err := t.InsertApproval(ap); err != nil {
-		return err
-	}
-	t.Emit(model.EvApprovalRequest, ap.TaskID, "", ap.Requester, fmt.Sprintf("approval requested (%s): %s", ap.Kind, ap.Action), ap)
-	return nil
-}
-
 // approvePlan marks the plan approved, completes planning and creates the
-// implementation task owned by the developer.
+// implementation task owned by a worker: one task per part when the plan is
+// split, each given to a worker of the part's size from the supervisor's
+// group first, then the shared workers.
 func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) error {
 	if err := t.SetPlanStatus(t.c.RunID, p.Version, "approved"); err != nil {
 		return err
@@ -100,487 +110,68 @@ func (t *Txn) approvePlan(planTask *model.Task, p *model.Plan, actor string) err
 		return err
 	}
 	t.Emit(model.EvPlanApproved, planTask.ID, "", actor, fmt.Sprintf("plan v%d approved by %s", p.Version, actor), map[string]any{"version": p.Version})
-	devName := t.c.Cfg.AgentsByRole("developer")
-	if len(devName) == 0 {
-		return errors.New("no developer configured")
-	}
-	dev, err := t.GetAgentByName(t.c.RunID, devName[0])
-	if err != nil {
-		return err
-	}
-	seq, err := t.NextTaskSeq(t.c.RunID)
-	if err != nil {
-		return err
+	supervisor := t.agentName(planTask.OwnerAgentID)
+	if len(t.c.Cfg.WorkersFor(supervisor)) == 0 {
+		return errors.New("no worker configured")
 	}
 	title := strings.TrimPrefix(planTask.Title, "Plan: ")
-	impl := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, ParentID: planTask.ID, Seq: seq, Kind: model.KindImplement,
-		Title: "Implement: " + title, Description: planTask.Description, State: model.TaskQueued, OwnerAgentID: dev.ID, PlanVersion: p.Version}
-	if err := t.InsertTask(impl); err != nil {
-		return err
+	parts := []planPart{{Title: title}}
+	if t.c.parallel() {
+		if pp := parsePlanParts(p.Body); len(pp) > 1 {
+			parts = pp
+		}
 	}
-	if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, impl.ID, dev.ID, "plan approved", actor); err != nil {
-		return err
+	type made struct {
+		task *model.Task
+		dev  *model.Agent
 	}
-	t.Emit(model.EvTaskCreated, impl.ID, dev.ID, actor, fmt.Sprintf("#%d implement created for %s", seq, dev.Name), impl)
-	planner := t.agentName(planTask.OwnerAgentID)
-	_, _, err = t.postMessage(&model.Message{TaskID: impl.ID, Sender: planner, Recipient: dev.Name, Type: model.MsgHandoff,
-		Body:           fmt.Sprintf("Plan v%d approved by %s. You own the implementation.\n\n%s", p.Version, actor, p.Summary),
-		IdempotencyKey: fmt.Sprintf("plan-approved-%d", p.Version)})
-	return err
-}
-
-// ---- approvals ----------------------------------------------------------
-
-// DecideApproval records a human decision. For plans, edited replaces the
-// plan body (the edited plan becomes a new version authored by the human).
-func (c *Coordinator) DecideApproval(id string, approve bool, note, edited, actor string) error {
-	var publish bool
-	err := c.Update(func(t *Txn) error {
-		ap, err := t.GetApproval(id)
-		if err != nil || ap.RunID != c.RunID {
-			return fmt.Errorf("unknown approval %q", id)
-		}
-		if ap.Status != model.ApprovalPending {
-			return fmt.Errorf("approval %s is already %s", id, ap.Status)
-		}
-		if ap.ExpiresAt != nil && time.Now().After(*ap.ExpiresAt) {
-			_ = t.Tx.DecideApproval(id, model.ApprovalExpired, "coordinator", "expired", "")
-			return fmt.Errorf("approval %s expired; a new request is required", id)
-		}
-		status := model.ApprovalRejected
-		if approve {
-			status = model.ApprovalApproved
-		}
-		if err := t.Tx.DecideApproval(id, status, actor, c.Red.String(note), c.Red.String(edited)); err != nil {
+	var all []made
+	for i, part := range parts {
+		dev, err := t.pickWorker(supervisor, part.Size, part.Worker)
+		if err != nil {
 			return err
 		}
-		t.Emit(model.EvApprovalDecided, ap.TaskID, "", actor, fmt.Sprintf("%s %s: %s", actor, status, ap.Action),
-			map[string]any{"approval_id": id, "status": status, "note": note, "edited": edited != ""})
-		var msgBody string
-		if approve {
-			msgBody = fmt.Sprintf("APPROVED: %s", ap.Action)
-		} else {
-			msgBody = fmt.Sprintf("REJECTED: %s", ap.Action)
+		seq, err := t.NextTaskSeq(t.c.RunID)
+		if err != nil {
+			return err
 		}
-		if note != "" {
-			msgBody += "\nNote: " + note
+		impl := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, ParentID: planTask.ID, Seq: seq, Kind: model.KindImplement,
+			Title: "Implement: " + title, Description: planTask.Description, State: model.TaskQueued, OwnerAgentID: dev.ID, PlanVersion: p.Version}
+		if len(parts) > 1 {
+			impl.Title = fmt.Sprintf("Implement: %s (part %d of %d)", part.Title, i+1, len(parts))
+			impl.Description = fmt.Sprintf("Part %d of %d of the approved plan: %s\n\n%s\n\nBuild only this part; the other parts are built at the same time by other workers in their own copies (see \"Parts\" in the plan). The original request:\n\n%s",
+				i+1, len(parts), part.Title, part.Description, planTask.Description)
 		}
-		switch ap.Kind {
-		case model.ApprovePlan:
-			task, err := t.GetTask(ap.TaskID)
-			if err != nil {
-				return err
-			}
-			var args struct {
-				Version int `json:"plan_version"`
-			}
-			_ = json.Unmarshal(ap.Args, &args)
-			plans, err := t.ListPlans(c.RunID)
-			if err != nil {
-				return err
-			}
-			var plan *model.Plan
-			for _, p := range plans {
-				if p.Version == args.Version {
-					plan = p
-				}
-			}
-			if plan == nil || plan.Status != "proposed" {
-				return fmt.Errorf("plan v%d is no longer the proposed plan", args.Version)
-			}
-			planner := t.agentName(task.OwnerAgentID)
-			if _, _, err := t.postMessage(&model.Message{TaskID: task.ID, Sender: model.HumanName, Recipient: planner,
-				Type: model.MsgDecision, Body: msgBody, IdempotencyKey: "decision-" + id}); err != nil {
-				return err
-			}
-			if !approve {
-				_ = t.SetPlanStatus(c.RunID, plan.Version, "rejected")
-				task.IdleTurns = 0
-				return t.Transition(task, model.TaskQueued, "plan rejected; revise and resubmit", actor)
-			}
-			if strings.TrimSpace(edited) != "" && strings.TrimSpace(edited) != strings.TrimSpace(plan.Body) {
-				_ = t.SetPlanStatus(c.RunID, plan.Version, "superseded")
-				v, err := t.NextPlanVersion(c.RunID)
-				if err != nil {
-					return err
-				}
-				np := &model.Plan{ID: ids.New("plan"), RunID: c.RunID, TaskID: task.ID, Version: v, Author: plan.Author,
-					Summary: plan.Summary + " (edited by " + actor + ")", Body: c.Red.String(edited), Criteria: plan.Criteria,
-					Status: "proposed", EditedBy: actor, CreatedAt: time.Now().UTC()}
-				if err := t.InsertPlan(np); err != nil {
-					return err
-				}
-				t.Emit(model.EvPlanProposed, task.ID, "", actor, fmt.Sprintf("plan v%d edited by %s", v, actor), np)
-				plan = np
-			}
-			return t.approvePlan(task, plan, actor)
-		case model.ApprovePublish:
-			if approve {
-				publish = true
-				return nil
-			}
-			return t.finishRun(model.RunCompleted, "completed; draft pull request declined by "+actor)
-		case model.ApproveTool:
-			// The waiting tool call observes the decision.
+		if err := t.InsertTask(impl); err != nil {
+			return err
 		}
-		return nil
-	})
-	if err != nil {
-		return err
+		if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, impl.ID, dev.ID, "plan approved", actor); err != nil {
+			return err
+		}
+		t.Emit(model.EvTaskCreated, impl.ID, dev.ID, actor, fmt.Sprintf("#%d implement created for %s", seq, dev.Name), impl)
+		all = append(all, made{impl, dev})
 	}
-	c.signalApproval(id)
-	if publish {
-		go c.Publish(context.Background(), id)
+	planner := supervisor
+	for i, m := range all {
+		body := fmt.Sprintf("Plan v%d approved by %s. You own the implementation.\n\n%s", p.Version, actor, p.Summary)
+		key := fmt.Sprintf("plan-approved-%d", p.Version)
+		if len(all) > 1 {
+			var others []string
+			for j, o := range all {
+				if j != i {
+					others = append(others, fmt.Sprintf("part %d (%s) by %s, task #%d", j+1, parts[j].Title, o.dev.Name, o.task.Seq))
+				}
+			}
+			body = fmt.Sprintf("Plan v%d approved by %s. You own part %d of %d: %s.\n\n%s\n\nThe other parts are built at the same time: %s. Each part is reviewed and merged into the run branch on its own; if yours depends on another part's interface, agree on it with that worker by message rather than building their part.",
+				p.Version, actor, i+1, len(all), parts[i].Title, p.Summary, strings.Join(others, "; "))
+			key = fmt.Sprintf("plan-approved-%d-part-%d", p.Version, i+1)
+		}
+		if _, _, err := t.postMessage(&model.Message{TaskID: m.task.ID, Sender: planner, Recipient: m.dev.Name, Type: model.MsgHandoff,
+			Body: body, IdempotencyKey: key}); err != nil {
+			return err
+		}
 	}
 	return nil
-}
-
-func (c *Coordinator) signalApproval(id string) {
-	c.approvalWaitMu.Lock()
-	if ch, ok := c.approvalWait[id]; ok {
-		close(ch)
-		delete(c.approvalWait, id)
-	}
-	c.approvalWaitMu.Unlock()
-}
-
-// RequestToolApproval asks the human to approve a native tool action and
-// blocks until a decision, expiry, or cancellation.
-func (c *Coordinator) RequestToolApproval(ctx context.Context, caller Caller, action, target string, args json.RawMessage) (bool, string) {
-	ap := &model.Approval{ID: ids.New("ap"), RunID: c.RunID, TaskID: caller.TaskID, Kind: model.ApproveTool,
-		Action: action, Target: target, Args: args, Revision: c.headOrEmpty(caller.Workdir), Requester: caller.Agent.Name, Status: model.ApprovalPending}
-	ch := make(chan struct{})
-	c.approvalWaitMu.Lock()
-	c.approvalWait[ap.ID] = ch
-	c.approvalWaitMu.Unlock()
-	if err := c.Update(func(t *Txn) error {
-		if err := t.requestApproval(ap, 15*time.Minute); err != nil {
-			return err
-		}
-		a, err := t.GetAgent(caller.Agent.ID)
-		if err != nil {
-			return err
-		}
-		return t.SetAgentState(a, model.AgentWaitingApproval, action, caller.TaskID)
-	}); err != nil {
-		return false, err.Error()
-	}
-	defer func() {
-		_ = c.Update(func(t *Txn) error {
-			a, err := t.GetAgent(caller.Agent.ID)
-			if err != nil {
-				return err
-			}
-			if a.State == model.AgentWaitingApproval {
-				return t.SetAgentState(a, model.AgentRunning, "", caller.TaskID)
-			}
-			return nil
-		})
-	}()
-	timer := time.NewTimer(15 * time.Minute)
-	defer timer.Stop()
-	select {
-	case <-ch:
-	case <-ctx.Done():
-		_ = c.St.DecideApproval(ap.ID, model.ApprovalExpired, "coordinator", "turn cancelled", "")
-		c.LogEvent(model.EvApprovalDecided, caller.TaskID, "", "coordinator", "approval expired: turn cancelled", map[string]any{"approval_id": ap.ID})
-		return false, "the turn was cancelled"
-	case <-timer.C:
-		_ = c.St.DecideApproval(ap.ID, model.ApprovalExpired, "coordinator", "timed out", "")
-		c.LogEvent(model.EvApprovalDecided, caller.TaskID, "", "coordinator", "approval expired without a decision", map[string]any{"approval_id": ap.ID})
-		return false, "no decision within 15 minutes"
-	}
-	got, err := c.St.GetApproval(ap.ID)
-	if err != nil {
-		return false, err.Error()
-	}
-	return got.Status == model.ApprovalApproved, got.Note
-}
-
-func (c *Coordinator) headOrEmpty(dir string) string {
-	if dir == "" {
-		return ""
-	}
-	h, _ := workspace.Git(context.Background(), dir, "rev-parse", "HEAD")
-	return h
-}
-
-// ---- candidates and review ----------------------------------------------
-
-// SubmitForReview records the worktree as a candidate commit and creates a
-// review task bound to that exact revision.
-func (c *Coordinator) SubmitForReview(ctx context.Context, caller Caller, summary string) tools.Result {
-	task, err := c.St.GetTask(caller.TaskID)
-	if err != nil || task.Kind != model.KindImplement {
-		return tools.Errorf("submit_for_review is only valid during an implementation task turn")
-	}
-	if task.OwnerAgentID != caller.Agent.ID {
-		return tools.Errorf("you do not own task #%d", task.Seq)
-	}
-	if task.State != model.TaskRunning {
-		return tools.Errorf("task #%d is %s; it can only be submitted while you are working on it", task.Seq, task.State)
-	}
-	if !caller.Writable {
-		return tools.Errorf("this turn has no write access to the run workspace")
-	}
-	msg := fmt.Sprintf("crew: %s (revision %d)\n\n%s\n\nRun: %s\nTask: #%d", strings.TrimPrefix(task.Title, "Implement: "), task.Revision+1, summary, c.RunID, task.Seq)
-	commit, err := c.WS.CommitCandidate(ctx, c.Red.String(msg), caller.Agent.Name)
-	if errors.Is(err, workspace.ErrNoChanges) {
-		head, _ := c.WS.Head(ctx)
-		if head == c.Base || head == task.CandidateCommit {
-			return tools.Errorf("there are no changes since the last candidate; make the changes first")
-		}
-		commit = head
-	} else if err != nil {
-		return tools.Errorf("could not record the candidate commit: %v", err)
-	}
-	diff, _ := c.WS.Diff(ctx, c.Base, commit)
-	var reviewTask *model.Task
-	err = c.Update(func(t *Txn) error {
-		task, err := t.GetTask(task.ID)
-		if err != nil {
-			return err
-		}
-		if task.State != model.TaskRunning || task.OwnerAgentID != caller.Agent.ID {
-			return fmt.Errorf("task #%d changed state while committing (%s)", task.Seq, task.State)
-		}
-		task.CandidateCommit = commit
-		task.ReviewedCommit = ""
-		task.Revision++
-		task.IdleTurns = 0
-		art, err := t.SaveArtifact(task.ID, "patch", commit, []byte(diff))
-		if err != nil {
-			return err
-		}
-		if err := t.Transition(task, model.TaskReadyForReview, fmt.Sprintf("candidate %s (revision %d)", commit[:10], task.Revision), caller.Agent.Name); err != nil {
-			return err
-		}
-		t.Emit(model.EvCommit, task.ID, caller.Agent.ID, caller.Agent.Name, fmt.Sprintf("candidate commit %s (revision %d)", commit[:10], task.Revision),
-			map[string]any{"commit": commit, "revision": task.Revision, "patch_artifact": art.ID, "summary": summary})
-		// A new candidate invalidates approvals tied to older candidates.
-		if aps, err := t.ListApprovals(c.RunID, true); err == nil {
-			for _, a := range aps {
-				if a.Kind == model.ApprovePublish && a.Revision != commit {
-					_ = t.Tx.DecideApproval(a.ID, model.ApprovalExpired, "coordinator", "superseded by "+commit[:10], "")
-				}
-			}
-		}
-		reviewTask, err = t.createReviewTask(task, summary, art.ID)
-		return err
-	})
-	if err != nil {
-		return tools.Errorf("%v", err)
-	}
-	c.startRequiredChecks(task.ID, commit)
-	return tools.OK("Candidate commit %s (revision %d) recorded. Review task #%d was created for %s. Your turn is done: end it now. You will be resumed if changes are requested.",
-		commit[:10], task.Revision+1, reviewTask.Seq, c.AgentName(reviewTask.OwnerAgentID))
-}
-
-func (t *Txn) createReviewTask(impl *model.Task, summary, patchArtifact string) (*model.Task, error) {
-	names := t.c.Cfg.AgentsByRole("reviewer")
-	if len(names) == 0 {
-		return nil, errors.New("no reviewer configured")
-	}
-	rev, err := t.GetAgentByName(t.c.RunID, names[0])
-	if err != nil {
-		return nil, err
-	}
-	seq, err := t.NextTaskSeq(t.c.RunID)
-	if err != nil {
-		return nil, err
-	}
-	rt := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, ParentID: impl.ID, Seq: seq, Kind: model.KindReview,
-		Title: fmt.Sprintf("Review #%d revision %d", impl.Seq, impl.Revision), Description: summary,
-		State: model.TaskQueued, OwnerAgentID: rev.ID, PlanVersion: impl.PlanVersion, Revision: impl.Revision,
-		CandidateCommit: impl.CandidateCommit}
-	if err := t.InsertTask(rt); err != nil {
-		return nil, err
-	}
-	if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, rt.ID, rev.ID, "review requested", "coordinator"); err != nil {
-		return nil, err
-	}
-	t.Emit(model.EvTaskCreated, rt.ID, rev.ID, "coordinator", fmt.Sprintf("#%d review of %s created for %s", seq, impl.CandidateCommit[:10], rev.Name), rt)
-	dev := t.agentName(impl.OwnerAgentID)
-	var arts []string
-	if patchArtifact != "" {
-		arts = []string{patchArtifact}
-	}
-	_, _, err = t.postMessage(&model.Message{TaskID: rt.ID, Sender: dev, Recipient: rev.Name, Type: model.MsgMessage,
-		Body:           fmt.Sprintf("Review requested for task #%d, revision %d, commit %s.\n\n%s", impl.Seq, impl.Revision, impl.CandidateCommit, summary),
-		Artifacts:      arts,
-		IdempotencyKey: "review-request-" + impl.CandidateCommit})
-	return rt, err
-}
-
-// GateStatus explains whether a revision satisfies the check requirements.
-type GateStatus struct {
-	OK       bool     `json:"ok"`
-	Problems []string `json:"problems,omitempty"`
-	Passed   int      `json:"passed"`
-	Pending  int      `json:"pending"`
-}
-
-// CheckGate evaluates checks recorded for a revision.
-func (c *Coordinator) CheckGate(q *store.Q, revision string) GateStatus {
-	checks, _ := q.ListChecks(c.RunID)
-	g := GateStatus{OK: true}
-	latestRequired := map[string]*model.Check{}
-	for _, ch := range checks {
-		if ch.Revision != revision {
-			continue
-		}
-		switch ch.Status {
-		case model.CheckPassed:
-			g.Passed++
-		case model.CheckRunning:
-			g.Pending++
-		}
-		if ch.Required {
-			latestRequired[ch.Command] = ch
-		}
-	}
-	for _, cmd := range c.Cfg.Workflow.Checks {
-		ch := latestRequired[cmd]
-		switch {
-		case ch == nil:
-			g.OK = false
-			g.Problems = append(g.Problems, fmt.Sprintf("required check %q has not run on %s", cmd, short(revision)))
-		case ch.Status == model.CheckRunning:
-			g.OK = false
-			g.Problems = append(g.Problems, fmt.Sprintf("required check %q is still running", cmd))
-		case ch.Status != model.CheckPassed:
-			g.OK = false
-			g.Problems = append(g.Problems, fmt.Sprintf("required check %q %s on %s", cmd, ch.Status, short(revision)))
-		}
-	}
-	if *c.Cfg.Workflow.RequireChecks && g.Passed == 0 {
-		g.OK = false
-		g.Problems = append(g.Problems, fmt.Sprintf("no passing check is recorded for revision %s; run run_check first", short(revision)))
-	}
-	return g
-}
-
-// short abbreviates a commit hash, keeping a "+wip-…" workspace suffix.
-func short(s string) string {
-	base, suffix := s, ""
-	if i := strings.Index(s, "+"); i >= 0 {
-		base, suffix = s[:i], s[i:]
-	}
-	if len(base) > 10 {
-		base = base[:10]
-	}
-	return base + suffix
-}
-
-// SubmitReview records a verdict on the reviewed revision and advances the
-// implementation task.
-func (c *Coordinator) SubmitReview(ctx context.Context, caller Caller, verdict, summary string, findings []model.Finding) tools.Result {
-	rt, err := c.St.GetTask(caller.TaskID)
-	if err != nil || rt.Kind != model.KindReview {
-		return tools.Errorf("submit_review is only valid during a review task turn")
-	}
-	if rt.OwnerAgentID != caller.Agent.ID || rt.State != model.TaskRunning {
-		return tools.Errorf("you are not actively reviewing task #%d", rt.Seq)
-	}
-	parent, err := c.St.GetTask(rt.ParentID)
-	if err != nil {
-		return tools.Errorf("review task has no implementation task")
-	}
-	rev := rt.CandidateCommit
-	if parent.CandidateCommit != rev {
-		return tools.Errorf("revision %s was superseded by %s; this review is obsolete", short(rev), short(parent.CandidateCommit))
-	}
-	// Workspace state is inspected outside the lock; a change after the
-	// candidate invalidates the review.
-	head, _ := c.WS.Head(ctx)
-	dirty, _ := c.WS.Dirty(ctx)
-	if verdict == "approve" {
-		if g := c.CheckGate(&c.St.Q, rev); !g.OK {
-			return tools.Errorf("cannot approve revision %s yet:\n- %s", short(rev), strings.Join(g.Problems, "\n- "))
-		}
-	}
-	var out tools.Result
-	err = c.Update(func(t *Txn) error {
-		rt, err := t.GetTask(rt.ID)
-		if err != nil {
-			return err
-		}
-		parent, err := t.GetTask(parent.ID)
-		if err != nil {
-			return err
-		}
-		r := &model.Review{ID: ids.New("rev"), RunID: c.RunID, TaskID: parent.ID, Revision: rev, Reviewer: caller.Agent.Name,
-			Verdict: verdict, Summary: c.Red.String(summary), Findings: findings, CreatedAt: time.Now().UTC()}
-		if err := t.InsertReview(r); err != nil {
-			return err
-		}
-		t.Emit(model.EvReview, parent.ID, caller.Agent.ID, caller.Agent.Name,
-			fmt.Sprintf("review of %s: %s (%d findings)", short(rev), verdict, len(findings)), r)
-		if err := t.Transition(rt, model.TaskCompleted, "verdict: "+verdict, caller.Agent.Name); err != nil {
-			return err
-		}
-		if verdict == "approve" {
-			switch {
-			case head != rev && head != "":
-				// A new commit appeared after the reviewed candidate.
-				parent.CandidateCommit = head
-				parent.Revision++
-				if err := t.Transition(parent, model.TaskReadyForReview, fmt.Sprintf("new commit %s after review; re-review required", short(head)), "coordinator"); err != nil {
-					return err
-				}
-				if _, err := t.createReviewTask(parent, "A new commit appeared after the previous approval; it requires its own review and checks.", ""); err != nil {
-					return err
-				}
-				t.After(func() { c.startRequiredChecks(parent.ID, head) })
-				out = tools.OK("Review recorded, but the workspace moved to %s after the reviewed candidate. A new review was requested. End your turn.", short(head))
-				return nil
-			case dirty:
-				if err := t.Transition(parent, model.TaskChangesRequested, "uncommitted changes after candidate", "coordinator"); err != nil {
-					return err
-				}
-				if err := t.Transition(parent, model.TaskQueued, "submit the uncommitted changes as a new candidate", "coordinator"); err != nil {
-					return err
-				}
-				out = tools.OK("Review recorded, but the workspace has uncommitted changes after the candidate; the developer must submit a new candidate. End your turn.")
-				return nil
-			}
-			parent.ReviewedCommit = rev
-			if err := t.Transition(parent, model.TaskCompleted, fmt.Sprintf("approved at %s", short(rev)), caller.Agent.Name); err != nil {
-				return err
-			}
-			out = tools.OK("Approval of %s recorded. The implementation task is complete. End your turn.", short(rev))
-			return t.afterTaskTerminal()
-		}
-		if err := t.Transition(parent, model.TaskChangesRequested, fmt.Sprintf("%d finding(s) on revision %d", len(findings), parent.Revision), caller.Agent.Name); err != nil {
-			return err
-		}
-		dev := t.agentName(parent.OwnerAgentID)
-		var fb strings.Builder
-		fmt.Fprintf(&fb, "Changes requested on revision %d (%s): %s\n", parent.Revision, short(rev), summary)
-		for i, f := range findings {
-			loc := f.File
-			if f.Line > 0 {
-				loc = fmt.Sprintf("%s:%d", f.File, f.Line)
-			}
-			fmt.Fprintf(&fb, "%d. [%s] %s %s\n", i+1, f.Severity, loc, f.Text)
-		}
-		if _, _, err := t.postMessage(&model.Message{TaskID: parent.ID, Sender: caller.Agent.Name, Recipient: dev, Type: model.MsgMessage,
-			Body: fb.String(), IdempotencyKey: "findings-" + r.ID}); err != nil {
-			return err
-		}
-		if parent.Revision >= c.Cfg.Limits.MaxReviewRevisions {
-			reason := fmt.Sprintf("review revision limit reached (%d); unresolved findings need a human decision", c.Cfg.Limits.MaxReviewRevisions)
-			t.Emit(model.EvLimit, parent.ID, "", "coordinator", reason, map[string]any{"limit": "max_review_revisions", "findings": findings})
-			out = tools.OK("Changes requested. The review revision limit is reached, so the task is blocked for a human decision. End your turn.")
-			return t.Transition(parent, model.TaskBlocked, reason, "coordinator")
-		}
-		out = tools.OK("Changes requested; the findings were sent to %s. End your turn.", dev)
-		return t.Transition(parent, model.TaskQueued, "address review findings", "coordinator")
-	})
-	if err != nil {
-		return tools.Errorf("%v", err)
-	}
-	return out
 }
 
 // afterTaskTerminal decides whether the run is finished, needs publication,
@@ -590,7 +181,6 @@ func (t *Txn) afterTaskTerminal() error {
 	if err != nil {
 		return err
 	}
-	var final *model.Task
 	completedImpl := 0
 	for _, task := range tasks {
 		if !task.State.Terminal() {
@@ -598,7 +188,14 @@ func (t *Txn) afterTaskTerminal() error {
 		}
 		if task.Kind == model.KindImplement && task.State == model.TaskCompleted {
 			completedImpl++
-			final = task
+		}
+	}
+	final := lastCompleted(tasks)
+	if final == nil {
+		for _, task := range tasks {
+			if task.Kind == model.KindImplement && task.State == model.TaskCompleted {
+				final = task
+			}
 		}
 	}
 	run, err := t.GetRun(t.c.RunID)
@@ -607,6 +204,14 @@ func (t *Txn) afterTaskTerminal() error {
 	}
 	if run.Status.Terminal() {
 		return nil
+	}
+	// The supervisor checks its plan's combined result before the run
+	// finishes or publishes.
+	if started, err := t.startChecks(tasks, run); err != nil || started {
+		return err
+	}
+	if t.c.session() {
+		return t.requestOutcome(tasks)
 	}
 	if completedImpl == 0 {
 		allCancelled := true
@@ -620,33 +225,58 @@ func (t *Txn) afterTaskTerminal() error {
 		}
 		return t.finishRun(model.RunFailed, "no implementation task completed")
 	}
-	if t.c.Cfg.Workflow.DraftPullRequest && run.PRURL == "" {
+	// A pull request that already exists gets the newly reviewed commit (a
+	// CI fix, or a task added while CI ran) pushed to it.
+	pushed := ""
+	if run.PRURL != "" {
+		pushed = t.lastPushed()
+	}
+	if t.c.Cfg.Workflow.DraftPullRequest && (run.PRURL == "" || (pushed != "" && final.ReviewedCommit != pushed)) {
+		from := t.c.Base
+		if pushed != "" {
+			from = pushed
+		}
+		if diff, err := t.c.WS.Diff(context.Background(), from, final.ReviewedCommit); err == nil && strings.TrimSpace(diff) == "" {
+			if run.PRURL != "" {
+				if t.c.WatchingCI() {
+					return nil
+				}
+				return t.finishRun(model.RunCompleted, "completed; draft pull request "+run.PRURL+"; nothing new to push")
+			}
+			return t.finishRun(model.RunCompleted, "completed; the result is a report, so there is nothing to publish")
+		}
 		if t.c.Cfg.DataPolicy == "local_only" {
 			return t.finishRun(model.RunCompleted, "completed; publication is disabled by data policy local_only")
 		}
-		args, _ := json.Marshal(map[string]any{"remote": t.c.Cfg.Publish.Remote, "branch": t.c.Branch, "base": t.c.Cfg.Publish.Base, "title": strings.TrimPrefix(final.Title, "Implement: ")})
-		ap := &model.Approval{ID: ids.New("ap"), RunID: t.c.RunID, TaskID: final.ID, Kind: model.ApprovePublish,
-			Action: fmt.Sprintf("Push %s and open a draft pull request", t.c.Branch), Target: t.c.Cfg.Publish.Remote,
-			Args: args, Revision: final.ReviewedCommit, Requester: "coordinator", Status: model.ApprovalPending}
-		if *t.c.Cfg.Workflow.ApprovePublication {
-			return t.requestApproval(ap, 24*time.Hour)
+		// The review and the reviewer's turn both end here; ask once.
+		_, err := t.publishApproval(run, final, "coordinator")
+		return err
+	}
+	if run.PRURL != "" {
+		if t.c.WatchingCI() {
+			return nil // the CI watcher finishes the run
 		}
-		ap.Status = model.ApprovalApproved
-		if err := t.requestApproval(ap, 0); err != nil {
-			return err
-		}
-		_ = t.Tx.DecideApproval(ap.ID, model.ApprovalApproved, "policy", "approve_publication: false", "")
-		t.After(func() { go t.c.Publish(context.Background(), ap.ID) })
-		return nil
+		return t.finishRun(model.RunCompleted, "completed; draft pull request "+run.PRURL)
 	}
 	return t.finishRun(model.RunCompleted, "all tasks completed")
 }
 
+// finishRun ends the run. In a session it ends only the request: the outcome
+// goes into the conversation and the session waits for the next message.
 func (t *Txn) finishRun(st model.RunStatus, reason string) error {
+	if t.c.session() {
+		return t.requestFinished(st, reason)
+	}
+	return t.closeRun(st, reason)
+}
+
+// closeRun ends the run or session.
+func (t *Txn) closeRun(st model.RunStatus, reason string) error {
 	if err := t.SetRunStatus(t.c.RunID, st, reason); err != nil {
 		return err
 	}
 	t.Emit(model.EvRunStatus, "", "", "coordinator", fmt.Sprintf("run %s: %s", st, reason), map[string]any{"status": st, "reason": reason})
+	t.applyOnFinish(st)
 	agents, _ := t.ListAgents(t.c.RunID)
 	for _, a := range agents {
 		if a.State != model.AgentRunning {
@@ -654,230 +284,4 @@ func (t *Txn) finishRun(st model.RunStatus, reason string) error {
 		}
 	}
 	return nil
-}
-
-// ---- run control --------------------------------------------------------
-
-// CreateTask adds a human-requested task, which starts with planning.
-func (c *Coordinator) CreateTask(description, actor string) (*model.Task, error) {
-	var out *model.Task
-	err := c.Update(func(t *Txn) error {
-		run, err := t.GetRun(c.RunID)
-		if err != nil {
-			return err
-		}
-		if run.Status.Terminal() {
-			return fmt.Errorf("run is %s", run.Status)
-		}
-		task, err := t.createPlanTask(description, actor)
-		out = task
-		return err
-	})
-	return out, err
-}
-
-func (t *Txn) createPlanTask(description, actor string) (*model.Task, error) {
-	planners := t.c.Cfg.AgentsByRole("planner")
-	if len(planners) == 0 {
-		return nil, errors.New("no planner configured")
-	}
-	pl, err := t.GetAgentByName(t.c.RunID, planners[0])
-	if err != nil {
-		return nil, err
-	}
-	seq, err := t.NextTaskSeq(t.c.RunID)
-	if err != nil {
-		return nil, err
-	}
-	task := &model.Task{ID: ids.New("t"), RunID: t.c.RunID, Seq: seq, Kind: model.KindPlan,
-		Title: "Plan: " + firstLine(description, 80), Description: t.c.Red.String(description), State: model.TaskQueued, OwnerAgentID: pl.ID}
-	if err := t.InsertTask(task); err != nil {
-		return nil, err
-	}
-	if err := t.InsertAssignment(ids.New("asg"), t.c.RunID, task.ID, pl.ID, "task created", actor); err != nil {
-		return nil, err
-	}
-	t.Emit(model.EvTaskCreated, task.ID, pl.ID, actor, fmt.Sprintf("#%d plan created for %s", seq, pl.Name), task)
-	_, _, err = t.postMessage(&model.Message{TaskID: task.ID, Sender: actor, Recipient: pl.Name, Type: model.MsgMessage,
-		Body: description, IdempotencyKey: "task-" + task.ID})
-	return task, err
-}
-
-// Pause stops new turns; active turns continue to their boundary.
-func (c *Coordinator) Pause(actor string) error {
-	return c.Update(func(t *Txn) error {
-		run, err := t.GetRun(c.RunID)
-		if err != nil {
-			return err
-		}
-		if run.Status != model.RunRunning && run.Status != model.RunBlocked {
-			return fmt.Errorf("run is %s", run.Status)
-		}
-		if err := t.SetRunStatus(c.RunID, model.RunPaused, "paused by "+actor); err != nil {
-			return err
-		}
-		_ = t.SetRunPaused(c.RunID, true)
-		t.Emit(model.EvRunStatus, "", "", actor, "run paused by "+actor+"; no new turns will start", map[string]any{"status": model.RunPaused})
-		return nil
-	})
-}
-
-// Resume continues scheduling.
-func (c *Coordinator) Resume(actor string) error {
-	return c.Update(func(t *Txn) error {
-		run, err := t.GetRun(c.RunID)
-		if err != nil {
-			return err
-		}
-		switch run.Status {
-		case model.RunPaused, model.RunBlocked, model.RunCreated, model.RunRunning:
-		default:
-			return fmt.Errorf("run is %s and cannot resume", run.Status)
-		}
-		if run.Status == model.RunRunning {
-			return nil
-		}
-		if err := t.SetRunStatus(c.RunID, model.RunRunning, "resumed by "+actor); err != nil {
-			return err
-		}
-		_ = t.SetRunPaused(c.RunID, false)
-		_ = t.SetRunStarted(c.RunID)
-		t.Emit(model.EvRunStatus, "", "", actor, "run resumed by "+actor, map[string]any{"status": model.RunRunning})
-		return nil
-	})
-}
-
-// RequestCancel marks the run as cancelling; the runner stops active work
-// and then calls FinalizeCancel.
-func (c *Coordinator) RequestCancel(actor string) error {
-	return c.Update(func(t *Txn) error {
-		run, err := t.GetRun(c.RunID)
-		if err != nil {
-			return err
-		}
-		if run.Status.Terminal() || run.Status == model.RunCancelling {
-			return nil
-		}
-		if err := t.SetRunStatus(c.RunID, model.RunCancelling, "cancellation requested by "+actor); err != nil {
-			return err
-		}
-		t.Emit(model.EvRunStatus, "", "", actor, "cancellation requested by "+actor+"; stopping active turns and commands", map[string]any{"status": model.RunCancelling})
-		return nil
-	})
-}
-
-// FinalizeCancel cancels remaining tasks once no work is active.
-func (c *Coordinator) FinalizeCancel(uncertain []string) error {
-	return c.Update(func(t *Txn) error {
-		tasks, err := t.ListTasks(c.RunID)
-		if err != nil {
-			return err
-		}
-		for _, task := range tasks {
-			if !task.State.Terminal() {
-				if err := t.Transition(task, model.TaskCancelled, "run cancelled", "coordinator"); err != nil {
-					return err
-				}
-			}
-		}
-		qs, _ := t.ListQuestions(c.RunID, true)
-		for _, q := range qs {
-			_ = t.AnswerQuestion(q.ID, "", "coordinator", "", model.QuestionExpired)
-		}
-		aps, _ := t.ListApprovals(c.RunID, true)
-		for _, a := range aps {
-			_ = t.Tx.DecideApproval(a.ID, model.ApprovalExpired, "coordinator", "run cancelled", "")
-		}
-		reason := "cancelled; all managed processes stopped"
-		if len(uncertain) > 0 {
-			reason = "cancelled; uncertain execution state: " + strings.Join(uncertain, "; ")
-			t.Emit(model.EvWorkspace, "", "", "coordinator", "uncertain state after cancellation", map[string]any{"uncertain": uncertain})
-		}
-		return t.finishRun(model.RunCancelled, reason)
-	})
-}
-
-// RetryTask moves a blocked task back to the queue.
-func (c *Coordinator) RetryTask(ref, actor string) error {
-	return c.Update(func(t *Txn) error {
-		task, err := t.FindTask(c.RunID, ref)
-		if err != nil {
-			return err
-		}
-		if task.State != model.TaskBlocked {
-			return fmt.Errorf("task #%d is %s; only blocked tasks can be retried", task.Seq, task.State)
-		}
-		task.IdleTurns, task.Attempts = 0, 0
-		to := model.TaskQueued
-		if task.Kind == model.KindImplement && task.Revision >= c.Cfg.Limits.MaxReviewRevisions {
-			return fmt.Errorf("task #%d reached the review revision limit; extend limits first (palette: extend limits)", task.Seq)
-		}
-		if a, err := t.GetAgent(task.OwnerAgentID); err == nil && a.State == model.AgentBlocked {
-			_ = t.SetAgentState(a, model.AgentIdle, "", "")
-		}
-		return t.Transition(task, to, "retry requested by "+actor, actor)
-	})
-}
-
-// Reassign moves a task to another compatible agent. The new owner works from
-// the durable context bundle; native session history does not move.
-func (c *Coordinator) Reassign(ref, to, actor string) error {
-	task, err := c.St.FindTask(c.RunID, ref)
-	if err != nil {
-		return err
-	}
-	if _, _, err := c.Handoff(model.HumanName, to, task.ID, fmt.Sprintf("Task #%d reassigned to you by %s. Continue from the context bundle.", task.Seq, actor), nil, "reassign-"+task.ID+"-"+to+"-"+fmt.Sprint(task.Version), actor); err != nil {
-		return err
-	}
-	a, err := c.Agent(to)
-	if err != nil {
-		return err
-	}
-	_ = c.St.InsertSession(ids.New("ses"), c.RunID, a.ID, a.Backend, "", "reassigned", fmt.Sprintf("task #%d reassigned by %s", task.Seq, actor))
-	return nil
-}
-
-// ExtendLimits deliberately raises run limits; the pinned configuration is
-// updated and the change recorded.
-func (c *Coordinator) ExtendLimits(turns, minutes, revisions int, actor string) error {
-	return c.Update(func(t *Txn) error {
-		c.Cfg.Limits.MaxTotalTurns += turns
-		c.Cfg.Limits.MaxRunMinutes += minutes
-		c.Cfg.Limits.MaxReviewRevisions += revisions
-		c.Cfg.Sources["limits.max_total_turns"] = "extended by " + actor
-		b, _, err := c.Cfg.Snapshot()
-		if err != nil {
-			return err
-		}
-		if err := t.SetRunConfig(c.RunID, b); err != nil {
-			return err
-		}
-		t.Emit(model.EvLimit, "", "", actor, fmt.Sprintf("limits extended by %s: +%d turns, +%d minutes, +%d review revisions", actor, turns, minutes, revisions),
-			map[string]any{"max_total_turns": c.Cfg.Limits.MaxTotalTurns, "max_run_minutes": c.Cfg.Limits.MaxRunMinutes, "max_review_revisions": c.Cfg.Limits.MaxReviewRevisions})
-		return nil
-	})
-}
-
-// HumanMessage sends a message from the operator to an agent.
-func (c *Coordinator) HumanMessage(to, taskRef, text, key string) (*model.Message, error) {
-	if taskRef == "" {
-		// Default to the recipient's current or most recent task.
-		if a, err := c.Agent(to); err == nil {
-			taskRef = a.CurrentTask
-			if taskRef == "" {
-				if tasks, _ := c.St.ListTasks(c.RunID); len(tasks) > 0 {
-					for i := len(tasks) - 1; i >= 0; i-- {
-						if tasks[i].OwnerAgentID == a.ID {
-							taskRef = tasks[i].ID
-							break
-						}
-					}
-					if taskRef == "" {
-						taskRef = tasks[len(tasks)-1].ID
-					}
-				}
-			}
-		}
-	}
-	return c.SendMessage(model.HumanName, to, taskRef, "", text, key)
 }

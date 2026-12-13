@@ -9,10 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"crew/internal/config"
+	"crew/internal/keys"
 	"crew/internal/model"
 	"crew/internal/tools"
 )
@@ -92,13 +95,14 @@ type TurnRequest struct {
 	Role          string
 	Agent         config.Agent
 	Workdir       string
+	Base          string // the run's base commit
 	Writable      bool
 	Purpose       string
 	SystemPrompt  string
 	Prompt        string
 	NativeSession string
 	Tools         []tools.Def
-	MaxSteps      int
+	MaxSteps      int // tool-calling steps a managed agent may take; negative for no limit
 	ScratchDir    string
 	Host          Host
 	Inference     config.Inference
@@ -115,10 +119,12 @@ type TurnResult struct {
 	FinalText     string
 }
 
-// Failure is a classified backend error.
+// Failure is a classified backend error. ResetAt is when a usage or rate
+// limit clears, for quota failures where the backend said.
 type Failure struct {
-	Kind string
-	Err  error
+	Kind    string
+	Err     error
+	ResetAt time.Time
 }
 
 func (f *Failure) Error() string { return f.Kind + ": " + f.Err.Error() }
@@ -147,6 +153,10 @@ func KindOf(err error) string {
 	return Classify(err.Error())
 }
 
+// reLostConversation matches "conversation "<id>" not found" (Antigravity)
+// and the like, where the id sits between the noun and "not found".
+var reLostConversation = regexp.MustCompile(`(?i)\b(conversation|session|thread)\s+["']?[a-z0-9_-]{6,}["']?\s+(was\s+)?not\s+found`)
+
 // Classify maps provider error text to a failure kind.
 func Classify(s string) string {
 	l := strings.ToLower(s)
@@ -162,7 +172,12 @@ func Classify(s string) string {
 	case has("401", "403", "unauthorized", "invalid api key", "invalid x-api-key", "authentication", "not logged in", "please run /login", "login required", "api key not valid", "permission_denied", "forbidden",
 		"not eligible", "must be 18", "verify your age", "account is not eligible"):
 		return "auth"
-	case has("429", "rate limit", "rate_limit", "quota", "usage limit", "insufficient_quota", "credit balance", "overloaded", "resource_exhausted", "too many requests"):
+	case has("no conversation found", "conversation not found", "could not find conversation", "session not found", "no session found",
+		"could not find session", "invalid session identifier", "no previous sessions found", "no such session", "unknown session",
+		"thread not found", "no rollout found") || reLostConversation.MatchString(s):
+		return "session_lost"
+	case has("429", "rate limit", "rate_limit", "quota", "usage limit", "insufficient_quota", "credit balance", "overloaded", "resource_exhausted", "too many requests",
+		"hit your limit", "hour limit", "weekly limit", "session limit reached", "limit reached|"):
 		return "quota"
 	case has("context length", "context window", "maximum context", "too many tokens", "prompt is too long", "context_length_exceeded", "exceeds the context"):
 		return "context_exhausted"
@@ -229,6 +244,8 @@ func Get(backend string) (Adapter, error) {
 
 // FilterEnv returns the environment without secret-bearing variables except
 // the named ones. Backend processes receive only the credentials they need.
+//
+// Keys the operator saved in crew count as secret whatever their names.
 func FilterEnv(keep ...string) []string {
 	keepSet := map[string]bool{}
 	for _, k := range keep {
@@ -250,7 +267,7 @@ func FilterEnv(keep ...string) []string {
 			continue
 		}
 		name := kv[:i]
-		if secret(name) && !keepSet[strings.ToUpper(name)] {
+		if (secret(name) || keys.IsSaved(name)) && !keepSet[strings.ToUpper(name)] {
 			continue
 		}
 		out = append(out, kv)

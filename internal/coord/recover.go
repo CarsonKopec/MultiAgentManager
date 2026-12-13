@@ -20,8 +20,21 @@ func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	dirty, status := c.WS.Dirty(ctx)
-	head, _ := c.WS.Head(ctx)
+	type wsState struct {
+		dirty        bool
+		status, head string
+	}
+	states := map[string]wsState{}
+	if all, err := c.St.ListTasks(c.RunID); err == nil {
+		for _, task := range all {
+			if task.Kind == model.KindImplement && task.State == model.TaskRunning {
+				ws := c.TaskWS(task)
+				d, st := ws.Dirty(ctx)
+				h, _ := ws.Head(ctx)
+				states[task.ID] = wsState{d, st, h}
+			}
+		}
+	}
 	err = c.Update(func(t *Txn) error {
 		for _, turn := range turns {
 			if turn.PID > 0 && execm.Alive(turn.PID) {
@@ -53,6 +66,8 @@ func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
 			}
 			reason := "previous turn interrupted by runner restart"
 			if task.Kind == model.KindImplement {
+				ws := states[task.ID]
+				dirty, status, head := ws.dirty, ws.status, ws.head
 				if dirty {
 					reason += "; workspace has uncommitted changes"
 					t.Emit(model.EvWorkspace, task.ID, "", "coordinator",
@@ -75,6 +90,20 @@ func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
 			if a.State == model.AgentRunning || a.State == model.AgentWaitingApproval {
 				_ = t.SetAgentState(a, model.AgentIdle, "reconciled after restart", "")
 			}
+			// Messages the operator sent a blocked agent before messages
+			// woke agents would otherwise never be delivered.
+			if a.State == model.AgentBlocked {
+				msgs, _ := t.PendingDeliveries(c.RunID, a.Name)
+				for _, m := range msgs {
+					if m.Sender == model.HumanName {
+						if err := t.wake(a.Name, "a message from the human was waiting"); err != nil {
+							return err
+						}
+						notes = append(notes, fmt.Sprintf("%s was blocked with a message from the human waiting; it gets a turn to read it", a.Name))
+						break
+					}
+				}
+			}
 		}
 		if n, _ := t.MarkRunningChecks(c.RunID, model.CheckError, "interrupted by runner restart"); n > 0 {
 			notes = append(notes, fmt.Sprintf("%d running check(s) marked as interrupted; their results are unknown", n))
@@ -87,6 +116,11 @@ func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
 		}
 		ext, _ := t.ListExternal(c.RunID)
 		for _, x := range ext {
+			if x.Kind == "apply" && x.Status == "in_progress" {
+				// git either merged or not; the run page reads the repository.
+				_ = t.SetExternalStatus(x.ID, "failed", `{"message":"interrupted when the runner stopped"}`)
+				continue
+			}
 			if x.Status == "in_progress" || x.Status == "pending" {
 				notes = append(notes, fmt.Sprintf("external action %s (%s) was %s; it will be reconciled against the remote before any retry", x.ID, x.Kind, x.Status))
 			}
@@ -96,7 +130,15 @@ func (c *Coordinator) Reconcile(ctx context.Context) ([]string, error) {
 		}
 		return nil
 	})
-	return notes, err
+	if err != nil {
+		return notes, err
+	}
+	// Parts approved just before the runner stopped are merged now.
+	for _, id := range c.pendingIntegrations() {
+		c.integrate(id)
+		notes = append(notes, "merged an approved part into "+c.Branch+" that was waiting when the runner stopped")
+	}
+	return notes, nil
 }
 
 // PendingExternal returns the approval id of a publication that was in

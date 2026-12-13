@@ -35,7 +35,7 @@ func (c *Coordinator) BeginTurn(agentID, taskID, purpose string, lease time.Dura
 		if run.Status != model.RunRunning {
 			return fmt.Errorf("%w: run is %s", ErrNotSchedulable, run.Status)
 		}
-		if run.TotalTurns >= c.Cfg.Limits.MaxTotalTurns {
+		if used, _, bounded := t.limitUsage(run); bounded && c.Cfg.Limits.MaxTotalTurns.Reached(used) {
 			return fmt.Errorf("%w: turn limit", ErrNotSchedulable)
 		}
 		a, err := t.GetAgent(agentID)
@@ -118,13 +118,14 @@ const (
 	FailTimeout      = "timeout"
 	FailCancelled    = "cancelled"
 	FailPolicy       = "policy"
+	FailSessionLost  = "session_lost"
 	FailOther        = "error"
 )
 
 // Transient failures are retried with backoff before blocking the task.
 func transient(kind string) bool {
 	switch kind {
-	case FailNetwork, FailTimeout, FailOther, FailQuota:
+	case FailNetwork, FailTimeout, FailOther, FailQuota, FailSessionLost:
 		return true
 	}
 	return false
@@ -140,6 +141,11 @@ type TurnOutcome struct {
 	OutputTokens  int64
 	NativeSession string
 	FinalText     string
+	// ResetAt is when the usage limit behind a quota failure resets, when
+	// the backend said; PaymentNeeded marks an exhausted balance, which
+	// waiting does not clear.
+	ResetAt       time.Time
+	PaymentNeeded bool
 }
 
 // EndTurn records the outcome and decides the task's next state.
@@ -172,7 +178,11 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 			t.Emit(model.EvUsage, turn.TaskID, a.ID, a.Name, usage,
 				map[string]any{"cost_usd": out.CostUSD, "cost_known": out.CostKnown, "input_tokens": out.InputTokens, "output_tokens": out.OutputTokens})
 		}
-		if out.NativeSession != "" && out.NativeSession != a.SessionID {
+		if out.FailureKind == FailSessionLost {
+			// The runner could not continue in a new conversation either;
+			// the next attempt starts one.
+			_ = t.SetAgentSession(a.ID, "")
+		} else if out.NativeSession != "" && out.NativeSession != a.SessionID {
 			_ = t.SetAgentSession(a.ID, out.NativeSession)
 			_ = t.InsertSession(ids.New("ses"), c.RunID, a.ID, a.Backend, out.NativeSession, "active", "turn "+turn.ID)
 		}
@@ -180,6 +190,16 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 		var task *model.Task
 		if turn.TaskID != "" {
 			task, _ = t.GetTask(turn.TaskID)
+		}
+		// Questions that reached the delegate only after this turn started
+		// have not been seen yet; they are not this turn's to decide.
+		unseen := map[string]bool{}
+		if a.Name == c.delegate() {
+			if pend, err := t.PendingDeliveries(c.RunID, a.Name); err == nil {
+				for _, m := range pend {
+					unseen[m.ID] = true
+				}
+			}
 		}
 		ownerTurn := ts.Purpose == "owner" && task != nil && task.OwnerAgentID == a.ID
 		nextAgent, agentReason := model.AgentIdle, ""
@@ -202,7 +222,31 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 			if _, err := t.RequeueDeliveries(c.RunID, turn.ID); err != nil {
 				return err
 			}
-			if ownerTurn && task.State == model.TaskRunning {
+			if until, known, ok := t.limitWait(a, turn.ID, out, now); ok {
+				// The agent waits out its usage limit and then continues.
+				turn.Disposition = "limited"
+				if err := t.RefundRunTurn(c.RunID); err != nil {
+					return err
+				}
+				when := resumeAt(until, now)
+				next := "continues " + when
+				agentReason = next + ", when its usage limit resets"
+				summary := fmt.Sprintf("%s hit a usage limit (%s); continues %s", a.Name, a.Backend, when)
+				if !known {
+					next = "tries again " + when
+					agentReason = next + "; its usage limit did not say when it resets"
+					summary = fmt.Sprintf("%s hit a usage limit (%s) that did not say when it resets; tries again %s", a.Name, a.Backend, when)
+				}
+				if ownerTurn && task.State == model.TaskRunning {
+					task.Attempts = max(0, task.Attempts-1)
+					if err := t.Transition(task, model.TaskQueued, fmt.Sprintf("%s hit a usage limit; %s", a.Name, next), "coordinator"); err != nil {
+						return err
+					}
+				}
+				nextAgent = model.AgentWaitingLimit
+				t.Emit(model.EvAgentLimited, turn.TaskID, a.ID, a.Name, summary,
+					map[string]any{"until": until.UTC(), "known": known, "backend": a.Backend, "turn_id": turn.ID})
+			} else if ownerTurn && task.State == model.TaskRunning {
 				switch {
 				case kind == FailCancelled:
 					if run.Status != model.RunCancelling {
@@ -216,6 +260,14 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 					}
 				default:
 					reason := fmt.Sprintf("%s: %s", kind, firstLine(turn.Error, 240))
+					moved, err := t.handUp(task, "its turn failed ("+reason+")", "", "coordinator")
+					if err != nil {
+						return err
+					}
+					if moved {
+						turn.Disposition = "handed_up"
+						break
+					}
 					if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
 						return err
 					}
@@ -239,10 +291,16 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 					nextAgent, agentReason = model.AgentWaitingReply, "waiting for answers"
 				} else {
 					task.IdleTurns++
-					if task.IdleTurns >= c.Cfg.Limits.MaxIdleTurns {
+					if c.Cfg.Limits.MaxIdleTurns.Reached(task.IdleTurns) {
 						turn.Disposition = "no_progress"
 						reason := fmt.Sprintf("%s ended %d turns without submitting, asking or reporting a blocker", a.Name, task.IdleTurns)
-						if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
+						moved, err := t.handUp(task, fmt.Sprintf("it ended %d turns without progress", task.IdleTurns), "", "coordinator")
+						if err != nil {
+							return err
+						}
+						if moved {
+							turn.Disposition = "handed_up"
+						} else if err := t.Transition(task, model.TaskBlocked, reason, "coordinator"); err != nil {
 							return err
 						}
 					} else {
@@ -262,6 +320,20 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 				if n, _ := t.openQuestionsBy(a.Name, ""); n > 0 {
 					nextAgent, agentReason = model.AgentWaitingReply, "waiting for answers"
 				}
+				if c.chatTurn(ts) {
+					if err := t.replyToHuman(turn, out.FinalText); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if a.Name == c.delegate() && !run.Status.Terminal() && turn.FailureKind != FailCancelled && turn.Disposition != "limited" {
+			reason := fmt.Sprintf("%s ended its turn without answering or escalating", a.Name)
+			if out.Err != nil {
+				reason = fmt.Sprintf("%s's decision turn failed (%s)", a.Name, turn.FailureKind)
+			}
+			if err := t.escalateUndecided(a.Name, reason, unseen); err != nil {
+				return err
 			}
 		}
 		if err := t.FinishTurn(turn); err != nil {
@@ -289,11 +361,37 @@ func (c *Coordinator) EndTurn(ts *TurnStart, out TurnOutcome) error {
 	})
 }
 
+// escalateUndecided returns the delegate's open, delegated questions to the
+// human, except those whose message (in unseen) it has not received yet.
+func (t *Txn) escalateUndecided(delegate, reason string, unseen map[string]bool) error {
+	qs, err := t.ListQuestions(t.c.RunID, true)
+	if err != nil {
+		return err
+	}
+	for _, q := range qs {
+		if q.Addressee != delegate || q.RoutedFrom == "" || q.Escalated || unseen[q.MessageID] {
+			continue
+		}
+		if _, err := t.escalate(q, reason, "coordinator"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (t *Txn) afterTaskTerminalIfAny(task *model.Task) error {
 	if task == nil || !task.State.Terminal() {
 		return nil
 	}
 	return t.afterTaskTerminal()
+}
+
+// SetWaiting starts or stops the run's waiting clock. The runner calls it
+// when no agent works and none can start (the run waits on the operator,
+// CI or a limit) and again when work resumes; waiting time does not count
+// toward limits.max_run_minutes.
+func (c *Coordinator) SetWaiting(waiting bool) error {
+	return c.Update(func(t *Txn) error { return t.SetRunWaiting(c.RunID, waiting) })
 }
 
 // TickResult tells the runner about limit actions.
@@ -302,10 +400,28 @@ type TickResult struct {
 	Reason       string
 }
 
+type pendingEscalation struct{ id, why string }
+
 // Tick expires questions and approvals and enforces run limits.
 func (c *Coordinator) Tick(activeTurns int) TickResult {
 	var res TickResult
+	var toEscalate []pendingEscalation
+	defer func() {
+		// Each escalation is its own transaction: if any write fails, it is
+		// rolled back whole and retried on the next tick.
+		for _, e := range toEscalate {
+			_ = c.Update(func(t *Txn) error {
+				q, err := t.GetQuestion(e.id)
+				if err != nil || q.Status != model.QuestionOpen || q.Escalated || q.Addressee == model.HumanName {
+					return nil
+				}
+				_, err = t.escalate(q, e.why, "coordinator")
+				return err
+			})
+		}
+	}()
 	_ = c.Update(func(t *Txn) error {
+		toEscalate = toEscalate[:0] // a retried transaction starts over
 		now := time.Now()
 		run, err := t.GetRun(c.RunID)
 		if err != nil || run.Status.Terminal() {
@@ -313,6 +429,22 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 		}
 		qs, _ := t.ListQuestions(c.RunID, true)
 		for _, q := range qs {
+			if q.RoutedFrom != "" && !q.Escalated && q.Addressee != model.HumanName {
+				// A delegate that cannot take the question, or is out of time,
+				// hands it to the human once, with time for a human to answer.
+				why := ""
+				if a, err := t.GetAgentByName(c.RunID, q.Addressee); err != nil || a.State == model.AgentBlocked || a.State == model.AgentStopped {
+					why = fmt.Sprintf("delegate %s is unavailable", q.Addressee)
+				} else if q.Deadline != nil && !now.Before(*q.Deadline) {
+					why = fmt.Sprintf("delegate %s did not answer within %d minutes", q.Addressee, c.Cfg.Limits.QuestionTimeoutMinutes)
+				}
+				// The escalation commits (or fails) on its own below; until it
+				// does, the question stays with the delegate and never expires.
+				if why != "" {
+					toEscalate = append(toEscalate, pendingEscalation{q.ID, why})
+				}
+				continue
+			}
 			if q.Deadline == nil || now.Before(*q.Deadline) {
 				continue
 			}
@@ -321,11 +453,19 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 			}
 			reason := fmt.Sprintf("question %s to %s timed out after %d minutes; human decision needed", q.ID, q.Addressee, c.Cfg.Limits.QuestionTimeoutMinutes)
 			t.Emit(model.EvQuestionExpired, q.TaskID, "", "coordinator", reason, q)
+			ownTask := false
 			if task, err := t.GetTask(q.TaskID); err == nil && task.State == model.TaskWaiting && t.agentName(task.OwnerAgentID) == q.Asker {
 				_ = t.Transition(task, model.TaskBlocked, reason, "coordinator")
+				ownTask = true
 			}
 			if a, err := t.GetAgentByName(c.RunID, q.Asker); err == nil && a.State == model.AgentWaitingReply {
-				_ = t.SetAgentState(a, model.AgentBlocked, reason, "")
+				if ownTask {
+					_ = t.SetAgentState(a, model.AgentBlocked, reason, "")
+				} else if waiting, _ := t.openQuestionsBy(q.Asker, ""); waiting == 0 {
+					// Asked while helping on someone else's task: nothing of
+					// the asker's own is stuck, so it stays available.
+					_ = t.SetAgentState(a, model.AgentIdle, reason, "")
+				}
 			}
 		}
 		aps, _ := t.ListApprovals(c.RunID, true)
@@ -339,37 +479,67 @@ func (c *Coordinator) Tick(activeTurns int) TickResult {
 			if task, err := t.GetTask(a.TaskID); err == nil && task.State == model.TaskWaiting {
 				_ = t.Transition(task, model.TaskBlocked, reason, "coordinator")
 			}
-			if a.Kind == model.ApprovePublish && run.Status == model.RunRunning {
+			if (a.Kind == model.ApprovePublish || a.Kind == model.ApproveCIFix) && run.Status == model.RunRunning {
 				_ = t.SetRunStatus(c.RunID, model.RunBlocked, reason)
 				t.Emit(model.EvRunStatus, "", "", "coordinator", reason, map[string]any{"status": model.RunBlocked})
+			}
+		}
+		// An agent whose usage limit has reset is free again, whether or not
+		// it still has work.
+		agents, _ := t.ListAgents(c.RunID)
+		for _, a := range agents {
+			if a.State == model.AgentWaitingLimit && !now.Before(limitUntil(t, c.RunID, a.ID)) {
+				_ = t.SetAgentState(a, model.AgentIdle, "", "")
 			}
 		}
 		if run.Status != model.RunRunning {
 			return nil
 		}
-		var limit string
+		// With every task finished the run is only waiting (on publication,
+		// CI or a decision); the limits bound agent work, not waiting.
+		if tasks, err := t.ListTasks(c.RunID); err == nil && len(tasks) > 0 {
+			waiting := activeTurns == 0
+			for _, task := range tasks {
+				if !task.State.Terminal() {
+					waiting = false
+				}
+			}
+			if waiting {
+				return nil
+			}
+		}
+		// A session is bounded per request, with no overall time limit.
+		turnsUsed, costUsed, _ := t.limitUsage(run)
+		timed := !c.Cfg.Limits.MaxRunMinutes.Unlimited() && !c.session()
+		var limit, next string
 		switch {
-		case run.TotalTurns >= c.Cfg.Limits.MaxTotalTurns && activeTurns == 0:
+		case c.Cfg.Limits.MaxTotalTurns.Reached(turnsUsed) && activeTurns == 0:
 			limit = fmt.Sprintf("turn limit reached (%d turns)", c.Cfg.Limits.MaxTotalTurns)
-		case run.Elapsed(now) > time.Duration(c.Cfg.Limits.MaxRunMinutes)*time.Minute:
+			next = fmt.Sprintf("to continue: crew extend %s --turns 20", c.RunID)
+		case timed && run.Elapsed(now) > c.Cfg.Limits.MaxRunMinutes.Minutes():
 			limit = fmt.Sprintf("time limit reached (%d minutes)", c.Cfg.Limits.MaxRunMinutes)
+			next = fmt.Sprintf("to continue: crew extend %s --minutes 30", c.RunID)
 			res.CancelActive = activeTurns > 0
-		case c.Cfg.Limits.MaxCostUSD > 0 && run.CostKnown && run.CostUSD >= c.Cfg.Limits.MaxCostUSD:
+		case c.Cfg.Limits.MaxCostUSD > 0 && run.CostKnown && costUsed >= float64(c.Cfg.Limits.MaxCostUSD):
 			limit = fmt.Sprintf("cost limit reached ($%.2f)", c.Cfg.Limits.MaxCostUSD)
+			next = fmt.Sprintf("to continue: crew extend %s --cost 5", c.RunID)
 			res.CancelActive = activeTurns > 0
 		}
 		if limit == "" {
 			return nil
 		}
 		res.Reason = limit
-		return t.blockRunForLimit(limit)
+		return t.blockRunForLimit(limit, next)
 	})
 	return res
 }
 
 // blockRunForLimit stops scheduling and records unresolved findings and the
-// existing work so the operator can decide.
-func (t *Txn) blockRunForLimit(reason string) error {
+// existing work so the operator can decide; next says how to continue.
+func (t *Txn) blockRunForLimit(reason, next string) error {
+	if next != "" {
+		reason += "; " + next
+	}
 	if err := t.SetRunStatus(t.c.RunID, model.RunBlocked, reason); err != nil {
 		return err
 	}
@@ -396,7 +566,7 @@ func (t *Txn) blockRunForLimit(reason string) error {
 	}
 	t.Emit(model.EvLimit, "", "", "coordinator", "run blocked: "+reason+"; scheduling stopped",
 		map[string]any{"reason": reason, "unresolved_findings": unresolved, "existing_work": work})
-	t.Emit(model.EvRunStatus, "", "", "coordinator", "run blocked: "+reason+" (extend limits or cancel)", map[string]any{"status": model.RunBlocked, "reason": reason})
+	t.Emit(model.EvRunStatus, "", "", "coordinator", "run blocked: "+reason, map[string]any{"status": model.RunBlocked, "reason": reason})
 	return nil
 }
 
@@ -419,6 +589,7 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 		tasks        []*model.Task
 		agents       []*model.Agent
 		pendingFirst = map[string]string{} // agent name -> task of first pending message
+		limited      = map[string]bool{}   // agents waiting out a usage limit
 	)
 	err := c.St.Tx(func(tx *store.Tx) error {
 		var err error
@@ -434,6 +605,9 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 		for _, a := range agents {
 			if msgs, err := tx.PendingDeliveries(c.RunID, a.Name); err == nil && len(msgs) > 0 {
 				pendingFirst[a.Name] = msgs[0].TaskID
+			}
+			if a.State == model.AgentWaitingLimit && time.Now().Before(limitUntil(tx, c.RunID, a.ID)) {
+				limited[a.ID] = true
 			}
 		}
 		return nil
@@ -465,7 +639,7 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 			continue
 		}
 		a := byID[task.OwnerAgentID]
-		if a == nil || busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped {
+		if a == nil || busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped || limited[a.ID] {
 			continue
 		}
 		if task.Attempts > 0 && strings.HasPrefix(task.StateReason, "retrying") {
@@ -475,8 +649,9 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 			}
 		}
 		writer := task.Kind == model.KindImplement
-		if writer {
+		if writer && !c.parallel() {
 			// Implementation tasks share one worktree: run them in order.
+			// With several developers each part has its own copy.
 			if task.ID != firstOpenImpl || (implActive && task.State != model.TaskQueued) {
 				continue
 			}
@@ -488,7 +663,7 @@ func (c *Coordinator) NextTurns(busyAgents, busyTasks map[string]bool, checksRun
 		out = append(out, Schedulable{AgentID: a.ID, TaskID: task.ID, Purpose: "owner", Writer: writer})
 	}
 	for _, a := range agents {
-		if busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped || a.State == model.AgentBlocked {
+		if busyAgents[a.ID] || claimed[a.ID] || a.State == model.AgentStopped || a.State == model.AgentBlocked || limited[a.ID] {
 			continue
 		}
 		taskID, ok := pendingFirst[a.Name]
@@ -524,6 +699,33 @@ func (c *Coordinator) RetryPending() bool {
 		}
 	}
 	return false
+}
+
+// DelegatePending reports whether a question for the human is with the
+// delegate agent. The run is not stuck then: the delegate answers it, or the
+// coordinator returns it to the human.
+func (c *Coordinator) DelegatePending() bool {
+	qs, _ := c.St.ListQuestions(c.RunID, true)
+	for _, q := range qs {
+		if q.RoutedFrom != "" && !q.Escalated && q.Addressee != model.HumanName {
+			return true
+		}
+	}
+	return false
+}
+
+// WaitDeferred reports whether an idle run is only waiting for an agent: one
+// is waiting out a usage limit, or a question is with the delegate. When the
+// team delegates its questions, a question that already reached the operator
+// or a pending approval is actionable now, so it is reported instead of being
+// held back by an agent's wait (a delegate that is itself limited, say).
+func (c *Coordinator) WaitDeferred() bool {
+	if c.delegate() != "" {
+		if q, a := c.WaitingForHuman(); q+a > 0 {
+			return false
+		}
+	}
+	return c.LimitPending() || c.DelegatePending()
 }
 
 // WaitingForHuman reports open human questions and pending approvals.

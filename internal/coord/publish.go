@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"crew/internal/execm"
 	"crew/internal/ids"
 	"crew/internal/model"
 	"crew/internal/workspace"
@@ -118,7 +119,7 @@ func (c *Coordinator) Publish(ctx context.Context, approvalID string) {
 		if args.Base != "" {
 			ghArgs = append(ghArgs, "--base", args.Base)
 		}
-		out, err := c.publishCmd(ctx, "gh", ghArgs...)
+		out, err := c.publishCmd(ctx, ghBin(), ghArgs...)
 		if err != nil {
 			if existing := c.findPR(ctx, args.Branch); existing != "" {
 				url = existing
@@ -142,6 +143,9 @@ func (c *Coordinator) Publish(ctx context.Context, approvalID string) {
 			return err
 		}
 		t.Emit(model.EvExternal, "", "", "coordinator", "draft pull request: "+url, map[string]any{"url": url, "commit": ap.Revision})
+		if c.Cfg.Workflow.Watching() {
+			return t.startCI(url, ap.Revision)
+		}
 		return t.finishRun(model.RunCompleted, "completed; draft pull request "+url)
 	})
 }
@@ -166,7 +170,10 @@ func (c *Coordinator) publishCmd(ctx context.Context, name string, args ...strin
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = c.Repo
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
+	// The runner has no console: without this every gh or git call (the CI
+	// watcher polls) would open a console window on Windows.
+	execm.Background(cmd)
 	if env := c.Cfg.Publish.TokenEnv; env != "" {
 		if v := os.Getenv(env); v != "" {
 			cmd.Env = append(cmd.Env, "GH_TOKEN="+v)
@@ -192,7 +199,7 @@ func (c *Coordinator) remoteHead(ctx context.Context, remote, branch string) str
 }
 
 func (c *Coordinator) findPR(ctx context.Context, branch string) string {
-	out, err := c.publishCmd(ctx, "gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1")
+	out, err := c.publishCmd(ctx, ghBin(), "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--limit", "1")
 	if err != nil {
 		return ""
 	}

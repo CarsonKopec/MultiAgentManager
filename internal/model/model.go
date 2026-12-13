@@ -5,6 +5,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -59,9 +60,60 @@ type Run struct {
 	PausedMillis int64           `json:"paused_ms"`
 	PausedAt     *time.Time      `json:"paused_at,omitempty"`
 	PRURL        string          `json:"pr_url,omitempty"`
+	// Source labels runs that were not started by hand, for example
+	// "automation:marketing", and sessions: "session:<supervisor>".
+	Source string `json:"source,omitempty"`
+	// WaitingMillis and WaitingAt record time when no agent worked and none
+	// could start: the run waited on the operator, CI or a limit.
+	WaitingMillis int64      `json:"waiting_ms"`
+	WaitingAt     *time.Time `json:"waiting_at,omitempty"`
 }
 
-// Elapsed returns active run time, excluding paused intervals.
+// SessionPrefix starts the source of a session: a run that is a
+// conversation with one supervisor. It has no fixed goal; each request the
+// supervisor takes on is planned, built, reviewed and checked like a run's,
+// and the session stays open for the next until the human ends it.
+const SessionPrefix = "session:"
+
+// IsSession reports whether the run is a session.
+func (r *Run) IsSession() bool { return strings.HasPrefix(r.Source, SessionPrefix) }
+
+// SessionLead is the supervisor a session talks with; empty for a run.
+func (r *Run) SessionLead() string {
+	if !r.IsSession() {
+		return ""
+	}
+	return strings.TrimPrefix(r.Source, SessionPrefix)
+}
+
+// StaleBeat is how old a runner's heartbeat gets before the runner counts
+// as gone (it beats every 5 seconds).
+const StaleBeat = 30 * time.Second
+
+// Interrupted reports whether the run should be making progress but no
+// runner has served it for StaleBeat: it is running, cancelling or not yet
+// started, and its runner stopped or died. A running run that waits for the
+// human (needsHuman) is not interrupted: crew starts a runner when the
+// human answers.
+func (r *Run) Interrupted(now time.Time, needsHuman bool) bool {
+	switch r.Status {
+	case RunRunning, RunCancelling, RunCreated:
+	default:
+		return false
+	}
+	if needsHuman && r.Status == RunRunning {
+		return false
+	}
+	last := r.CreatedAt
+	if r.RunnerBeat != nil && r.RunnerBeat.After(last) {
+		last = *r.RunnerBeat
+	}
+	return now.Sub(last) > StaleBeat
+}
+
+// Elapsed returns the time the run's agents could work: paused and waiting
+// time, and time with no runner, are left out. It is what
+// limits.max_run_minutes bounds.
 func (r *Run) Elapsed(now time.Time) time.Duration {
 	if r.StartedAt == nil {
 		return 0
@@ -69,10 +121,17 @@ func (r *Run) Elapsed(now time.Time) time.Duration {
 	end := now
 	if r.FinishedAt != nil {
 		end = *r.FinishedAt
+	} else if r.WaitingAt == nil && r.PausedAt == nil && r.RunnerBeat != nil && now.Sub(*r.RunnerBeat) > StaleBeat {
+		// The runner stopped without saying so (it crashed or was killed):
+		// the clock stopped with its last heartbeat.
+		end = *r.RunnerBeat
 	}
-	d := end.Sub(*r.StartedAt) - time.Duration(r.PausedMillis)*time.Millisecond
+	d := end.Sub(*r.StartedAt) - time.Duration(r.PausedMillis+r.WaitingMillis)*time.Millisecond
 	if r.PausedAt != nil && r.FinishedAt == nil {
 		d -= now.Sub(*r.PausedAt)
+	}
+	if r.WaitingAt != nil && end.After(*r.WaitingAt) {
+		d -= end.Sub(*r.WaitingAt)
 	}
 	if d < 0 {
 		return 0
@@ -91,6 +150,10 @@ const (
 	AgentWaitingApproval AgentState = "waiting_approval"
 	AgentBlocked         AgentState = "blocked"
 	AgentStopped         AgentState = "stopped"
+
+	// AgentWaitingLimit: the agent's backend refused a turn for a usage or
+	// rate limit; it continues once the limit resets (EvAgentLimited says when).
+	AgentWaitingLimit AgentState = "waiting_limit"
 )
 
 type Agent struct {
@@ -122,6 +185,9 @@ const (
 	KindImplement TaskKind = "implement"
 	KindReview    TaskKind = "review"
 	KindGeneral   TaskKind = "general"
+	// KindCheck is a supervisor's check of the combined result of its
+	// plan's parts, which accepts the work or sends follow-up parts.
+	KindCheck TaskKind = "check"
 )
 
 type TaskState string
@@ -285,6 +351,13 @@ type Question struct {
 	CreatedAt   time.Time      `json:"created_at"`
 	AnsweredAt  *time.Time     `json:"answered_at,omitempty"`
 	AskerTurnID string         `json:"asker_turn_id,omitempty"`
+	// RoutedFrom is the original destination when the question was routed to
+	// a delegate (workflow.human_question_agent); Addressee is who holds it
+	// now. Escalated is set once the delegate returned it to the human, with
+	// the delegate's reason in EscalationReason.
+	RoutedFrom       string `json:"routed_from,omitempty"`
+	Escalated        bool   `json:"escalated,omitempty"`
+	EscalationReason string `json:"escalation_reason,omitempty"`
 }
 
 // ---- Approvals ----------------------------------------------------------
@@ -295,6 +368,9 @@ const (
 	ApprovePlan    ApprovalKind = "plan"
 	ApprovePublish ApprovalKind = "publish"
 	ApproveTool    ApprovalKind = "tool"
+	// ApproveCIFix sends a failed CI run on the pull request back to the
+	// developer.
+	ApproveCIFix ApprovalKind = "ci_fix"
 )
 
 type ApprovalStatus string
@@ -396,6 +472,7 @@ type Artifact struct {
 	RunID     string    `json:"run_id"`
 	TaskID    string    `json:"task_id,omitempty"`
 	Kind      string    `json:"kind"`
+	Name      string    `json:"name,omitempty"`
 	Path      string    `json:"path"`
 	SHA256    string    `json:"sha256"`
 	Size      int64     `json:"size"`
@@ -437,7 +514,7 @@ type ToolCall struct {
 type ExternalAction struct {
 	ID             string          `json:"id"`
 	RunID          string          `json:"run_id"`
-	Kind           string          `json:"kind"` // push | pull_request
+	Kind           string          `json:"kind"` // push | pull_request | ci
 	IdempotencyKey string          `json:"idempotency_key"`
 	Status         string          `json:"status"` // pending | in_progress | succeeded | failed | uncertain
 	Request        json.RawMessage `json:"request"`
@@ -470,6 +547,7 @@ const (
 	EvTaskTransition   = "task.transition"
 	EvTaskAssigned     = "task.assigned"
 	EvAgentState       = "agent.state"
+	EvAgentLimited     = "agent.limited"
 	EvMessage          = "message.created"
 	EvQuestion         = "question.created"
 	EvQuestionAnswered = "question.answered"
@@ -484,13 +562,20 @@ const (
 	EvTurnEnded        = "turn.ended"
 	EvUsage            = "usage.updated"
 	EvCommit           = "commit.created"
+	EvReport           = "report.submitted"
+	EvDocument         = "document.attached"
 	EvCheckStarted     = "check.started"
 	EvCheckDone        = "check.completed"
 	EvReview           = "review.recorded"
 	EvPolicyDenied     = "policy.denied"
 	EvExternal         = "external.action"
+	EvCI               = "ci.status"
 	EvWorkspace        = "workspace.state"
 	EvLimit            = "limit.reached"
+	EvApplied          = "run.applied"      // approved work merged into the operator's repository
+	EvApplyFailed      = "run.apply_failed" // the merge changed nothing; the payload says why
+	EvIntegrated       = "task.integrated"  // an approved part merged into the run branch
+	EvSession          = "session.request"  // a session's request finished, failed or was published
 	EvLog              = "log"
 )
 
@@ -501,4 +586,93 @@ type TurnToolPayload struct {
 	Output string `json:"output,omitempty"`
 	Status string `json:"status,omitempty"`
 	CallID string `json:"call_id,omitempty"`
+}
+
+// ---- CI on the published pull request -------------------------------------
+
+// CI states.
+const (
+	CIWaiting    = "waiting"    // no checks reported yet
+	CIRunning    = "running"    // checks in progress
+	CIPassed     = "passed"     // every deciding check passed
+	CIFailed     = "failed"     // a deciding check failed, or CodeRabbit left comments
+	CITimedOut   = "timed_out"  // still running when workflow.ci.timeout_minutes passed
+	CINoChecks   = "no_checks"  // no check appeared on the pull request
+	CIMerged     = "merged"     // the pull request was merged while watching
+	CIClosed     = "closed"     // the pull request was closed while watching
+	CISuperseded = "superseded" // someone else pushed to the branch
+	CICancelled  = "cancelled"
+	CIError      = "error" // the checks could not be read
+)
+
+// CI check statuses.
+const (
+	CICheckQueued    = "queued"
+	CICheckRunning   = "running"
+	CICheckPassed    = "passed"
+	CICheckFailed    = "failed"
+	CICheckCancelled = "cancelled"
+	CICheckSkipped   = "skipped"
+)
+
+// CIStatus is the state of the CI checks on one published commit.
+type CIStatus struct {
+	PRURL   string `json:"pr_url"`
+	PR      int    `json:"pr,omitempty"`
+	Commit  string `json:"commit"`
+	Attempt int    `json:"attempt"` // 1 for the first publication, +1 per CI fix
+	State   string `json:"state"`
+	Summary string `json:"summary,omitempty"`
+	// Checks lists every check run and commit status on the commit.
+	Checks []CICheck `json:"checks"`
+	// CodeRabbit is "" (not used), requested, waiting or reviewed.
+	CodeRabbit string `json:"coderabbit,omitempty"`
+	// Comments are CodeRabbit's review comments on the commit.
+	Comments    []Finding  `json:"comments,omitempty"`
+	LogArtifact string     `json:"log_artifact,omitempty"`
+	Error       string     `json:"error,omitempty"`
+	StartedAt   time.Time  `json:"started_at"`
+	UpdatedAt   time.Time  `json:"updated_at"`
+	FinishedAt  *time.Time `json:"finished_at,omitempty"`
+}
+
+// Done reports whether watching has ended.
+func (s *CIStatus) Done() bool {
+	switch s.State {
+	case CIWaiting, CIRunning, "":
+		return false
+	}
+	return true
+}
+
+// Counts tallies the deciding checks.
+func (s *CIStatus) Counts() (passed, failed, pending, total int) {
+	for _, c := range s.Checks {
+		if !c.Required {
+			continue
+		}
+		total++
+		switch c.Status {
+		case CICheckPassed, CICheckSkipped:
+			passed++
+		case CICheckFailed, CICheckCancelled:
+			failed++
+		default:
+			pending++
+		}
+	}
+	return
+}
+
+// CICheck is one check run or commit status on the pull request.
+type CICheck struct {
+	Name        string     `json:"name"`
+	Workflow    string     `json:"workflow,omitempty"`
+	Status      string     `json:"status"`
+	Conclusion  string     `json:"conclusion,omitempty"` // as GitHub reports it
+	Link        string     `json:"link,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Required    bool       `json:"required"` // decides the result
+	StartedAt   *time.Time `json:"started_at,omitempty"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
 }

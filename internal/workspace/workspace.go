@@ -10,8 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"crew/internal/execm"
 )
 
 // ErrNoChanges is returned when a candidate commit would be empty.
@@ -25,6 +28,7 @@ func Git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.quotepath=off"}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	execm.Background(cmd)
 	var out, errb bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &errb
@@ -117,12 +121,25 @@ func (m *Manager) CommitCandidate(ctx context.Context, message, author string) (
 	if _, err := Git(ctx, m.Worktree, "add", "-A"); err != nil {
 		return "", err
 	}
-	if _, err := Git(ctx, m.Worktree, "diff", "--cached", "--quiet"); err == nil {
+	// A merge being concluded (resolved conflicts) is a commit even when
+	// the result matches HEAD.
+	if _, err := Git(ctx, m.Worktree, "diff", "--cached", "--quiet"); err == nil && !m.Merging(ctx) {
 		return "", ErrNoChanges
 	}
 	name := "crew " + author
 	if _, err := Git(ctx, m.Worktree, "-c", "user.name="+name, "-c", "user.email=crew@localhost",
 		"-c", "commit.gpgsign=false", "commit", "--no-verify", "-q", "-m", message); err != nil {
+		return "", err
+	}
+	return m.Head(ctx)
+}
+
+// CommitEmpty records an empty candidate commit. A report deliverable is bound
+// to one so reviews and approvals stay tied to an exact revision.
+func (m *Manager) CommitEmpty(ctx context.Context, message, author string) (string, error) {
+	name := "crew " + author
+	if _, err := Git(ctx, m.Worktree, "-c", "user.name="+name, "-c", "user.email=crew@localhost",
+		"-c", "commit.gpgsign=false", "commit", "--allow-empty", "--no-verify", "-q", "-m", message); err != nil {
 		return "", err
 	}
 	return m.Head(ctx)
@@ -141,9 +158,124 @@ func (m *Manager) Checkout(ctx context.Context, name, commit string) (string, er
 		m.Remove(ctx, path)
 	}
 	if _, err := Git(ctx, m.Repo, "worktree", "add", "--detach", "-f", path, commit); err != nil {
-		return "", err
+		// A git that crashed or was killed mid-add leaves a half-registered
+		// worktree (locked, empty commondir) that fails every later add.
+		// Clear it and try once more.
+		if !m.forget(ctx, path) {
+			return "", err
+		}
+		if _, err := Git(ctx, m.Repo, "worktree", "add", "--detach", "-f", path, commit); err != nil {
+			return "", err
+		}
 	}
 	return path, nil
+}
+
+// forget removes path and the repository's worktree registration for it,
+// even a broken or locked one. It reports whether anything was removed.
+func (m *Manager) forget(ctx context.Context, path string) bool {
+	removed := false
+	if _, err := os.Stat(path); err == nil {
+		removed = os.RemoveAll(path) == nil
+	}
+	common, err := Git(ctx, m.Repo, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return removed
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(m.Repo, common)
+	}
+	want := filepath.Clean(filepath.Join(path, ".git"))
+	entries, _ := os.ReadDir(filepath.Join(common, "worktrees"))
+	for _, e := range entries {
+		admin := filepath.Join(common, "worktrees", e.Name())
+		b, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		if err != nil {
+			continue
+		}
+		got := filepath.Clean(filepath.FromSlash(strings.TrimSpace(string(b))))
+		if got == want || (runtime.GOOS == "windows" && strings.EqualFold(got, want)) {
+			if os.RemoveAll(admin) == nil {
+				removed = true
+			}
+		}
+	}
+	_, _ = Git(ctx, m.Repo, "worktree", "prune")
+	return removed
+}
+
+// Destroy removes every checkout the run made (its worktree, snapshot and
+// review checkouts) and then the run directory. Only worktrees registered
+// under the run directory are touched; the run's branch is kept.
+func (m *Manager) Destroy(ctx context.Context) error {
+	if out, err := Git(ctx, m.Repo, "worktree", "list", "--porcelain"); err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			p, ok := strings.CutPrefix(strings.TrimSpace(line), "worktree ")
+			if !ok {
+				continue
+			}
+			p = filepath.Clean(filepath.FromSlash(p))
+			if !inside(m.RunDir, p) {
+				continue
+			}
+			m.Remove(ctx, p)
+			if _, err := os.Stat(p); err == nil {
+				m.forget(ctx, p)
+			}
+		}
+	}
+	if err := os.RemoveAll(m.RunDir); err != nil {
+		return err
+	}
+	_, _ = Git(ctx, m.Repo, "worktree", "prune")
+	return nil
+}
+
+// inside reports whether p is inside dir (not dir itself), ignoring case
+// on Windows.
+func inside(dir, p string) bool {
+	if runtime.GOOS == "windows" {
+		dir, p = strings.ToLower(dir), strings.ToLower(p)
+	}
+	rel, err := filepath.Rel(filepath.Clean(dir), p)
+	return err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+// UnsavedWork says why deleting the run's branch would lose work: it has
+// commits that change files and are neither merged into the repository's
+// checked-out branch nor on a remote. It returns "" when deleting the
+// branch loses nothing (or there is no branch).
+func (m *Manager) UnsavedWork(ctx context.Context) string {
+	tip, err := Git(ctx, m.Repo, "rev-parse", "--verify", "-q", "refs/heads/"+m.Branch)
+	if err != nil || tip == "" {
+		return ""
+	}
+	if m.Base != "" {
+		if diff, err := Git(ctx, m.Repo, "diff", "--stat", m.Base, tip); err == nil && strings.TrimSpace(diff) == "" {
+			return "" // only reports and answers: empty commits
+		}
+	}
+	if _, err := Git(ctx, m.Repo, "merge-base", "--is-ancestor", tip, "HEAD"); err == nil {
+		return ""
+	}
+	if r, err := Git(ctx, m.Repo, "branch", "-r", "--contains", tip); err == nil && strings.TrimSpace(r) != "" {
+		return ""
+	}
+	if m.Base != "" {
+		if n, err := Git(ctx, m.Repo, "rev-list", "--count", m.Base+".."+tip); err == nil {
+			return fmt.Sprintf("%s has %s commit(s) that are not merged or pushed", m.Branch, n)
+		}
+	}
+	return fmt.Sprintf("%s has commits that are not merged or pushed", m.Branch)
+}
+
+// DeleteBranch deletes the run's branch, if it still exists.
+func (m *Manager) DeleteBranch(ctx context.Context) error {
+	if _, err := Git(ctx, m.Repo, "rev-parse", "--verify", "-q", "refs/heads/"+m.Branch); err != nil {
+		return nil
+	}
+	_, err := Git(ctx, m.Repo, "branch", "-D", m.Branch)
+	return err
 }
 
 // Remove deletes an isolated checkout.

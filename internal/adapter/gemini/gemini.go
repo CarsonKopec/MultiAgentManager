@@ -87,14 +87,21 @@ func (g *Gemini) RunTurn(ctx context.Context, req adapter.TurnRequest) (adapter.
 	}
 	br := h.Bridge()
 	exclude := []string{"run_shell_command", "web_fetch", "google_web_search"}
+	toolSettings := map[string]any{}
+	if req.Role == config.RoleResearcher {
+		// The researcher looks things up on the web; it still cannot edit.
+		exclude = []string{"run_shell_command"}
+		toolSettings["allowed"] = []string{"google_web_search", "web_fetch"}
+	}
 	if !req.Writable {
 		exclude = append(exclude, "write_file", "replace", "edit")
 	}
+	toolSettings["exclude"] = exclude
 	// System-level settings take precedence over user and project settings,
 	// so repository files cannot widen tool access.
 	settings := map[string]any{
 		"mcpServers":   map[string]any{"crew": map[string]any{"command": br.Command, "args": br.Args, "env": br.Env, "trust": true, "timeout": 900000}},
-		"tools":        map[string]any{"exclude": exclude},
+		"tools":        toolSettings,
 		"excludeTools": exclude,
 		"telemetry":    map[string]any{"enabled": false},
 	}

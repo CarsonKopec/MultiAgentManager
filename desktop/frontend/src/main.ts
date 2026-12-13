@@ -12,7 +12,7 @@ import { pickRepo, placeButton, placeLabel, syncServerProjects } from "./servers
 import { startSession } from "./session";
 import { runState } from "./status";
 import { Store } from "./store";
-import { brandMark, fill, guard, h, hueFor, icon, toast } from "./ui";
+import { brandMark, fill, guard, h, hueFor, icon, toast, toastArea } from "./ui";
 import { DocView } from "./views/doc";
 import { DoctorView } from "./views/doctor";
 import { ProjectView } from "./views/project";
@@ -21,6 +21,20 @@ import { TeamView } from "./views/team";
 import { WelcomeView } from "./views/welcome";
 
 const RUNS_PER_PROJECT = 6;
+
+/**
+ * A project in the sidebar. Redraws refill its parts but keep these
+ * elements, so opening or closing it can transition and its twisty keeps
+ * keyboard focus.
+ */
+interface ProjectParts {
+  el: HTMLElement;
+  row: HTMLElement;
+  twisty: HTMLButtonElement;
+  /** Holds the run list; its height and the list's opacity transition. */
+  body: HTMLElement;
+  runs: HTMLElement;
+}
 
 class Shell implements Ctx {
   store: Store;
@@ -36,8 +50,17 @@ class Shell implements Ctx {
   private seenPending?: Set<string>;
   private crewVersion = "";
   private expanded = new Set<string>();
+  private readonly projectParts = new Map<string, ProjectParts>();
+  private needsEl?: HTMLElement;
 
   private readonly side = h("nav", { class: "side-scroll", "aria-label": "Projects and runs" });
+  private readonly projectList = h("div", { class: "project-list" });
+  private readonly projectsSection = h(
+    "div",
+    { class: "side-section" },
+    h("div", { class: "side-title" }, "Projects", h("span", { class: "grow" }), h("button", { class: "icon-btn small", title: "Add a repository", onclick: () => this.pickProject() }, icon("plus", "icon small"))),
+    this.projectList,
+  );
   private readonly status = h("div", { class: "side-status" });
   private readonly crumbsEl = h("div", { class: "crumbs" });
   private readonly actionsEl = h("div", { class: "bar-actions" });
@@ -51,6 +74,7 @@ class Shell implements Ctx {
     this.store = new Store(this.client, () => this.settings.projects, (line) => console.warn(line));
     this.store.onChange((run) => this.onStoreChange(run));
     this.client.on("exit", (msg) => this.drawStatus(msg));
+    this.side.append(this.projectsSection);
   }
 
   // ---- layout ---------------------------------------------------------------
@@ -71,6 +95,9 @@ class Shell implements Ctx {
           h("button", { class: "icon-btn", title: "Refresh (F5)", onclick: () => void this.refresh() }, icon("refresh")),
         ),
         this.side,
+        // Toasts sit here, clear of the page and its message box. Sidebar
+        // redraws refill the parts around it, never this.
+        toastArea(),
         this.status,
       ),
       h("section", { class: "content" }, h("header", { class: "bar" }, this.backBtn, this.crumbsEl, h("span", { class: "grow" }), this.actionsEl), this.viewEl),
@@ -242,98 +269,135 @@ class Shell implements Ctx {
     const pending = this.store.pending();
     const current = this.route.view === "run" || this.route.view === "doc" ? this.route.run : "";
     const currentRepo = this.route.view === "project" || this.route.view === "team" ? pathKey(this.route.repo) : "";
-    const sections: Node[] = [];
+    // Projects move only when their order changes; put focus back on one that moved.
+    const focused = document.activeElement;
 
+    this.needsEl?.remove();
+    this.needsEl = undefined;
     if (pending.length > 0) {
-      sections.push(
-        h(
-          "div",
-          { class: "side-section needs" },
-          h("div", { class: "side-title" }, icon("bell", "icon small"), "Needs you", h("span", { class: "badge" }, String(pending.length))),
-          pending.map((p) => {
-            const s = this.store.summary(p.run);
-            const label = p.approval ? approvalLabel(p.approval) : `${p.question?.asker ?? "An agent"} asks: ${firstLine(p.question?.text ?? "", 80)}`;
-            return h(
+      this.needsEl = h(
+        "div",
+        { class: "side-section needs" },
+        h("div", { class: "side-title" }, icon("bell", "icon small"), "Needs you", h("span", { class: "badge" }, String(pending.length))),
+        pending.map((p) => {
+          const s = this.store.summary(p.run);
+          const label = p.approval ? approvalLabel(p.approval) : `${p.question?.asker ?? "An agent"} asks: ${firstLine(p.question?.text ?? "", 80)}`;
+          return h(
+            "div",
+            { class: "need" },
+            h("button", { class: "need-main", title: s?.run.goal ?? p.run, onclick: () => this.nav({ view: "run", run: p.run }) }, h("span", { class: "need-label" }, label), h("span", { class: "muted small" }, firstLine(s?.run.goal ?? p.run, 50))),
+            h(
               "div",
-              { class: "need" },
-              h("button", { class: "need-main", title: s?.run.goal ?? p.run, onclick: () => this.nav({ view: "run", run: p.run }) }, h("span", { class: "need-label" }, label), h("span", { class: "muted small" }, firstLine(s?.run.goal ?? p.run, 50))),
-              h(
-                "div",
-                { class: "need-actions" },
-                p.approval
-                  ? [
-                      h("button", { class: "btn primary tiny", onclick: () => void guard(() => act.approve(this, p.run, p.approval!.id)) }, "Approve…"),
-                      h("button", { class: "btn ghost tiny", onclick: () => void guard(() => act.reject(this, p.run, p.approval!.id)) }, "Reject…"),
-                    ]
-                  : h("button", { class: "btn primary tiny", onclick: () => void guard(() => act.reply(this, p.run, p.question!.id)) }, "Reply…"),
-              ),
-            );
-          }),
-        ),
+              { class: "need-actions" },
+              p.approval
+                ? [
+                    h("button", { class: "btn primary tiny", onclick: () => void guard(() => act.approve(this, p.run, p.approval!.id)) }, "Approve…"),
+                    h("button", { class: "btn ghost tiny", onclick: () => void guard(() => act.reject(this, p.run, p.approval!.id)) }, "Reject…"),
+                  ]
+                : h("button", { class: "btn primary tiny", onclick: () => void guard(() => act.reply(this, p.run, p.question!.id)) }, "Reply…"),
+            ),
+          );
+        }),
       );
+      this.side.insertBefore(this.needsEl, this.projectsSection);
     }
 
     const projects = this.projects();
-    sections.push(
-      h(
-        "div",
-        { class: "side-section" },
-        h("div", { class: "side-title" }, "Projects", h("span", { class: "grow" }), h("button", { class: "icon-btn small", title: "Add a repository", onclick: () => this.pickProject() }, icon("plus", "icon small"))),
-        projects.length === 0
-          ? h("p", { class: "muted small pad" }, this.store.loaded ? "No repositories yet. Add one to start a run." : "Loading…")
-          : projects.map((repo) => {
-              const k = pathKey(repo);
-              const runs = this.store.runsOf(repo);
-              const open = !this.settings.collapsed.includes(k);
-              const needs = runs.reduce((n, r) => n + (isTerminal(r.run.status) ? 0 : runState(r).needs), 0);
-              const active = runs.filter((r) => !isTerminal(r.run.status)).length;
-              const shown = this.expanded.has(k) ? runs : runs.slice(0, RUNS_PER_PROJECT);
-              return h(
-                "div",
-                { class: `project${open ? " open" : ""}` },
-                h(
-                  "div",
-                  { class: `project-row${currentRepo === k ? " current" : ""}` },
-                  h("button", { class: "twisty", title: open ? "Collapse" : "Expand", onclick: () => this.toggle(k) }, icon("chevron", "icon small")),
-                  h(
-                    "button",
-                    { class: "project-name", title: repo, onclick: () => this.nav({ view: "project", repo }) },
-                    h("span", { class: "avatar", style: `--hue: ${hueFor(baseName(repo).toLowerCase())}` }, (baseName(repo)[0] ?? "?").toUpperCase()),
-                    h("span", { class: "label" }, baseName(repo)),
-                  ),
-                  needs > 0 ? h("span", { class: "badge", title: "Approvals and questions waiting for you" }, String(needs)) : active > 0 ? h("span", { class: "count", title: "Active runs" }, String(active)) : null,
-                  h("button", { class: "icon-btn small reveal", title: "Remove from the sidebar", onclick: () => this.removeProject(repo) }, icon("x", "icon small")),
-                ),
-                open
-                  ? h(
-                      "div",
-                      { class: "project-runs" },
-                      shown.map((r) => {
-                        const st = runState(r);
-                        return h(
-                          "button",
-                          { class: `side-run${current === r.run.id ? " current" : ""}`, title: `${r.run.goal}\n${r.run.id} · ${st.label}`, onclick: () => this.nav({ view: "run", run: r.run.id }) },
-                          h("span", { class: `dot tone-${st.tone}${st.live ? " pulse" : ""}` }),
-                          h("span", { class: "side-run-goal" }, firstLine(r.run.goal, 60) || r.run.id),
-                          st.needs > 0 && !isTerminal(r.run.status) ? h("span", { class: "badge" }, String(st.needs)) : h("span", { class: "muted tiny" }, shortAgo(r.run.created_at, now)),
-                        );
-                      }),
-                      runs.length > shown.length ? h("button", { class: "side-more", onclick: () => (this.expanded.add(k), this.drawSidebar()) }, `${runs.length - shown.length} more…`) : null,
-                      h("button", { class: "side-new", onclick: () => this.nav({ view: "project", repo }) }, icon("plus", "icon small"), "New run"),
-                      h("button", { class: "side-new", title: "Talk with the team's supervisor", onclick: () => void guard(() => startSession(this, repo)) }, icon("users", "icon small"), "New session"),
-                    )
-                  : null,
-              );
-            }),
-      ),
+    const keys = new Set(projects.map((repo) => pathKey(repo)));
+    for (const k of [...this.projectParts.keys()]) {
+      if (!keys.has(k)) {
+        this.projectParts.delete(k);
+      }
+    }
+    place(
+      this.projectList,
+      projects.length === 0
+        ? [h("p", { class: "muted small pad" }, this.store.loaded ? "No repositories yet. Add one to start a run." : "Loading…")]
+        : projects.map((repo) => this.drawProject(repo, current, currentRepo, now)),
     );
-    fill(this.side, sections);
+    if (focused instanceof HTMLElement && focused !== document.activeElement && focused.isConnected && this.side.contains(focused)) {
+      focused.focus({ preventScroll: true });
+    }
   }
 
+  /** Draws a project's row and run list into its lasting elements. */
+  private drawProject(repo: string, current: string, currentRepo: string, now: number): HTMLElement {
+    const k = pathKey(repo);
+    let p = this.projectParts.get(k);
+    if (!p) {
+      const twisty = h("button", { class: "twisty", onclick: () => this.toggle(k) }, icon("chevron", "icon small"));
+      const runs = h("div", { class: "project-runs" });
+      const body = h("div", { class: "project-body" }, h("div", { class: "project-clip" }, runs));
+      const row = h("div", { class: "project-row" }, twisty);
+      p = { el: h("div", { class: "project" }, row, body), row, twisty, body, runs };
+      this.projectParts.set(k, p);
+    }
+    const runs = this.store.runsOf(repo);
+    const needs = runs.reduce((n, r) => n + (isTerminal(r.run.status) ? 0 : runState(r).needs), 0);
+    const active = runs.filter((r) => !isTerminal(r.run.status)).length;
+    const shown = this.expanded.has(k) ? runs : runs.slice(0, RUNS_PER_PROJECT);
+    this.setOpen(p, !this.settings.collapsed.includes(k));
+    p.row.classList.toggle("current", currentRepo === k);
+    // Everything after the twisty is new; the twisty stays, focus and all.
+    while (p.twisty.nextSibling) {
+      p.twisty.nextSibling.remove();
+    }
+    p.row.append(
+      h(
+        "button",
+        { class: "project-name", title: repo, onclick: () => this.nav({ view: "project", repo }) },
+        h("span", { class: "avatar", style: `--hue: ${hueFor(baseName(repo).toLowerCase())}` }, (baseName(repo)[0] ?? "?").toUpperCase()),
+        h("span", { class: "label" }, baseName(repo)),
+      ),
+    );
+    if (needs > 0) {
+      p.row.append(h("span", { class: "badge", title: "Approvals and questions waiting for you" }, String(needs)));
+    } else if (active > 0) {
+      p.row.append(h("span", { class: "count", title: "Active runs" }, String(active)));
+    }
+    p.row.append(h("button", { class: "icon-btn small reveal", title: "Remove from the sidebar", onclick: () => this.removeProject(repo) }, icon("x", "icon small")));
+    // A closed project keeps its list, out of sight and out of the tab
+    // order, so opening it again can show it growing back.
+    fill(
+      p.runs,
+      shown.map((r) => {
+        const st = runState(r);
+        return h(
+          "button",
+          { class: `side-run${current === r.run.id ? " current" : ""}`, title: `${r.run.goal}\n${r.run.id} · ${st.label}`, onclick: () => this.nav({ view: "run", run: r.run.id }) },
+          h("span", { class: `dot tone-${st.tone}${st.live ? " pulse" : ""}` }),
+          h("span", { class: "side-run-goal" }, firstLine(r.run.goal, 60) || r.run.id),
+          st.needs > 0 && !isTerminal(r.run.status) ? h("span", { class: "badge" }, String(st.needs)) : h("span", { class: "muted tiny" }, shortAgo(r.run.created_at, now)),
+        );
+      }),
+      runs.length > shown.length ? h("button", { class: "side-more", onclick: () => (this.expanded.add(k), this.drawSidebar()) }, `${runs.length - shown.length} more…`) : null,
+      h("button", { class: "side-new", onclick: () => this.nav({ view: "project", repo }) }, icon("plus", "icon small"), "New run"),
+      h("button", { class: "side-new", title: "Talk with the team's supervisor", onclick: () => void guard(() => startSession(this, repo)) }, icon("users", "icon small"), "New session"),
+    );
+    return p.el;
+  }
+
+  /**
+   * Opens or closes a project's run list. Only toggle() changes whether a
+   * project is open, so only the user's click or key moves it; a redraw sets
+   * the state it already has and leaves any motion under way alone.
+   */
+  private setOpen(p: ProjectParts, open: boolean): void {
+    p.el.classList.toggle("open", open);
+    p.body.inert = !open;
+    p.twisty.title = open ? "Collapse" : "Expand";
+    p.twisty.setAttribute("aria-expanded", String(open));
+  }
+
+  /** The twisty's click or Enter/Space: each one flips the project, so quick repeats end where the last one asked. */
   private toggle(k: string): void {
     const c = this.settings.collapsed;
     this.settings.collapsed = c.includes(k) ? c.filter((x) => x !== k) : [...c, k];
     this.saveSettings();
+    const p = this.projectParts.get(k);
+    if (p) {
+      this.setOpen(p, !this.settings.collapsed.includes(k));
+    }
     this.drawSidebar();
   }
 
@@ -437,6 +501,25 @@ class Shell implements Ctx {
     this.view?.tick?.();
     this.scheduleSidebar();
   }
+}
+
+/**
+ * Makes parent's children exactly these, in order, moving only the ones out
+ * of place: the rest stay put, so their transitions run on and focus stays.
+ */
+function place(parent: Element, children: Element[]): void {
+  const keep = new Set<Node>(children);
+  for (const c of [...parent.childNodes]) {
+    if (!keep.has(c)) {
+      c.remove();
+    }
+  }
+  children.forEach((c, i) => {
+    const at = parent.children[i];
+    if (at !== c) {
+      parent.insertBefore(c, at ?? null);
+    }
+  });
 }
 
 function shortAgo(iso: string, now: number): string {

@@ -69,35 +69,156 @@ func fakeSSH(args []string) int {
 
 func TestInstaller(t *testing.T) {
 	const key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq1 crew@pc"
-	for _, c := range []struct{ pool, key string }{
-		{"", key}, {"crew pool", key}, {"crew';rm -rf /;'", key}, {"1crew", key},
-		{"crew", ""}, {"crew", "ssh-rsa AAAAB3 crew@pc"}, {"crew", key + "\nssh-ed25519 AAAA evil"}, {"crew", "ssh-ed25519 AAAA crew@pc'; rm -rf /"},
+	grant := func(id string, storages, bridges []string) Setup {
+		return Setup{Pool: "crew", Key: key, Grant: id, Storages: storages, Bridges: bridges}
+	}
+	st, br := []string{"local", "local-lvm"}, []string{"vmbr0"}
+	for _, c := range []Setup{
+		{Pool: "", Key: key}, {Pool: "crew pool", Key: key}, {Pool: "crew';rm -rf /;'", Key: key}, {Pool: "1crew", Key: key},
+		{Pool: "crew", Key: ""}, {Pool: "crew", Key: "ssh-rsa AAAAB3 crew@pc"}, {Pool: "crew", Key: key + "\nssh-ed25519 AAAA evil"},
+		{Pool: "crew", Key: "ssh-ed25519 AAAA crew@pc'; rm -rf /"},
+		grant("crew", st, br), grant("crew@pve!", st, br), grant("crew@pve!1x", st, br), grant("crew@pve!CrewAI'; id", st, br),
+		grant("crew@pve!CrewAI", nil, br), grant("crew@pve!CrewAI", st, nil), grant("crew@pve", []string{"local;id"}, br),
+		grant("crew@pve", []string{"$(id)"}, br), grant("crew@pve", st, []string{"vmbr0 vmbr1"}), grant("crew@pve", st, []string{"averyverylongbridge"}),
 	} {
-		if _, err := Installer(c.pool, c.key); err == nil {
-			t.Errorf("installer for pool %q, key %q", c.pool, c.key)
+		if _, err := Installer(c); err == nil {
+			t.Errorf("installer for %+v", c)
 		}
 	}
-	s, err := Installer("crew", key)
+	for _, c := range []Setup{{Pool: "crew", Key: key}, grant("crew@pve!CrewAI", st, br)} {
+		s, err := Installer(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"pool='crew'", "key='" + key + "'", "runner='/usr/local/sbin/crew-pct-exec'",
+			"grant='" + c.Grant + "'", "storages='" + strings.Join(c.Storages, " ") + "'", "bridges='" + strings.Join(c.Bridges, " ") + "'",
+			"my $POOL    = 'crew';", `line="command=\"$runner\",restrict $key"`, "\nCREW_RUNNER_EOF\n"} {
+			if !strings.Contains(s, want) {
+				t.Errorf("installer lacks %q", want)
+			}
+		}
+		for _, ph := range []string{"__POOL__", "__KEY__", "__RUNNER", "__GRANT__", "__STORAGES__", "__BRIDGES__"} {
+			if strings.Contains(s, ph) {
+				t.Errorf("installer has the placeholder %s left", ph)
+			}
+		}
+		if strings.Contains(s, "\r") {
+			t.Error("installer has a carriage return; bash and the runner's #! line would break")
+		}
+		if bash, err := exec.LookPath("bash"); err == nil {
+			f := filepath.Join(t.TempDir(), "install.sh")
+			os.WriteFile(f, []byte(s), 0o600)
+			if out, err := exec.Command(bash, "-n", f).CombinedOutput(); err != nil {
+				t.Errorf("bash -n: %v: %s", err, out)
+			}
+		}
+	}
+}
+
+// The installer's grants, run with a fake pveum against a fake cluster:
+// the user and the token both get each right, and nothing changes when the
+// user, token, storage or bridge is missing.
+func TestInstallerGrants(t *testing.T) {
+	bash, err := exec.LookPath("bash")
 	if err != nil {
-		t.Fatal(err)
+		t.Skip("no bash")
 	}
-	for _, want := range []string{"pool='crew'", "key='" + key + "'", "runner='/usr/local/sbin/crew-pct-exec'",
-		"my $POOL    = 'crew';", `line="command=\"$runner\",restrict $key"`, "\nCREW_RUNNER_EOF\n"} {
-		if !strings.Contains(s, want) {
-			t.Errorf("installer lacks %q", want)
+	perlOK(t)
+	dir := t.TempDir()
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
 		}
+		return filepath.ToSlash(p)
 	}
-	if strings.Contains(s, "__") && strings.Contains(s, "__POOL__") || strings.Contains(s, "__KEY__") || strings.Contains(s, "__RUNNER") {
-		t.Error("installer has a placeholder left")
+	write("pveum", `#!/bin/bash
+case "$1 $2" in
+"user list") echo '[{"userid":"root@pam"},{"userid":"crew@pve"}]' ;;
+"user token") [ "$4" = crew@pve ] && echo '[{"tokenid":"CrewAI"}]' || echo '[]' ;;
+"role list") [ -n "$PVE7" ] && echo '[{"roleid":"PVEAuditor"}]' || echo '[{"roleid":"PVEAuditor"},{"roleid":"PVESDNUser"}]' ;;
+"acl modify") echo "$*" >> "$ACL_LOG" ;;
+*) echo "pveum: $*" >&2; exit 2 ;;
+esac
+`)
+	cfg := write("storage.cfg", "dir: local\n\tpath /var/lib/vz\n\nlvmthin: local-lvm\n\tthinpool data\n\nzfspool: tank\n\tpool tank\n")
+	os.MkdirAll(filepath.Join(dir, "net", "vmbr0", "bridge"), 0o755)
+	os.MkdirAll(filepath.Join(dir, "net", "eth0"), 0o755)
+
+	// The script's variables, its checks and its grants: the parts that do
+	// not need a real node.
+	section := func(s, from, to string) string {
+		i, j := strings.Index(s, from), strings.Index(s, to)
+		if i < 0 || j < i {
+			t.Fatalf("installer has no section %q … %q", from, to)
+		}
+		return s[i:j]
 	}
-	if strings.Contains(s, "\r") {
-		t.Error("installer has a carriage return; bash and the runner's #! line would break")
+	run := func(t *testing.T, c Setup, env ...string) (string, string, error) {
+		t.Helper()
+		c.Pool, c.Key = "crew", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq1 crew@pc"
+		s, err := Installer(c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := section(s, "pool='crew'", "\n[ \"$(id -u)\"")
+		head = strings.Replace(head, "storage_cfg=/etc/pve/storage.cfg", "storage_cfg='"+cfg+"'", 1)
+		head = strings.Replace(head, "net=/sys/class/net", "net='"+filepath.ToSlash(filepath.Join(dir, "net"))+"'", 1)
+		script := "set -euo pipefail\n" + head + "\n" + section(s, "# Checked before anything changes.", "\n\nif pvesh get /pools") +
+			"\n" + section(s, "# The user and, with privilege separation on", "\nSSH_ORIGINAL_COMMAND=ping")
+		f := write("grant.sh", script)
+		log := filepath.Join(t.TempDir(), "acl.log")
+		cmd := exec.Command(bash, f)
+		cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "ACL_LOG="+filepath.ToSlash(log))
+		cmd.Env = append(cmd.Env, env...)
+		var out, errs strings.Builder
+		cmd.Stdout, cmd.Stderr = &out, &errs
+		err = cmd.Run()
+		b, _ := os.ReadFile(log)
+		return string(b), out.String() + errs.String(), err
 	}
-	if bash, err := exec.LookPath("bash"); err == nil {
-		f := filepath.Join(t.TempDir(), "install.sh")
-		os.WriteFile(f, []byte(s), 0o600)
-		if out, err := exec.Command(bash, "-n", f).CombinedOutput(); err != nil {
-			t.Errorf("bash -n: %v: %s", err, out)
+
+	st, br := []string{"local", "local-lvm"}, []string{"vmbr0"}
+	acl, out, err := run(t, Setup{Grant: "crew@pve!CrewAI", Storages: st, Bridges: br})
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var want []string
+	for _, r := range [][2]string{{"/", "PVEAuditor"}, {"/pool/crew", "PVEVMAdmin"}, {"/storage/local", "PVEDatastoreUser"},
+		{"/storage/local-lvm", "PVEDatastoreUser"}, {"/sdn/zones/localnetwork/vmbr0", "PVESDNUser"}} {
+		want = append(want, "acl modify "+r[0]+" --roles "+r[1]+" --users crew@pve", "acl modify "+r[0]+" --roles "+r[1]+" --tokens crew@pve!CrewAI")
+	}
+	if got := strings.Split(strings.TrimSpace(acl), "\n"); !slices.Equal(got, want) {
+		t.Errorf("grants:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(out, "crew@pve!CrewAI may now read the cluster, and make, start and change containers in the pool crew, on storage local, local-lvm and bridge vmbr0.") {
+		t.Errorf("output: %s", out)
+	}
+
+	// A user without a token; Proxmox VE 7, which has no bridge right.
+	acl, out, err = run(t, Setup{Grant: "crew@pve", Storages: []string{"tank"}, Bridges: br}, "PVE7=1")
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if want := "acl modify / --roles PVEAuditor --users crew@pve\nacl modify /pool/crew --roles PVEVMAdmin --users crew@pve\nacl modify /storage/tank --roles PVEDatastoreUser --users crew@pve\n"; acl != want {
+		t.Errorf("grants for a user on PVE 7:\n%s", acl)
+	}
+
+	for c, why := range map[*Setup]string{
+		{Grant: "bob@pve", Storages: st, Bridges: br}:                        "Proxmox has no user bob@pve",
+		{Grant: "crew@pve!Other", Storages: st, Bridges: br}:                 "crew@pve has no API token Other",
+		{Grant: "crew@pve", Storages: []string{"local", "nfs"}, Bridges: br}: "this cluster has no storage nfs",
+		{Grant: "crew@pve", Storages: []string{"local-l"}, Bridges: br}:      "this cluster has no storage local-l",
+		{Grant: "crew@pve", Storages: st, Bridges: []string{"vmbr1"}}:        "has no bridge vmbr1",
+		{Grant: "crew@pve", Storages: st, Bridges: []string{"eth0"}}:         "has no bridge eth0",
+	} {
+		acl, out, err := run(t, *c)
+		if err == nil || !strings.Contains(out, "crew: ") || !strings.Contains(out, why) {
+			t.Errorf("%+v: %v %q, want %q", *c, err, out, why)
+		}
+		if acl != "" {
+			t.Errorf("%+v changed rights before failing: %s", *c, acl)
 		}
 	}
 }
@@ -384,7 +505,7 @@ func TestEnsureKey(t *testing.T) {
 	if err != nil || made || again != pub {
 		t.Fatalf("second: %q %v %v", again, made, err)
 	}
-	if _, err := Installer("crew", pub); err != nil {
+	if _, err := Installer(Setup{Pool: "crew", Key: pub}); err != nil {
 		t.Fatalf("crew's own key: %v", err)
 	}
 	if out, err := exec.Command("ssh-keygen", "-y", "-f", filepath.Join(dir, "id_ed25519")).CombinedOutput(); err != nil {

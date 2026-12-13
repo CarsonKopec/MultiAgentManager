@@ -60,12 +60,15 @@ func proxmoxSetup(args []string) error {
 	fs := flag.NewFlagSet("proxmox setup", flag.ContinueOnError)
 	pool := fs.String("pool", "crew", "")
 	port := fs.String("port", "", "")
+	grant := fs.String("grant", "", "")
+	storage := fs.String("storage", "local,local-lvm", "")
+	bridge := fs.String("bridge", "vmbr0", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	if len(pos) != 1 {
-		return usageErr("usage: crew proxmox setup root@NODE [--pool crew] [--port 22]")
+		return usageErr("usage: crew proxmox setup root@NODE [--grant USER@REALM!TOKEN [--storage local,local-lvm] [--bridge vmbr0]] [--pool crew] [--port 22]")
 	}
 	host, err := parseTarget(pos[0])
 	if err != nil {
@@ -86,9 +89,13 @@ func proxmoxSetup(args []string) error {
 	if made {
 		fmt.Printf("Made crew's SSH key for Proxmox: %s\n", dir)
 	}
-	script, err := pveexec.Installer(*pool, pub)
+	setup := pveexec.Setup{Pool: *pool, Key: pub, Grant: *grant}
+	if *grant != "" {
+		setup.Storages, setup.Bridges = splitList(*storage), splitList(*bridge)
+	}
+	script, err := pveexec.Installer(setup)
 	if err != nil {
-		return err
+		return usageErr("%v", err)
 	}
 
 	fmt.Printf("Setting up %s over SSH as root; ssh may ask for root's password once.\n", host)
@@ -127,7 +134,18 @@ with node %s. Or in team.yaml:
 Agents create containers for it with pool=%s and unprivileged=1. Run this setup on
 every computer that runs the team: each uses a key of its own (%s).
 `, who, host, host, *pool, dir)
+	if *grant == "" {
+		fmt.Printf(`
+For agents to make containers with the Proxmox server too, run this setup again
+with --grant and the API token that server uses, such as --grant crew@pve!crew.
+`)
+	}
 	return nil
+}
+
+// splitList splits a list given as "a,b" or "a b".
+func splitList(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' })
 }
 
 func proxmoxCheck(args []string) error {

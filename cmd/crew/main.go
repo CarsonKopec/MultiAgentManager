@@ -262,10 +262,11 @@ Set up
   crew mcp [server...] [--team team.yaml] [--json]
                                         connect to the team's MCP servers (GitHub, Jenkins)
                                         and list each tool with its policy
-  crew proxmox setup root@NODE [--pool crew]
+  crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]
                                         let agents run commands inside unprivileged containers
                                         in the pool on a Proxmox VE cluster: installs a runner on
                                         the node that crew's own SSH key may run, and nothing else
+                                        (--grant: the Proxmox server's API token may make containers in the pool too)
   crew proxmox check NODE | exec NODE CTID -- COMMAND | key
   crew proxmox mcp                      the container_exec tool, for a team's mcp_servers
                                         (command: crew, args: [proxmox, mcp], PROXMOX_HOST)

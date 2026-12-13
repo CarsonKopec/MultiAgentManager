@@ -56,27 +56,68 @@ func Runner(pool string) (string, error) {
 	return strings.ReplaceAll(strings.ReplaceAll(runner, "\r\n", "\n"), "__POOL__", pool), nil
 }
 
+// Setup is what crew proxmox setup does to a node.
+type Setup struct {
+	Pool string // the pool crew's containers are in
+	Key  string // crew's public key, which may run the runner and nothing else
+	// Grant, if set, is the Proxmox user or API token that crew's Proxmox
+	// MCP server logs in as (crew@pve, crew@pve!CrewAI). It may then read
+	// the cluster, and make, start and change containers in the pool, with
+	// disks and templates on Storages and networks on Bridges; nothing
+	// outside the pool.
+	Grant    string
+	Storages []string
+	Bridges  []string
+}
+
+var (
+	grantID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}@[A-Za-z0-9][A-Za-z0-9._-]{0,63}(![A-Za-z][A-Za-z0-9._-]{0,63})?$`)
+	pveName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,63}$`)
+	ifName  = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{0,14}$`)
+)
+
 // Installer returns the shell script that sets a node up, run as root on it:
-// it installs the runner, makes the pool if it is missing, and lets key run
-// the runner (and only the runner) as root.
-func Installer(pool, key string) (string, error) {
-	r, err := Runner(pool)
+// it installs the runner, makes the pool if it is missing, lets the key run
+// the runner (and only the runner) as root, and grants the rights in Grant.
+func Installer(s Setup) (string, error) {
+	r, err := Runner(s.Pool)
 	if err != nil {
 		return "", err
 	}
-	key = strings.TrimSpace(key)
+	key := strings.TrimSpace(s.Key)
 	if !pubKey.MatchString(key) {
 		return "", errors.New("crew's public key is not an ssh-ed25519 key it made")
 	}
 	if strings.Contains(r, "\nCREW_RUNNER_EOF\n") {
 		return "", errors.New("the runner contains the installer's end marker")
 	}
-	s := installer
-	s = strings.ReplaceAll(s, "__POOL__", pool)
-	s = strings.ReplaceAll(s, "__KEY__", key)
-	s = strings.ReplaceAll(s, "__RUNNER_PATH__", RunnerPath)
-	s = strings.Replace(s, "__RUNNER__\n", r, 1)
-	return s, nil
+	if s.Grant != "" {
+		if !grantID.MatchString(s.Grant) {
+			return "", fmt.Errorf("%q is not a Proxmox user or API token, such as crew@pve or crew@pve!CrewAI", s.Grant)
+		}
+		if len(s.Storages) == 0 || len(s.Bridges) == 0 {
+			return "", errors.New("name the storage and the bridge crew's containers may use")
+		}
+		for _, n := range s.Storages {
+			if !pveName.MatchString(n) {
+				return "", fmt.Errorf("%q is not a Proxmox storage name", n)
+			}
+		}
+		for _, n := range s.Bridges {
+			if !ifName.MatchString(n) {
+				return "", fmt.Errorf("%q is not a bridge name", n)
+			}
+		}
+	}
+	out := installer
+	out = strings.ReplaceAll(out, "__POOL__", s.Pool)
+	out = strings.ReplaceAll(out, "__KEY__", key)
+	out = strings.ReplaceAll(out, "__RUNNER_PATH__", RunnerPath)
+	out = strings.ReplaceAll(out, "__GRANT__", s.Grant)
+	out = strings.ReplaceAll(out, "__STORAGES__", strings.Join(s.Storages, " "))
+	out = strings.ReplaceAll(out, "__BRIDGES__", strings.Join(s.Bridges, " "))
+	out = strings.Replace(out, "__RUNNER__\n", r, 1)
+	return out, nil
 }
 
 const installer = `#!/bin/bash
@@ -85,7 +126,14 @@ set -euo pipefail
 pool='__POOL__'
 key='__KEY__'
 runner='__RUNNER_PATH__'
+grant='__GRANT__'
+storages='__STORAGES__'
+bridges='__BRIDGES__'
+storage_cfg=/etc/pve/storage.cfg
+net=/sys/class/net
 fail() { echo "crew: $*" >&2; exit 1; }
+# has FIELD VALUE: whether the JSON list on stdin has an item whose FIELD is VALUE.
+has() { F="$1" V="$2" perl -MJSON::PP -0777 -ne 'exit(!(grep { ($_->{$ENV{F}} // "") eq $ENV{V} } @{decode_json($_)}))'; }
 [ "$(id -u)" -eq 0 ] || fail "run this as root on a Proxmox VE node"
 [ -x /usr/sbin/pct ] && [ -x /usr/bin/pvesh ] || fail "$(hostname) is not a Proxmox VE node (no pct or pvesh)"
 perl -MJSON::PP -e1 2>/dev/null || fail "perl's JSON::PP module is missing"
@@ -100,7 +148,22 @@ chmod 0755 "$tmp"
 mv -f "$tmp" "$runner"
 echo "Installed crew's runner as $runner."
 
-if pvesh get /pools --output-format json | POOL="$pool" perl -MJSON::PP -0777 -ne 'exit(!(grep { ($_->{poolid} // "") eq $ENV{POOL} } @{decode_json($_)}))'; then
+# Checked before anything changes.
+if [ -n "$grant" ]; then
+  user="${grant%%!*}"
+  pveum user list --output-format json | has userid "$user" || fail "Proxmox has no user $user"
+  if [ "$grant" != "$user" ]; then
+    pveum user token list "$user" --output-format json | has tokenid "${grant#*!}" || fail "$user has no API token ${grant#*!}"
+  fi
+  for s in $storages; do
+    grep -qE "^[a-z]+: $s\$" "$storage_cfg" || fail "this cluster has no storage $s (crew proxmox setup --storage NAMES)"
+  done
+  for b in $bridges; do
+    [ -d "$net/$b/bridge" ] || fail "$(hostname) has no bridge $b (crew proxmox setup --bridge NAMES)"
+  done
+fi
+
+if pvesh get /pools --output-format json | has poolid "$pool"; then
   echo "Pool $pool exists."
 else
   pvesh create /pools --poolid "$pool" --comment "guests crew manages" >/dev/null
@@ -125,6 +188,23 @@ else
   if [ -s "$ak" ] && [ -n "$(tail -c1 "$ak")" ]; then echo >> "$ak"; fi
   printf '%s\n' "$line" >> "$ak"
   echo "crew's key may now run the runner, and nothing else."
+fi
+
+# The user and, with privilege separation on, the token need the rights:
+# granted to both, they work either way.
+if [ -n "$grant" ]; then
+  allow() {
+    pveum acl modify "$1" --roles "$2" --users "$user"
+    if [ "$grant" != "$user" ]; then pveum acl modify "$1" --roles "$2" --tokens "$grant"; fi
+  }
+  allow / PVEAuditor
+  allow "/pool/$pool" PVEVMAdmin
+  for s in $storages; do allow "/storage/$s" PVEDatastoreUser; done
+  # Proxmox VE 8 and later check a bridge's use; 7 has no such right.
+  if pveum role list --output-format json | has roleid PVESDNUser; then
+    for b in $bridges; do allow "/sdn/zones/localnetwork/$b" PVESDNUser; done
+  fi
+  echo "$grant may now read the cluster, and make, start and change containers in the pool $pool, on storage ${storages// /, } and bridge ${bridges// /, }."
 fi
 
 SSH_ORIGINAL_COMMAND=ping "$runner" >/dev/null || fail "the runner did not start"
@@ -366,7 +446,7 @@ func NewServer(c Client, pool, version string) *mcp.Server {
 		Name: "container_exec",
 		Description: "Run a shell command as root inside an LXC container on the Proxmox VE cluster, and get its output and exit status. " +
 			"Only running, unprivileged containers in the " + pool + " pool qualify: create containers with pool=" + pool +
-			" and unprivileged=1 to use this. The command runs with /bin/sh -c, without a terminal or input, so use " +
+			" and unprivileged=1 to use this (Proxmox refuses crew's API token a container outside that pool, with a 403). The command runs with /bin/sh -c, without a terminal or input, so use " +
 			"non-interactive forms (apt-get -y, DEBIAN_FRONTEND=noninteractive). A command may run for up to 570 seconds; " +
 			"start longer work in the background (nohup ... > /root/job.log 2>&1 &) and read its log in later calls. " +
 			"Output is cut to its last 64 KiB.",

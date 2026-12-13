@@ -129,13 +129,14 @@ export function hueFor(name: string): string {
 // ---- toasts ----------------------------------------------------------------
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-let toastBox: { el: HTMLElement; text: HTMLElement } | undefined;
+let toastBox: { el: HTMLElement; text: HTMLElement; card: HTMLElement } | undefined;
 
-function toastParts(): { el: HTMLElement; text: HTMLElement } {
+function toastParts(): { el: HTMLElement; text: HTMLElement; card: HTMLElement } {
   if (!toastBox) {
     const text = h("span", { class: "app-toast-text" });
-    const el = h("div", { id: "app-toast", class: "app-toast", role: "status" }, h("div", { class: "app-toast-clip" }, h("div", { class: "app-toast-card" }, text)));
-    toastBox = { el, text };
+    const card = h("div", { class: "app-toast-card", inert: true }, text);
+    const el = h("div", { id: "app-toast", class: "app-toast", role: "status" }, h("div", { class: "app-toast-clip" }, card));
+    toastBox = { el, text, card };
   }
   return toastBox;
 }
@@ -154,15 +155,23 @@ export function toastArea(): HTMLElement {
  * never takes focus; screen readers announce it (role "status").
  */
 export function toast(text: string, tone: "info" | "good" | "bad" = "info", ms = 3500): void {
-  const { el, text: textEl } = toastParts();
+  const { el, text: textEl, card } = toastParts();
   if (!el.isConnected) {
     // No shell yet (or none at all): the message still gets announced.
     document.body.appendChild(el);
   }
+  card.inert = false;
   el.className = `app-toast show tone-${tone}`;
   textEl.textContent = text;
+  // A replacement starts with its summary, even if the last notice was scrolled.
+  card.scrollTop = 0;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), tone === "bad" ? Math.max(ms, 7000) : ms);
+  toastTimer = setTimeout(() => {
+    // A scrolling div can receive Tab focus. Disable it as soon as dismissal
+    // starts, while the card can still animate out and the status region stays.
+    card.inert = true;
+    el.classList.remove("show");
+  }, tone === "bad" ? Math.max(ms, 7000) : ms);
 }
 
 // ---- dialogs ---------------------------------------------------------------

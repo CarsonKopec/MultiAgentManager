@@ -207,7 +207,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew models [backend…] [--refresh] [--team f] [--json]` | The models each backend offers on this machine, with context, prices and the roles each suits; see [Choosing models](#choosing-models) |
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
-| `crew mcp [server…] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …) and list every tool with its policy |
+| `crew mcp [server…] [--team team.yaml \| --global] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …), its own and those for every project, and list every tool with its policy; `--global` lists the servers for every project |
 | `crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]`, `crew proxmox check\|exec\|key\|mcp` | Let agents run commands inside unprivileged containers in crew's pool on a Proxmox VE cluster; see [Commands inside crew's containers](#commands-inside-crews-containers) |
 | `crew api` | JSON-lines API on stdin/stdout for editor integrations (used by the VS Code extension) |
 
@@ -428,6 +428,32 @@ Run `crew mcp` to connect and list every tool with its policy (`run`, `ask` or `
       CF-Access-Client-Secret: ${CF_ACCESS_CLIENT_SECRET}
 ```
 
+### Servers for every project
+
+Servers you want in every project, such as Proxmox, go once in crew's settings folder instead of in each team file: `global.yaml` (`%APPDATA%\crew` on Windows, `~/.config/crew` on Linux, `~/Library/Application Support/crew` on macOS), under the same `mcp_servers` key and with the same settings and policy. In the app, open any project's **Team settings**, **Tools**, then **Edit servers for every project…**; the page adds, changes and removes them like a team's own, and shows the keys they read.
+
+```yaml
+# global.yaml
+mcp_servers:
+  proxmox:
+    command: docker
+    args: [run, -i, --rm, ...]
+    agents: [supervisor]       # names or roles, in any project's team
+  proxmox-exec:
+    command: crew
+    args: [proxmox, mcp]
+    env: {PROXMOX_HOST: pve01}
+    allow: ["*"]
+    timeout_seconds: 600
+```
+
+- **Every team gets them** when a run, session or scheduled job starts, as if they were in its file. A team's own server of the same name replaces the global one.
+- **A project goes without one** with `skip_global_mcp_servers: [proxmox]` in its team file (`["*"]` for all of them), or with **Skip here** in its Tools, which lists the servers for every project and whether the team uses each.
+- **`data_policy: local_only`** teams get only servers marked `local: true` on a loopback or approved local URL.
+- **Context.** Every tool costs context in each turn of each agent that may use it, in every project. Give large servers only to the agents that need them with `agents:` (roles such as `supervisor` work in any team).
+- **Checks.** `crew mcp --global` lists their tools, `crew mcp` and `crew config` show them in a team (`crew config` marks them `global.yaml`), and a `global.yaml` with problems stops runs from starting until it is fixed, rather than running without its servers.
+- **A crew server** has a `global.yaml` of its own, for the runs on it; the app edits the server's when it shows the server.
+
 ## Proxmox VE
 
 Agents can read a Proxmox VE cluster and, with your approval, manage it through [ry-ops/proxmox-mcp-server](https://github.com/ry-ops/proxmox-mcp-server), an MCP server that crew runs in Docker. Add it to a team from team settings (**Tools**, **Add Proxmox…**), or start a team that reports on a cluster with `crew init --preset proxmox`.
@@ -498,7 +524,7 @@ Try it with `crew proxmox exec pve01 <CTID> -- ping -c 4 google.com`.
 
 Proxmox lets the token make a container only when the request names the pool, so agents create containers with `pool=crew` (and `unprivileged=1`, which the runner requires); the tool's description tells them so.
 
-**Give agents the tool.** In the team's settings, **Tools**, **Add Proxmox commands…** asks for the node and whether commands wait for you. It writes:
+**Give agents the tool.** In the team's settings, **Tools**, **Add Proxmox commands…** asks for the node and whether commands wait for you; to give it to every project at once, use the same button on the page of [servers for every project](#servers-for-every-project). It writes:
 
 ```yaml
 mcp_servers:

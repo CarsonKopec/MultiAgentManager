@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
 import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, globalSkipList, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -494,6 +494,36 @@ class TeamPanel {
   }
 
   /** Writes changes; the page shows the result or why it was refused. */
+  /**
+   * Opens the MCP servers for every project (crew's global.yaml) in an
+   * editor, starting the file when there is none. The crew app has a page
+   * for them.
+   */
+  private async openGlobal(): Promise<void> {
+    const p = this.info?.global?.path;
+    if (!p) {
+      return;
+    }
+    const uri = vscode.Uri.file(p);
+    if (!this.info?.global?.exists) {
+      const start = [
+        "# MCP servers every project's team can use, as in a team file's mcp_servers.",
+        "# A team's own server of the same name replaces one of these, and a team",
+        "# leaves some or all out with skip_global_mcp_servers: [name] (or [*]).",
+        "#",
+        "# mcp_servers:",
+        "#   proxmox-exec:",
+        "#     command: crew",
+        "#     args: [proxmox, mcp]",
+        "#     env: {PROXMOX_HOST: pve.lan}",
+        "",
+      ].join("\n");
+      await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(p)));
+      await vscode.workspace.fs.writeFile(uri, Buffer.from(start, "utf8"));
+    }
+    await vscode.window.showTextDocument(uri);
+  }
+
   private async save(changes: TeamChange[], hash: string, done: string): Promise<boolean> {
     this.saving = true;
     try {
@@ -575,6 +605,17 @@ class TeamPanel {
           await this.listTools(m.arg);
         }
         return;
+      case "globalTools":
+        await this.openGlobal();
+        return;
+      case "skipGlobal":
+      case "useGlobal": {
+        const name = m.arg ?? "";
+        const skip = m.cmd === "skipGlobal";
+        const list = globalSkipList(this.info?.team?.skip_global_mcp_servers, Object.keys(this.info?.global?.servers ?? {}), name, skip);
+        await this.save([...(m.changes ?? []), { path: ["skip_global_mcp_servers"], value: list }], m.hash ?? "", skip ? `${name} is skipped in this project` : `This project uses ${name} again`);
+        return;
+      }
       case "open":
         if (this.info) {
           await vscode.window.showTextDocument(vscode.Uri.file(this.info.path));

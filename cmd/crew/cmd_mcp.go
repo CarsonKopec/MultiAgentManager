@@ -22,18 +22,33 @@ import (
 func cmdMCP(args []string) error {
 	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	team := fs.String("team", "", "")
+	global := fs.Bool("global", false, "")
 	asJSON := fs.Bool("json", false, "")
 	rest, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
 	path := *team
-	if path == "" {
-		path = defaultTeamFile()
-	}
-	t, err := config.Load(path)
-	if err != nil {
-		return err
+	var t *config.Team
+	if *global {
+		// The servers for every project, as a team would get them.
+		if path != "" {
+			return usageErr("crew mcp takes --team or --global, not both")
+		}
+		g, err := loadGlobal()
+		if err != nil {
+			return err
+		}
+		path = g.Path
+		t = &config.Team{MCPServers: g.MCPServers}
+	} else {
+		if path == "" {
+			path = defaultTeamFile()
+		}
+		// The team's own servers and those for every project it uses.
+		if t, err = loadTeam(path, nil); err != nil {
+			return err
+		}
 	}
 	selected := map[string]*config.MCPServer{}
 	for name, s := range t.MCPServers {

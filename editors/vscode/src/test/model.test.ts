@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MCP_SERVER_NAME, NO_LIMIT, PROXMOX_IMAGE, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, splitCommand, tlsFingerprint } from "../model";
+import { MCP_SERVER_NAME, NO_LIMIT, PROXMOX_IMAGE, agentStateLabel, extendChoices, limitOf, matchFiles, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, splitCommand, tlsFingerprint, globalSkipList } from "../model";
 
 test("server templates reference credentials by name only", () => {
   const jenkins = serverTemplate("jenkins", "https://ci.example.org/mcp-server/mcp");
@@ -146,4 +146,15 @@ test("extending offers more of each limit the run has, or no limit", () => {
   assert.deepEqual(extendChoices({ max_total_turns: NO_LIMIT, max_run_minutes: NO_LIMIT, max_review_revisions: NO_LIMIT }), []);
   assert.equal(limitOf({ max_total_turns: NO_LIMIT }, "max_total_turns"), 0);
   assert.equal(limitOf(undefined, "max_total_turns"), 0);
+});
+
+test("skipping a server for every project, and using it again", () => {
+  const all = ["github", "notes", "proxmox"];
+  assert.deepEqual(globalSkipList(undefined, all, "proxmox", true), ["proxmox"]);
+  assert.deepEqual(globalSkipList(["notes"], all, "github", true), ["github", "notes"]);
+  assert.deepEqual(globalSkipList(["notes", "proxmox"], all, "notes", false), ["proxmox"]);
+  assert.equal(globalSkipList(["notes"], all, "notes", false), null, "an empty list leaves the team file");
+  assert.deepEqual(globalSkipList(["proxmox", "proxmox"], all, "github", true), ["github", "proxmox"]);
+  // "*" skips all: using one again names the others.
+  assert.deepEqual(globalSkipList(["*"], all, "proxmox", false), ["github", "notes"]);
 });

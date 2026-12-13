@@ -640,7 +640,11 @@
           src.textContent = "Listing this machine's models…";
         }
       }
-      if (cmd.dataset.cmd === "addServer" || cmd.dataset.cmd === "addAgent") {
+      if (cmd.dataset.cmd === "globalTools" && dirty.size > 0) {
+        showBanner(`Save or discard your ${dirty.size} unsaved change${dirty.size === 1 ? "" : "s"} first.`, "warn");
+        return;
+      }
+      if (cmd.dataset.cmd === "addServer" || cmd.dataset.cmd === "addAgent" || cmd.dataset.cmd === "skipGlobal" || cmd.dataset.cmd === "useGlobal") {
         // Unsaved edits are saved together with the new server or agent.
         const changes = collect();
         if (changes) {

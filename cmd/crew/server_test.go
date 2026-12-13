@@ -182,7 +182,7 @@ func TestServerReachesALinkedComputer(t *testing.T) {
 func TestLinkedComputerRefusesSettings(t *testing.T) {
 	serverEnv(t)
 	handle := linkHandler(newAPIServer(nil))
-	for _, m := range []string{"set_key", "delete_key", "set_team", "delete_run", "add_project"} {
+	for _, m := range []string{"set_key", "delete_key", "set_team", "set_global_tools", "delete_run", "add_project"} {
 		if _, err := handle(m, json.RawMessage(`{}`)); err == nil || !strings.Contains(err.Error(), "may not") {
 			t.Errorf("%s: %v", m, err)
 		}

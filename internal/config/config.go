@@ -112,6 +112,9 @@ type Team struct {
 	// MCPServers are external MCP servers (GitHub, Jenkins, ...) whose tools
 	// agents may call through crew's policy.
 	MCPServers map[string]*MCPServer `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
+	// SkipGlobalMCP names servers for every project (crew's global.yaml)
+	// that this team does without; "*" skips them all.
+	SkipGlobalMCP []string `yaml:"skip_global_mcp_servers,omitempty" json:"skip_global_mcp_servers,omitempty"`
 	// Automations are named recurring jobs started by `crew automate`.
 	Automations map[string]*Automation `yaml:"automations,omitempty" json:"automations,omitempty"`
 
@@ -119,6 +122,9 @@ type Team struct {
 	AgentOrder []string `yaml:"-" json:"agent_order"`
 	// Sources records where each effective value came from.
 	Sources map[string]string `yaml:"-" json:"sources,omitempty"`
+
+	// global: these are the servers for every project, not a team's.
+	global bool
 }
 
 type Agent struct {
@@ -899,6 +905,7 @@ func (t *Team) Validate() error {
 		add("inference.max_concurrent_requests_per_ollama_endpoint must be at least 1")
 	}
 	t.validateMCP(add)
+	t.validateSkipGlobal(add)
 
 	if t.DataPolicy == PolicyLocalOnly {
 		for _, name := range t.AgentOrder {
@@ -1105,6 +1112,9 @@ func (t *Team) Effective() string {
 	var b strings.Builder
 	line := func(key string, val any) {
 		src := t.Sources[key]
+		if src == "" {
+			src = t.globalSource(key)
+		}
 		if src == "" {
 			src = "file"
 		}

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, applyCard, chatText, ciCard, composerData, envSection, esc, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
+import { COMPOSER, applyCard, chatText, ciCard, composerData, envSection, esc, globalToolsPage, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
 import { AgentEvent, Message, Snapshot, Task, TeamInfo, agentChanges, isSession, requestTasks, sessionBusy, sessionLead, sessionRequests, teamSupervisors, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
@@ -665,4 +665,63 @@ test("a team's supervisors, in the file's order", () => {
   const agents = { b: { role: "supervisor", backend: "mock" }, w: { role: "worker", backend: "mock" }, a: { role: "supervisor", backend: "mock", permissions: "plan" }, r: { role: "reviewer", backend: "mock" } };
   assert.deepEqual(teamSupervisors({ agents, agent_order: ["b", "w", "a", "r"] } as unknown as TeamInfo["team"]), ["b", "a"]);
   assert.deepEqual(teamSupervisors(undefined), []);
+});
+
+test("a team's Tools list the servers for every project, and which it skips", () => {
+  const info = teamInfo();
+  info.team!.mcp_servers = { github: { command: "github-mcp-server" } };
+  info.team!.skip_global_mcp_servers = ["notes"];
+  info.global = {
+    path: "/home/me/.config/crew/global.yaml",
+    exists: true,
+    servers: {
+      "proxmox-exec": { command: "crew", args: ["proxmox", "mcp"], agents: ["supervisor"] },
+      github: { url: "https://api.githubcopilot.com/mcp/" },
+      notes: { command: "notes-mcp" },
+    },
+    unused: { github: "this team has its own github server", notes: "skipped in this team (skip_global_mcp_servers)" },
+  };
+  const html = teamPage(info);
+  const tools = html.slice(html.indexOf('id="tools"'), html.indexOf('id="env"'));
+  assert.match(tools, /From every project <span class="count">3<\/span>/);
+  assert.match(tools, /data-cmd="globalTools"[^>]*>Edit servers for every project…/);
+  const row = (n: string) => tools.slice(tools.indexOf(`data-global-server="${n}"`), tools.indexOf("</div>\n  </div>", tools.indexOf(`data-global-server="${n}"`)));
+  assert.match(row("proxmox-exec"), /Used here, by supervisor/);
+  assert.match(row("proxmox-exec"), /data-cmd="skipGlobal" data-arg="proxmox-exec"/);
+  assert.match(row("notes"), /skipped in this team/);
+  assert.match(row("notes"), /data-cmd="useGlobal" data-arg="notes"/);
+  assert.match(row("github"), /its own github server/);
+  assert.doesNotMatch(row("github"), /data-cmd=/, "a server the team replaces has nothing to toggle");
+  // Only the team's own servers are cards it can edit.
+  assert.ok(tools.includes('data-server="github"') && !tools.includes('data-server="notes"'));
+
+  info.global = { path: "/g.yaml", exists: false, servers: {} };
+  assert.match(teamPage(info), /data-cmd="globalTools"[^>]*>Add servers for every project…/);
+  info.global = { path: "/g.yaml", exists: true, servers: {}, problem: "the MCP servers for every project (/g.yaml) have <problems>" };
+  assert.match(teamPage(info), /tone-warn">the MCP servers for every project \(\/g\.yaml\) have &lt;problems&gt;/);
+});
+
+test("the page of servers for every project edits global.yaml's servers", () => {
+  const html = globalToolsPage({
+    path: "/home/me/.config/crew/global.yaml",
+    exists: true,
+    hash: "h",
+    valid: true,
+    choices: teamInfo().choices,
+    team: { mcp_servers: { "proxmox-exec": { command: "crew", args: ["proxmox", "mcp"], env: { PROXMOX_HOST: "pve01" } } } } as unknown as TeamInfo["team"],
+    env: { keychain: "Windows Credential Manager", keys: [{ name: "PROXMOX_API_TOKEN", team: "needed by the proxmox MCP server (every project)" }] } as unknown as TeamInfo["env"],
+  });
+  assert.match(html, /<h1>Servers for every project<\/h1>/);
+  assert.match(html, /data-cmd="open"[^>]*>Open global\.yaml/);
+  assert.match(html, /<h2>Servers for every project <span class="count">1<\/span>/);
+  assert.match(html, /data-server="proxmox-exec" data-path="\[&quot;mcp_servers&quot;,&quot;proxmox-exec&quot;\]"/);
+  assert.match(html, /title="Remove this server from crew&#39;s servers for every project"|title="Remove this server from crew's servers for every project"/);
+  assert.match(html, /in any project's team|in any project&#39;s team/);
+  assert.match(html, /data-cmd="addServer" data-arg="proxmox-exec"/);
+  assert.doesNotMatch(html, /From every project/);
+  assert.match(html, /These servers read|The keys and tokens these servers read/);
+  assert.match(html, /PROXMOX_API_TOKEN/);
+  const broken = globalToolsPage({ path: "/g.yaml", exists: true, valid: false, problems: ["mcp_servers.Bad: server names…"], choices: teamInfo().choices, team: { mcp_servers: {} } as unknown as TeamInfo["team"] });
+  assert.match(broken, /Problems in global\.yaml/);
+  assert.match(broken, /runs do not start until they are fixed/);
 });

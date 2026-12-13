@@ -98,6 +98,11 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,15}$" },
       "additionalProperties": { "$ref": "#/$defs/mcp_server" }
     },
+    "skip_global_mcp_servers": {
+      "type": "array",
+      "description": "Servers for every project (crew's global.yaml) this team does without; * skips them all. A team's own server of the same name replaces the global one anyway.",
+      "items": { "type": "string", "pattern": "^(\\*|[a-z][a-z0-9-]{0,15})$" }
+    },
     "automations": {
       "type": "object",
       "description": "Recurring jobs. `crew automate once|watch` starts one run per job when it is due, and never more than one unfinished run per job.",

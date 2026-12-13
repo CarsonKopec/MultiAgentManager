@@ -36,6 +36,9 @@ type teamInfo struct {
 	// from and the keys saved in crew: names and where each value comes
 	// from, never a value.
 	Env *keyListResult `json:"env,omitempty"`
+	// Global lists the MCP servers for every project, and which of them the
+	// team goes without.
+	Global *globalUse `json:"global,omitempty"`
 }
 
 type teamParams struct {
@@ -90,6 +93,7 @@ func readTeam(path string) (*teamInfo, error) {
 	}
 	if team != nil {
 		info.Env = teamEnv(team, path)
+		info.Global = globalFor(team)
 	}
 	// The model lists already known, so the page opens at once; the editor
 	// asks for fresh ones with the models method.

@@ -418,6 +418,8 @@ export interface Team {
   inference: Record<string, unknown>;
   publish: Record<string, unknown>;
   mcp_servers?: Record<string, MCPServer> | null;
+  /** Servers for every project this team does without; "*" for all of them. */
+  skip_global_mcp_servers?: string[] | null;
   agent_order: string[] | null;
   /** Where each value came from: "file:<path>", "default", "env:<VAR>". */
   sources?: Record<string, string>;
@@ -488,6 +490,36 @@ export interface TeamInfo {
   choices: TeamChoices;
   /** The variables the team reads keys and tokens from (names and states, never values). */
   env?: KeyList | null;
+  /** The MCP servers for every project (crew's global.yaml); on a team's page only. */
+  global?: GlobalUse | null;
+}
+
+/** The MCP servers every project's team gets, and which of them a team goes without. */
+export interface GlobalUse {
+  path: string;
+  exists: boolean;
+  servers: Record<string, MCPServer>;
+  /** Why the team goes without a server; a server it uses is absent. */
+  unused?: Record<string, string> | null;
+  problem?: string;
+}
+
+/**
+ * The team's skip_global_mcp_servers after it skips a server for every
+ * project, or uses it again: null when it skips none.
+ */
+export function globalSkipList(current: string[] | null | undefined, all: string[], name: string, skip: boolean): string[] | null {
+  let list = [...(current ?? [])];
+  if (list.includes("*")) {
+    // "*" becomes every server by name, so one can be used again.
+    list = [...all];
+  }
+  list = list.filter((n) => n !== name && n !== "*");
+  if (skip) {
+    list.push(name);
+  }
+  list = [...new Set(list)].sort();
+  return list.length ? list : null;
 }
 
 // ---- limits -------------------------------------------------------------------

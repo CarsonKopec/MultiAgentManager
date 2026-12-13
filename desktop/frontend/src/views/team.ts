@@ -1,10 +1,12 @@
 // A repository's team settings: the VS Code extension's team page (html.ts
 // teamPage and team.js) in a frame, saved through crew api set_team. Values
 // of environment variables are typed into the app's own password box and go
-// to crew api set_key; the page only ever sees names.
+// to crew api set_key; the page only ever sees names. With file GLOBAL_TOOLS
+// it is the page of the MCP servers for every project (crew api
+// global_tools and set_global_tools), reached from a project's Tools.
 
-import { SAVE_BAR, envSection, modelCatalogHtml, teamPage } from "../../../../editors/vscode/src/html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
+import { SAVE_BAR, envSection, globalToolsPage, modelCatalogHtml, teamPage } from "../../../../editors/vscode/src/html";
+import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, globalSkipList, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
@@ -13,6 +15,9 @@ import { baseName } from "../paths";
 import { choose, confirm, guard, h, icon, prompt, showOutput, toast } from "../ui";
 import { pickPreset } from "./project";
 
+/** The team route's file for the page of the MCP servers for every project. */
+export const GLOBAL_TOOLS = "crew:global-tools";
+
 export class TeamView implements View {
   private frame?: PageFrame;
   private info?: TeamInfo;
@@ -20,6 +25,8 @@ export class TeamView implements View {
   private poll?: ReturnType<typeof setInterval>;
   private pendingJump?: string;
   private modelsAsked = false;
+  /** The page of the servers for every project, not a team's. */
+  private readonly global: boolean;
 
   constructor(
     private readonly ctx: Ctx,
@@ -28,10 +35,20 @@ export class TeamView implements View {
     section = "",
   ) {
     this.pendingJump = section || undefined;
+    this.global = file === GLOBAL_TOOLS;
   }
 
   crumbs(): Crumb[] {
-    return [{ label: baseName(this.repo), title: this.repo, route: { view: "project", repo: this.repo } }, { label: "Team settings", title: this.info?.path }];
+    const project: Crumb = { label: baseName(this.repo), title: this.repo, route: { view: "project", repo: this.repo } };
+    if (this.global) {
+      return [project, { label: "Team settings", route: { view: "team", repo: this.repo } }, { label: "Servers for every project", title: this.info?.path }];
+    }
+    return [project, { label: "Team settings", title: this.info?.path }];
+  }
+
+  /** Reads the page's settings: the team file, or the servers for every project. */
+  private read(): Promise<TeamInfo> {
+    return this.global ? this.ctx.client.request<TeamInfo>("global_tools") : this.ctx.client.team(this.repo, this.file);
   }
 
   actions(): Node[] {
@@ -58,7 +75,7 @@ export class TeamView implements View {
       return;
     }
     try {
-      const fresh = await this.ctx.client.team(this.repo, this.file);
+      const fresh = await this.read();
       if (fresh.hash !== this.info.hash || fresh.exists !== this.info.exists) {
         this.frame?.post({ type: "changed" });
       }
@@ -69,13 +86,13 @@ export class TeamView implements View {
 
   private async load(keepBanner = false): Promise<void> {
     try {
-      this.info = await this.ctx.client.team(this.repo, this.file);
-      if (this.info.exists) {
+      this.info = await this.read();
+      if (this.info.exists && !this.global) {
         this.file = this.info.path;
       }
       this.post(keepBanner);
       this.ctx.refreshBar();
-      if (!this.modelsAsked) {
+      if (!this.modelsAsked && !this.global) {
         this.modelsAsked = true;
         void this.loadModels(false);
       }
@@ -106,14 +123,19 @@ export class TeamView implements View {
     if (!this.info) {
       return;
     }
-    this.frame?.post({ type: "render", html: teamPage(this.info), hash: this.info.hash ?? "", choices: this.info.choices, keepBanner });
+    const html = this.global ? globalToolsPage(this.info) : teamPage(this.info);
+    this.frame?.post({ type: "render", html, hash: this.info.hash ?? "", choices: this.info.choices, keepBanner });
   }
 
   private async save(changes: TeamChange[], hash: string, done: string): Promise<boolean> {
     this.saving = true;
     try {
-      this.info = await this.ctx.client.setTeam(this.repo, changes, hash, this.file);
-      this.file = this.info.path;
+      if (this.global) {
+        this.info = await this.ctx.client.request<TeamInfo>("set_global_tools", { changes, if_hash: hash });
+      } else {
+        this.info = await this.ctx.client.setTeam(this.repo, changes, hash, this.file);
+        this.file = this.info.path;
+      }
       this.post();
       this.frame?.post({ type: "saved", text: done });
       return true;
@@ -127,7 +149,7 @@ export class TeamView implements View {
   }
 
   private async listTools(server: string): Promise<void> {
-    const args = ["mcp", ...(this.info?.path ? ["--team", this.info.path] : []), server];
+    const args = this.global ? ["mcp", "--global", server] : ["mcp", ...(this.info?.path ? ["--team", this.info.path] : []), server];
     toast(`Connecting to ${server}…`);
     const res = await app().RunCrew(args, this.repo);
     await showOutput(
@@ -209,6 +231,18 @@ export class TeamView implements View {
           await this.listTools(String(m.arg));
         }
         return;
+      case "globalTools":
+        this.ctx.nav({ view: "team", repo: this.repo, file: GLOBAL_TOOLS });
+        return;
+      case "skipGlobal":
+      case "useGlobal": {
+        const name = String(m.arg ?? "");
+        const all = Object.keys(this.info?.global?.servers ?? {});
+        const skip = m.cmd === "skipGlobal";
+        const list = globalSkipList(this.info?.team?.skip_global_mcp_servers, all, name, skip);
+        await this.save([...changes, { path: ["skip_global_mcp_servers"], value: list }], hash, skip ? `${name} is skipped in this project` : `This project uses ${name} again`);
+        return;
+      }
       case "open":
         if (this.info?.exists) {
           await app().OpenFile(this.info.path, 1);
@@ -319,11 +353,13 @@ export class TeamView implements View {
 
   /** Redraws the Environment section alone, so unsaved edits on the page stay. */
   private async refreshEnv(): Promise<void> {
-    const env = await this.ctx.client.request<KeyList>("keys", { repo: this.repo, team: this.info?.path || this.file });
+    const env = this.global
+      ? ((await this.read()).env ?? null)
+      : await this.ctx.client.request<KeyList>("keys", { repo: this.repo, team: this.info?.path || this.file });
     if (this.info) {
       this.info.env = env;
     }
-    this.frame?.post({ type: "env", html: envSection(env), set: envSetNames(env) });
+    this.frame?.post({ type: "env", html: envSection(env, this.global), set: envSetNames(env) });
   }
 
   /** Says which keys a new server needs, by name only, and offers to save the missing ones. */

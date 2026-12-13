@@ -155,6 +155,12 @@ func cmdDoctor(args []string) error {
 			}
 			return &exitErr{code: exitUsage}
 		}
+		if err := addGlobal(loaded); err != nil {
+			if !*asJSON {
+				fmt.Printf("✗ configuration\n%v\n\n", err)
+			}
+			return &exitErr{code: exitUsage}
+		}
 		t = loaded
 	}
 	state, done := doctorState()

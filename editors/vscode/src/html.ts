@@ -1057,7 +1057,7 @@ function mapOf(value: unknown): Record<string, string> {
 
 // ---- MCP servers -------------------------------------------------------------------
 
-function serverFields(name: string, s: MCPServer): Field[] {
+function serverFields(name: string, s: MCPServer, global = false): Field[] {
   const p = (...k: string[]) => ["mcp_servers", name, ...k];
   const http: Field[] = [
     { path: p("url"), label: "URL", kind: "text", required: true, placeholder: "https://jenkins.example.com/mcp-server/mcp", help: "The server's streamable HTTP endpoint. No credentials in the URL." },
@@ -1072,7 +1072,15 @@ function serverFields(name: string, s: MCPServer): Field[] {
   ];
   return [
     ...(s.url ? http : stdio),
-    { path: p("agents"), label: "Agents", kind: "list", placeholder: "every agent", help: "Agent names or roles that may use the server, one per line. Empty means every agent." },
+    {
+      path: p("agents"),
+      label: "Agents",
+      kind: "list",
+      placeholder: "every agent",
+      help: global
+        ? "Agent names or roles, in any project's team, that may use the server, one per line. Empty means every agent. Every tool costs context in each turn of the agents that may use it, so give large servers only to the agents that need them, such as supervisor."
+        : "Agent names or roles that may use the server, one per line. Empty means every agent.",
+    },
     { path: p("allow"), label: "Allow", kind: "list", placeholder: "get*", help: "Tool-name globs that run without asking." },
     { path: p("approve"), label: "Approve", kind: "list", placeholder: "merge_*", help: "Tools that always wait for your approval." },
     { path: p("deny"), label: "Deny", kind: "list", help: "Tools hidden from agents." },
@@ -1094,27 +1102,64 @@ function refStates(refs: string[], env: KeyList | null | undefined): string {
     .join(", ");
 }
 
-function serverCard(name: string, s: MCPServer, team: Team, info: TeamInfo): string {
+function serverTarget(s: MCPServer): string {
+  return s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
+}
+
+function serverCard(name: string, s: MCPServer, team: Team, info: TeamInfo, global = false): string {
   const kind = s.url ? "http" : "stdio";
-  const target = s.url || [s.command, ...(s.args ?? [])].filter(Boolean).join(" ");
+  const target = serverTarget(s);
   const refs = serverEnvRefs(s);
+  const file = global ? "crew's servers for every project" : "the team file";
   return `<div class="agent-card server-card removable" data-server="${esc(name)}" data-path="${esc(JSON.stringify(["mcp_servers", name]))}">
     <div class="agent-head"><span class="avatar server">⚙</span><b>${esc(name)}</b><span class="pill small tone-none">${kind}</span><span class="grow"></span>
       <button class="btn ghost small" data-cmd="listTools" data-arg="${esc(name)}" title="Connect and list the server's tools with their policy (crew mcp)">List tools</button>
-      <button class="btn danger small" data-remove title="Remove this server from the team file">Remove</button></div>
+      <button class="btn danger small" data-remove title="Remove this server from ${esc(file)}">Remove</button></div>
     <p class="muted small target" title="${esc(target)}">${esc(target)}</p>
     ${refs.length ? `<p class="muted small">Reads ${refStates(refs, info.env)}. Set their values under <button type="button" class="linkbtn" data-jump="env">Environment</button>.</p>` : ""}
-    <p class="removed-note">Removed from the team file when you save.</p>
-    <div class="server-fields">${serverFields(name, s)
+    <p class="removed-note">Removed from ${esc(file)} when you save.</p>
+    <div class="server-fields">${serverFields(name, s, global)
       .map((f) => fieldHtml(f, team, info))
       .join("\n")}</div>
   </div>`;
 }
 
-function toolsSection(team: Team, info: TeamInfo): string {
+/** On a team's page: the servers for every project, and whether this team uses each. */
+function globalServersHtml(team: Team, info: TeamInfo): string {
+  const g = info.global;
+  if (!g) {
+    return "";
+  }
+  const names = Object.keys(g.servers ?? {}).sort();
+  const edit = button(names.length ? "Edit servers for every project…" : "Add servers for every project…", "globalTools", { kind: "ghost", small: true });
+  const intro = `<p class="muted small">Servers kept once in crew's settings, which every project's team gets, unless it has its own server of the same name or skips them here. ${edit}</p>`;
+  if (g.problem) {
+    return `<h3 id="global-tools">From every project</h3>${intro}<p class="small tone-warn">${esc(g.problem)}</p>`;
+  }
+  if (!names.length) {
+    return `<h3 id="global-tools">From every project <span class="count">0</span></h3>${intro}`;
+  }
+  const skipped = team.skip_global_mcp_servers ?? [];
+  const rows = names.map((n) => {
+    const s = g.servers[n] ?? {};
+    const why = g.unused?.[n] ?? "";
+    const isSkipped = skipped.includes(n) || skipped.includes("*");
+    const state = why ? why : s.agents?.length ? `Used here, by ${s.agents.join(", ")}` : "Used here";
+    const act = why ? (isSkipped ? button("Use here", "useGlobal", { arg: n, kind: "ghost", small: true }) : "") : button("Skip here", "skipGlobal", { arg: n, kind: "ghost", small: true });
+    return `<div class="env-row tone-${why ? "none" : "good"}" data-global-server="${esc(n)}">
+    <span class="env-sym" aria-hidden="true">${why ? "–" : "✓"}</span>
+    <div class="env-name"><code>${esc(n)}</code><span class="muted small" title="${esc(serverTarget(s))}">${esc(serverTarget(s))}</span></div>
+    <span class="env-state">${esc(state)}</span>
+    <div class="env-actions">${act}</div>
+  </div>`;
+  });
+  return `<h3 id="global-tools">From every project <span class="count">${names.length}</span></h3>${intro}<div class="env-list">${rows.join("\n")}</div>`;
+}
+
+function toolsSection(team: Team, info: TeamInfo, global = false): string {
   const servers = team.mcp_servers ?? {};
   const names = Object.keys(servers).sort();
-  const cards = names.map((n) => serverCard(n, servers[n] ?? {}, team, info));
+  const cards = names.map((n) => serverCard(n, servers[n] ?? {}, team, info, global));
   const add = [
     button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }),
     button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }),
@@ -1122,11 +1167,31 @@ function toolsSection(team: Team, info: TeamInfo): string {
     button("Add Proxmox commands…", "addServer", { arg: "proxmox-exec", kind: "secondary" }),
     button("Add another server…", "addServer", { arg: "other", kind: "ghost" }),
   ];
-  return `<section class="card settings" id="tools"><h2>Tools (MCP servers) <span class="count">${names.length}</span></h2>
-  <p class="muted small">Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>; they never go in the file.</p>
+  const intro = global
+    ? `Every project's team gets these servers, unless it has its own server of the same name or skips them on its Tools. Agents use their tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>.`
+    : `Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>; they never go in the file.`;
+  return `<section class="card settings" id="tools"><h2>${global ? "Servers for every project" : "Tools (MCP servers)"} <span class="count">${names.length}</span></h2>
+  <p class="muted small">${intro}</p>
   <div class="toolbar">${add.join("")}</div>
   ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, GitHub for issues, pull requests and Actions, or Proxmox for your VMs and containers.</p>`}
+  ${global ? "" : globalServersHtml(team, info)}
 </section>`;
+}
+
+/** The page of the MCP servers for every project (crew's global.yaml). */
+export function globalToolsPage(info: TeamInfo): string {
+  const head = `<header class="hero">
+  <div class="hero-top"><span class="pill tone-${info.valid ? "good" : "bad"}">${info.valid ? "valid" : "has problems"}</span><span class="grow"></span>
+    ${info.exists ? button("Open global.yaml", "open", { kind: "ghost" }) : ""}${button("Reload", "reload", { kind: "ghost" })}</div>
+  <h1>Servers for every project</h1>
+  <div class="meta"><span><code>${esc(info.path)}</code></span></div>
+  <p class="muted">MCP servers set up once for this computer. Runs you start after saving get them, in every project. A project leaves one out from its own Team settings, Tools.</p>
+</header>`;
+  const problems = info.problems?.length
+    ? `<section class="card problems"><h2>Problems in global.yaml</h2><ul>${info.problems.map((p) => `<li>${esc(p)}</li>`).join("")}</ul><p class="muted small">Fix them here or in the file. Saving is refused while the result is invalid, and runs do not start until they are fixed.</p></section>`
+    : "";
+  const team = info.team ?? ({ mcp_servers: {} } as unknown as Team);
+  return `${head}\n${problems}\n${toolsSection(team, info, true)}\n${envSection(info.env, true)}`;
 }
 
 /**
@@ -1136,14 +1201,17 @@ function toolsSection(team: Team, info: TeamInfo): string {
  * Hosts replace it on its own (a "env" message) after a key changes, so
  * unsaved edits elsewhere on the page stay.
  */
-export function envSection(env: KeyList | null | undefined): string {
+export function envSection(env: KeyList | null | undefined, global = false): string {
   const keychain = env?.keychain || "the system keychain";
   const rows = keyOrder((env?.keys ?? []).filter((k) => k.team || k.saved));
   const list = rows.length
     ? `<div class="env-list">${rows.map((k) => envRow(k, keychain)).join("\n")}</div>`
-    : `<p class="muted">The team reads no keys or tokens yet. Add a variable here, then reference it as <code>\${NAME}</code> in a server's settings.</p>`;
+    : `<p class="muted">${global ? "These servers read" : "The team reads"} no keys or tokens yet. Add a variable here, then reference it as <code>\${NAME}</code> in a server's settings.</p>`;
+  const about = global
+    ? `The keys and tokens these servers read: the <code>\${NAME}</code> references in their settings. Values are kept in ${esc(keychain)}, never in a file, and every project's runs use the same saved values.`
+    : `The keys and tokens the team reads: each agent's <code>api_key_env</code>, the <code>\${NAME}</code> references in its tools' settings and <code>publish.token_env</code>. Values are kept in ${esc(keychain)}, never in the team file, and only the agents and servers that use a variable receive it.`;
   return `<section class="card settings" id="env"><h2>Environment variables <span class="count">${rows.length}</span></h2>
-  <p class="muted small">The keys and tokens the team reads: each agent's <code>api_key_env</code>, the <code>\${NAME}</code> references in its tools' settings and <code>publish.token_env</code>. Values are kept in ${esc(keychain)}, never in the team file, and only the agents and servers that use a variable receive it. Runs started after you set a value get it.</p>
+  <p class="muted small">${about} Runs started after you set a value get it.</p>
   ${env?.problem ? `<p class="small tone-warn env-problem">${esc(env.problem)}</p>` : ""}
   <div class="toolbar">${button("New variable…", "newEnv", { kind: "secondary" })}</div>
   ${list}

@@ -175,6 +175,10 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.team(params)
 	case "set_team":
 		return s.setTeam(params)
+	case "global_tools":
+		return s.globalTools(params)
+	case "set_global_tools":
+		return s.setGlobalTools(params)
 	case "keys":
 		return s.keys(params)
 	case "models":

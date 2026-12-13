@@ -259,7 +259,7 @@ Set up
   crew migrate [--dry-run]              move runs kept in ~/.crew by earlier versions into
                                         their repositories' .crew folders
   crew schema                           team configuration JSON Schema
-  crew mcp [server...] [--team team.yaml] [--json]
+  crew mcp [server...] [--team team.yaml | --global] [--json]
                                         connect to the team's MCP servers (GitHub, Jenkins)
                                         and list each tool with its policy
   crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]
@@ -324,6 +324,9 @@ func loadTeam(path string, sets []string) (*config.Team, error) {
 		if err := team.Override(k, v); err != nil {
 			return nil, err
 		}
+	}
+	if err := addGlobal(team); err != nil {
+		return nil, err
 	}
 	return team, nil
 }

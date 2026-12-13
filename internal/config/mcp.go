@@ -221,8 +221,10 @@ func (t *Team) validateMCP(add func(format string, args ...any)) {
 				add("%s: set basic_auth or an Authorization header, not both", where)
 			}
 		}
+		// A server for every project may name agents of any team.
+		fromGlobal := t.global || strings.HasPrefix(t.Sources[where], GlobalSource)
 		for _, a := range s.Agents {
-			if t.Agents[a] == nil && !contains(Roles, a) {
+			if !fromGlobal && t.Agents[a] == nil && !contains(Roles, a) {
 				add("%s.agents: %q is neither an agent name nor a role", where, a)
 			}
 		}
@@ -243,6 +245,15 @@ func (t *Team) validateMCP(add func(format string, args ...any)) {
 			case s.URL != "" && !t.IsApprovedLocalEndpoint(s.URL):
 				add("%s.url: %s is not a loopback address or an approved local endpoint, which local_only requires", where, s.URL)
 			}
+		}
+	}
+}
+
+// validateSkipGlobal checks skip_global_mcp_servers.
+func (t *Team) validateSkipGlobal(add func(format string, args ...any)) {
+	for _, n := range t.SkipGlobalMCP {
+		if n != "*" && !mcpServerName.MatchString(n) {
+			add("skip_global_mcp_servers: %q is not a server name (or * for all of them)", n)
 		}
 	}
 }

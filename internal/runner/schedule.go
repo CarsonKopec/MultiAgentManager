@@ -274,7 +274,7 @@ func (s *Scheduler) claimAndStart(ctx context.Context, repo, team, job, runID st
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, err
 	}
-	unlock, locked, err := tryLock(filepath.Join(dir, "launch.lock"))
+	unlock, locked, err := TryLock(filepath.Join(dir, "launch.lock"))
 	if err != nil || !locked {
 		return false, err
 	}

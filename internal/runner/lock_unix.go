@@ -9,11 +9,11 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// tryLock takes an exclusive OS lock on path without waiting. The lock is
+// TryLock takes an exclusive OS lock on path without waiting. The lock is
 // released by unlock, and by the OS when the process exits or dies, so a
 // crashed holder never keeps it. ok is false when another process (or another
 // holder in this one) has it.
-func tryLock(path string) (unlock func(), ok bool, err error) {
+func TryLock(path string) (unlock func(), ok bool, err error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, false, err

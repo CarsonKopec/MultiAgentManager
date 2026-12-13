@@ -54,7 +54,7 @@ func TestMultiProcessChild(t *testing.T) {
 		s, st := childScheduler(t)
 		repo, team := s.key()
 		runID := os.Getenv("CREW_MP_RUN")
-		if _, ok, err := tryLock(filepath.Join(RunDir(s.Home, runID), "launch.lock")); err != nil || !ok {
+		if _, ok, err := TryLock(filepath.Join(RunDir(s.Home, runID), "launch.lock")); err != nil || !ok {
 			t.Fatalf("lock: %v %v", ok, err)
 		}
 		if ok, err := st.ClaimAutomationLaunch(repo, team, "engineering", runID, "dsp-crashed", s.now(), s.now().Add(-time.Minute)); err != nil || !ok {

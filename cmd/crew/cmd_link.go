@@ -14,7 +14,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -26,6 +25,7 @@ import (
 
 	"crew/internal/execm"
 	"crew/internal/hub"
+	"crew/internal/runner"
 )
 
 type linkConfig struct {
@@ -124,14 +124,14 @@ func cmdLink(args []string) error {
 	}
 	// One crew link per user: the crew app may start one while another runs
 	// from login.
-	lock, err := linkLock()
+	unlock, err := linkLock()
 	if err != nil {
 		if *quiet {
 			return nil
 		}
 		return err
 	}
-	defer lock.Close()
+	defer unlock()
 
 	logf := func(format string, a ...any) {
 		eprintf("%s %s\n", time.Now().Format("15:04:05"), fmt.Sprintf(format, a...))
@@ -251,43 +251,38 @@ func (t *tail) Write(p []byte) (int, error) {
 
 func (t *tail) String() string { return string(t.b) }
 
-func linkSocket() string {
+func linkLockFile() string {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		dir = os.TempDir()
 	}
-	return filepath.Join(dir, "crew", "link.sock")
+	return filepath.Join(dir, "crew", "link.lock")
 }
 
-// linkLock holds a socket while crew link runs, so a second one stops.
-func linkLock() (net.Listener, error) {
-	p := linkSocket()
-	if linkRunning() {
-		return nil, errors.New("crew link is already running on this computer")
-	}
+// linkLock holds an OS lock on a file while crew link runs, so a second one
+// stops. The OS lets go of it however crew link ends, killed included. (A
+// unix socket did this before; on Windows a killed process can leave its
+// socket file behind for good, and no crew link could start again.)
+func linkLock() (unlock func(), err error) {
+	p := linkLockFile()
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
-	_ = os.Remove(p)
-	l, err := net.Listen("unix", p)
+	unlock, ok, err := runner.TryLock(p)
 	if err != nil {
 		return nil, fmt.Errorf("crew link could not start: %w", err)
 	}
-	go func() {
-		for {
-			c, err := l.Accept()
-			if err != nil {
-				return
-			}
-			c.Close()
-		}
-	}()
-	return l, nil
+	if !ok {
+		return nil, errors.New("crew link is already running on this computer")
+	}
+	return unlock, nil
 }
 
 func linkRunning() bool {
-	c, err := net.DialTimeout("unix", linkSocket(), time.Second)
+	unlock, ok, err := runner.TryLock(linkLockFile())
 	if err != nil {
 		return false
 	}
-	c.Close()
-	return true
+	if ok {
+		unlock()
+	}
+	return !ok
 }

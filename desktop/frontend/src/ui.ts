@@ -129,18 +129,40 @@ export function hueFor(name: string): string {
 // ---- toasts ----------------------------------------------------------------
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
+let toastBox: { el: HTMLElement; text: HTMLElement } | undefined;
 
-/** Shows a short message at the bottom of the window. */
+function toastParts(): { el: HTMLElement; text: HTMLElement } {
+  if (!toastBox) {
+    const text = h("span", { class: "app-toast-text" });
+    const el = h("div", { id: "app-toast", class: "app-toast", role: "status" }, h("div", { class: "app-toast-clip" }, h("div", { class: "app-toast-card" }, text)));
+    toastBox = { el, text };
+  }
+  return toastBox;
+}
+
+/**
+ * Where toasts show. The shell puts it in the sidebar above the connection
+ * status, away from the page and its message box; sidebar redraws leave it
+ * alone. It takes no room while no message shows.
+ */
+export function toastArea(): HTMLElement {
+  return toastParts().el;
+}
+
+/**
+ * Shows a short message in the toast area, replacing the one showing. It
+ * never takes focus; screen readers announce it (role "status").
+ */
 export function toast(text: string, tone: "info" | "good" | "bad" = "info", ms = 3500): void {
-  let el = document.getElementById("app-toast");
-  if (!el) {
-    el = h("div", { id: "app-toast", class: "app-toast", role: "status" });
+  const { el, text: textEl } = toastParts();
+  if (!el.isConnected) {
+    // No shell yet (or none at all): the message still gets announced.
     document.body.appendChild(el);
   }
   el.className = `app-toast show tone-${tone}`;
-  el.textContent = text;
+  textEl.textContent = text;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el?.classList.remove("show"), tone === "bad" ? Math.max(ms, 7000) : ms);
+  toastTimer = setTimeout(() => el.classList.remove("show"), tone === "bad" ? Math.max(ms, 7000) : ms);
 }
 
 // ---- dialogs ---------------------------------------------------------------

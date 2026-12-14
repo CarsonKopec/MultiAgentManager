@@ -106,6 +106,7 @@ type SessionState struct {
 	Repo     string            `json:"repo"`
 	Lead     string            `json:"lead"`
 	Agents   []string          `json:"agents"`
+	Kinds    map[string]string `json:"agent_roles,omitempty"` // agent name → its crew role, which picks its picture
 	Channel  string            `json:"channel"`
 	Webhook  string            `json:"webhook"`
 	Token    string            `json:"webhook_token"`

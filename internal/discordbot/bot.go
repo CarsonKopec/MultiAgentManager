@@ -40,6 +40,7 @@ type Bot struct {
 	owner    string
 	operator string
 	control  string
+	pics     map[string]string // picture name → its address on Discord
 
 	mu      sync.Mutex
 	st      *State
@@ -109,6 +110,8 @@ func (b *Bot) Setup() error {
 	}
 	b.st.Operator = b.operator
 	b.control = b.st.Control
+	b.pics = b.portraits()
+	b.ownPicture()
 	if err := b.dc.SetCommands(b.opt.Guild, Commands()); err != nil {
 		return fmt.Errorf("registering the slash commands: %w", err)
 	}
@@ -253,6 +256,9 @@ func (b *Bot) Sync() error {
 			continue
 		}
 		if b.due(s) {
+			if ss.Kinds == nil {
+				b.learnKinds(s.ID, ss)
+			}
 			if err := b.pump(s, ss); err != nil {
 				b.opt.Logf("discord: session %s: %v", s.ID, err)
 				continue
@@ -431,11 +437,11 @@ func (b *Bot) open(s Session) (*SessionState, error) {
 	if err != nil {
 		return nil, fmt.Errorf("making the channel: %w", err)
 	}
-	hook, err := b.dc.CreateWebhook(ch.ID, "crew")
+	hook, err := b.dc.CreateWebhook(ch.ID, "crew", "")
 	if err != nil {
 		return nil, fmt.Errorf("making the channel's webhook: %w", err)
 	}
-	ss := &SessionState{Repo: s.Repo, Lead: s.Lead, Agents: agents, Channel: ch.ID, Webhook: hook.ID, Token: hook.Token,
+	ss := &SessionState{Repo: s.Repo, Lead: s.Lead, Agents: agents, Kinds: kinds(snap.Agents), Channel: ch.ID, Webhook: hook.ID, Token: hook.Token,
 		Cursor: snap.LastSeq, Cards: map[string]string{}, Asks: map[string]string{}}
 	b.st.Sessions[s.ID] = ss
 
@@ -644,14 +650,16 @@ func (b *Bot) message(ss *SessionState, m *model.Message, history bool) error {
 	return b.hook(ss, name, text)
 }
 
-// hook posts text through the session's webhook under a name.
+// hook posts text through the session's webhook under a name, with the
+// picture the crew app shows for it.
 func (b *Bot) hook(ss *SessionState, name, text string) error {
 	for _, part := range split(text, maxContent) {
-		p := &discordgo.WebhookParams{Content: part, Username: hookName(name), AllowedMentions: &discordgo.MessageAllowedMentions{}}
+		p := &discordgo.WebhookParams{Content: part, Username: hookName(name), AvatarURL: b.avatar(ss, name),
+			AllowedMentions: &discordgo.MessageAllowedMentions{}}
 		_, err := b.dc.ExecuteWebhook(ss.Webhook, ss.Token, p)
 		if unknownWebhook(err) {
 			// Deleted by hand: make another.
-			hook, herr := b.dc.CreateWebhook(ss.Channel, "crew")
+			hook, herr := b.dc.CreateWebhook(ss.Channel, "crew", "")
 			if herr != nil {
 				return herr
 			}

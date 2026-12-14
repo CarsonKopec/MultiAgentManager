@@ -12,6 +12,7 @@ import (
 type Post struct {
 	Channel  string
 	As       string // webhook user name; "" for the bot
+	Avatar   string // webhook post's picture address
 	Content  string
 	Embeds   []*discordgo.MessageEmbed
 	Buttons  []string // custom ids
@@ -32,12 +33,15 @@ type Discord struct {
 	Commands    []*discordgo.ApplicationCommand
 	Responses   []*discordgo.InteractionResponse
 	Edited      []string // interaction response edits
-	hooks       map[string]string
+	BotAvatar   string   // the bot's own picture; "" for Discord's default
+	AvatarSets  int      // times the bot's picture was set
+	HookEdits   int      // webhook edits
+	hooks       map[string]*discordgo.Webhook
 }
 
 // New makes an empty server.
 func New() *Discord {
-	return &Discord{Chans: map[string]*discordgo.Channel{}, Edits: map[string]string{}, hooks: map[string]string{}}
+	return &Discord{Chans: map[string]*discordgo.Channel{}, Edits: map[string]string{}, hooks: map[string]*discordgo.Webhook{}}
 }
 
 func (f *Discord) id(prefix string) string {
@@ -91,12 +95,57 @@ func (f *Discord) EditChannel(id string, e *discordgo.ChannelEdit) (*discordgo.C
 	}
 	return c, nil
 }
-func (f *Discord) CreateWebhook(channelID, name string) (*discordgo.Webhook, error) {
+func (f *Discord) CreateWebhook(channelID, name, avatar string) (*discordgo.Webhook, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	w := &discordgo.Webhook{ID: f.id("hook"), Token: "tok", ChannelID: channelID}
-	f.hooks[w.ID] = channelID
-	return w, nil
+	w := &discordgo.Webhook{ID: f.id("hook"), Token: "tok", ChannelID: channelID, Name: name}
+	if avatar != "" {
+		w.Avatar = f.id("av") // Discord gives every upload a new hash
+	}
+	f.hooks[w.ID] = w
+	cp := *w
+	return &cp, nil
+}
+func (f *Discord) EditWebhook(id, name, avatar string) (*discordgo.Webhook, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	w := f.hooks[id]
+	if w == nil {
+		return nil, fmt.Errorf("no webhook %s", id)
+	}
+	if name != "" {
+		w.Name = name
+	}
+	if avatar != "" {
+		w.Avatar = f.id("av")
+	}
+	f.HookEdits++
+	cp := *w
+	return &cp, nil
+}
+func (f *Discord) Webhooks(channelID string) ([]*discordgo.Webhook, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []*discordgo.Webhook
+	for _, w := range f.hooks {
+		if w.ChannelID == channelID {
+			cp := *w
+			out = append(out, &cp)
+		}
+	}
+	return out, nil
+}
+func (f *Discord) Me() (*discordgo.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &discordgo.User{ID: "bot", Bot: true, Avatar: f.BotAvatar}, nil
+}
+func (f *Discord) SetAvatar(string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.BotAvatar = f.id("av")
+	f.AvatarSets++
+	return nil
 }
 func buttons(cs []discordgo.MessageComponent) []string {
 	var out []string
@@ -114,7 +163,11 @@ func buttons(cs []discordgo.MessageComponent) []string {
 func (f *Discord) ExecuteWebhook(id, _ string, p *discordgo.WebhookParams) (*discordgo.Message, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	m := &Post{Channel: f.hooks[id], As: p.Username, Content: p.Content, Mentions: p.AllowedMentions, ID: f.id("msg")}
+	w := f.hooks[id]
+	if w == nil {
+		return nil, fmt.Errorf("no webhook %s", id)
+	}
+	m := &Post{Channel: w.ChannelID, As: p.Username, Avatar: p.AvatarURL, Content: p.Content, Mentions: p.AllowedMentions, ID: f.id("msg")}
 	f.Posts = append(f.Posts, m)
 	return &discordgo.Message{ID: m.ID}, nil
 }

@@ -26,8 +26,15 @@ type Discord interface {
 	CreateRole(guildID string, p *discordgo.RoleParams) (*discordgo.Role, error)
 	CreateChannel(guildID string, d discordgo.GuildChannelCreateData) (*discordgo.Channel, error)
 	EditChannel(channelID string, e *discordgo.ChannelEdit) (*discordgo.Channel, error)
-	CreateWebhook(channelID, name string) (*discordgo.Webhook, error)
+	// CreateWebhook and EditWebhook take the avatar as a data URI; "" for
+	// none (EditWebhook: unchanged).
+	CreateWebhook(channelID, name, avatar string) (*discordgo.Webhook, error)
+	EditWebhook(id, name, avatar string) (*discordgo.Webhook, error)
+	Webhooks(channelID string) ([]*discordgo.Webhook, error)
 	ExecuteWebhook(id, token string, p *discordgo.WebhookParams) (*discordgo.Message, error)
+	// Me is the bot's own user; SetAvatar gives it a picture (a data URI).
+	Me() (*discordgo.User, error)
+	SetAvatar(avatar string) error
 	Send(channelID string, m *discordgo.MessageSend) (*discordgo.Message, error)
 	Edit(e *discordgo.MessageEdit) (*discordgo.Message, error)
 	React(channelID, messageID, emoji string) error
@@ -61,8 +68,14 @@ func (l *live) CreateChannel(id string, d discordgo.GuildChannelCreateData) (*di
 func (l *live) EditChannel(id string, e *discordgo.ChannelEdit) (*discordgo.Channel, error) {
 	return l.s.ChannelEdit(id, e)
 }
-func (l *live) CreateWebhook(channelID, name string) (*discordgo.Webhook, error) {
-	return l.s.WebhookCreate(channelID, name, "")
+func (l *live) CreateWebhook(channelID, name, avatar string) (*discordgo.Webhook, error) {
+	return l.s.WebhookCreate(channelID, name, avatar)
+}
+func (l *live) EditWebhook(id, name, avatar string) (*discordgo.Webhook, error) {
+	return l.s.WebhookEdit(id, name, avatar, "")
+}
+func (l *live) Webhooks(channelID string) ([]*discordgo.Webhook, error) {
+	return l.s.ChannelWebhooks(channelID)
 }
 func (l *live) ExecuteWebhook(id, token string, p *discordgo.WebhookParams) (*discordgo.Message, error) {
 	return l.s.WebhookExecute(id, token, true, p)
@@ -77,6 +90,11 @@ func (l *live) React(channelID, messageID, emoji string) error {
 	return l.s.MessageReactionAdd(channelID, messageID, emoji)
 }
 func (l *live) Typing(channelID string) error { return l.s.ChannelTyping(channelID) }
+func (l *live) Me() (*discordgo.User, error)  { return l.s.User("@me") }
+func (l *live) SetAvatar(avatar string) error {
+	_, err := l.s.UserUpdate("", avatar, "")
+	return err
+}
 func (l *live) StartThread(channelID string, t *discordgo.ThreadStart) (*discordgo.Channel, error) {
 	return l.s.ThreadStartComplex(channelID, t)
 }

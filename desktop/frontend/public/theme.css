@@ -1,8 +1,6 @@
 /* The app's design tokens: type, color, radius and depth. The shell (app.css)
    uses them directly; the extension's dashboard and settings pages in frames
-   (vs/crew.css) read them through the VS Code theme variables below. Follows
-   the system's light or dark appearance. The palette's base colors are
-   --t-…; the shell reads them under shorter names (--fg, --bg, …). */
+   (vs/crew.css) read them through the VS Code theme variables below. */
 
 @font-face {
   font-family: "Inter Variable";
@@ -14,38 +12,14 @@
 }
 
 :root {
-  color-scheme: dark;
-
   --font: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI Variable Text", "Segoe UI", Roboto, Ubuntu, Cantarell, "Noto Sans", sans-serif;
+  --ui-size: 14px;
   --mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
 
-  /* Surfaces, from the window down. */
-  --side-bg: #0a0b0e;
-  --t-bg: #0e1014;
-  --t-card: #14171c;
-  --raised: #1a1d24;
-  --sunken: #0b0d10;
-  --t-border: #22262e;
-  --border-strong: #30353f;
   --t-hover: rgba(255, 255, 255, 0.045);
   --press: rgba(255, 255, 255, 0.07);
-
-  /* Text. */
-  --t-fg: #e8eaee;
-  --t-muted: #8e95a2;
-  --t-dim: #5d636e;
-
-  /* The accent and states. */
-  --accent: #7178ff;
-  --accent-hover: #8389ff;
-  --accent-fg: #ffffff;
-  --accent-text: #9ea3ff;
-  --t-good: #4fd18b;
-  --t-bad: #f27474;
-  --t-warn: #f2b84b;
-  --t-active: #6aa8ff;
-  --purple: #b796ff;
-  --orange: #f0a24a;
+  --on-warning: #271c13;
+  --on-danger: #2b1216;
 
   /* The shell's names for the palette. vs/crew.css redefines these names in
      the frames as var(--vscode-…), which point at --t-…: keep the palette
@@ -62,14 +36,14 @@
   --warn: var(--t-warn);
   --active: var(--t-active);
 
-  --radius-s: 6px;
-  --radius: 8px;
-  --radius-l: 12px;
-  --radius-xl: 16px;
+  --radius-s: 3px;
+  --radius: 5px;
+  --radius-l: 7px;
+  --radius-xl: 6px;
   --shadow-s: 0 1px 2px rgba(0, 0, 0, 0.35);
   --shadow-m: 0 4px 14px rgba(0, 0, 0, 0.35), 0 1px 3px rgba(0, 0, 0, 0.3);
   --shadow-l: 0 24px 64px rgba(0, 0, 0, 0.55), 0 4px 16px rgba(0, 0, 0, 0.35);
-  --ring: 0 0 0 3px color-mix(in srgb, var(--accent) 38%, transparent);
+  --ring: 0 0 0 2px color-mix(in srgb, var(--accent) 72%, transparent);
   --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 
   --add-bg: rgba(79, 209, 139, 0.1);
@@ -79,7 +53,7 @@
 
   /* The VS Code theme, for the extension's pages. */
   --vscode-font-family: var(--font);
-  --vscode-font-size: 13px;
+  --vscode-font-size: var(--ui-size);
   --vscode-editor-font-family: var(--mono);
   --vscode-foreground: var(--t-fg);
   --vscode-descriptionForeground: var(--t-muted);
@@ -90,7 +64,7 @@
   --vscode-panel-border: var(--t-border);
   --vscode-widget-shadow: rgba(0, 0, 0, 0.5);
   --vscode-list-hoverBackground: var(--t-hover);
-  --vscode-list-activeSelectionBackground: color-mix(in srgb, var(--accent) 22%, transparent);
+  --vscode-list-activeSelectionBackground: color-mix(in srgb, var(--accent) 13%, transparent);
   --vscode-list-activeSelectionForeground: var(--t-fg);
   --vscode-focusBorder: var(--accent);
   --vscode-toolbar-hoverBackground: var(--t-hover);
@@ -100,7 +74,7 @@
   --vscode-button-border: var(--border-strong);
   --vscode-button-secondaryBackground: var(--raised);
   --vscode-button-secondaryForeground: var(--t-fg);
-  --vscode-button-secondaryHoverBackground: #242832;
+  --vscode-button-secondaryHoverBackground: color-mix(in srgb, var(--raised) 92%, var(--t-fg));
   --vscode-input-background: var(--sunken);
   --vscode-input-foreground: var(--t-fg);
   --vscode-input-border: var(--border-strong);
@@ -109,11 +83,11 @@
   --vscode-dropdown-border: var(--border-strong);
   --vscode-textLink-foreground: var(--accent-text);
   --vscode-textCodeBlock-background: rgba(255, 255, 255, 0.06);
-  --vscode-badge-background: var(--accent);
-  --vscode-badge-foreground: var(--accent-fg);
+  --vscode-badge-background: var(--t-hover);
+  --vscode-badge-foreground: var(--t-muted);
   --vscode-editorSuggestWidget-background: var(--raised);
   --vscode-editorSuggestWidget-border: var(--border-strong);
-  --vscode-editorSuggestWidget-selectedBackground: color-mix(in srgb, var(--accent) 22%, transparent);
+  --vscode-editorSuggestWidget-selectedBackground: color-mix(in srgb, var(--accent) 13%, transparent);
   --vscode-editorSuggestWidget-selectedForeground: var(--t-fg);
   --vscode-editorGutter-modifiedBackground: var(--accent);
   --vscode-testing-iconPassed: var(--t-good);
@@ -125,47 +99,176 @@
   --vscode-charts-purple: var(--purple);
 }
 
+/* The picker uses the same palette selectors for its swatches. */
+:root, [data-theme="Dusk"] {
+  color-scheme: dark;
+  --side-bg: #141520;
+  --t-bg: #1a1b29;
+  --t-card: #212234;
+  --raised: #292b40;
+  --sunken: #161724;
+  --t-border: #33354c;
+  --border-strong: #4a4d69;
+  --t-fg: #dedfeb;
+  --t-muted: #b2b5cf;
+  --t-dim: #9da2c0;
+
+  --accent: #b2a3f7;
+  --accent-hover: #c5baff;
+  --accent-fg: #211b37;
+  --accent-text: #c2b5ff;
+  --t-good: #84cabc;
+  --t-bad: #f49aa8;
+  --t-warn: #efc187;
+  --t-active: #88cafa;
+  --purple: #d4a7f4;
+  --orange: #ffbc8d;
+  --terrain: #9c98e3;
+  --sun: #ffd08b;
+  --sunset: #eb819f;
+}
+
+[data-theme="Glacier"] {
+  --side-bg: #101a23;
+  --t-bg: #17232e;
+  --t-card: #1d2c39;
+  --raised: #263847;
+  --sunken: #131e28;
+  --t-border: #304353;
+  --border-strong: #476072;
+  --t-fg: #d7e5ef;
+  --t-muted: #aac1d1;
+  --t-dim: #93acbf;
+
+  --accent: #87d4e6;
+  --accent-hover: #a8e2ee;
+  --accent-fg: #0b2630;
+  --accent-text: #99dff2;
+  --t-good: #92cfb2;
+  --t-active: #b4bafe;
+  --purple: #c0b2ed;
+  --terrain: #7abace;
+  --sun: #b7eafa;
+  --sunset: #9c9cfa;
+}
+
+[data-theme="Ember"] {
+  --side-bg: #1c191a;
+  --t-bg: #242021;
+  --t-card: #2b2728;
+  --raised: #383133;
+  --sunken: #1e1b1c;
+  --t-border: #433a3b;
+  --border-strong: #625354;
+  --t-fg: #e9dfd7;
+  --t-muted: #c8b8b1;
+  --t-dim: #b3a49e;
+
+  --accent: #efa875;
+  --accent-hover: #fac095;
+  --accent-fg: #311e14;
+  --accent-text: #f8b889;
+  --t-good: #9bc7a6;
+  --t-bad: #ff9b9e;
+  --t-warn: #e9cc85;
+  --t-active: #8bcdd4;
+  --orange: #f1cf8b;
+  --purple: #d6a7ca;
+  --terrain: #cd9781;
+  --sun: #ffd28b;
+  --sunset: #f07769;
+}
+
+[data-theme="Graphite"] {
+  --side-bg: #17191e;
+  --t-bg: #1c1e24;
+  --t-card: #22252c;
+  --raised: #2a2e37;
+  --sunken: #181a20;
+  --t-border: #333842;
+  --border-strong: #495060;
+  --t-fg: #dce0e8;
+  --t-muted: #b1b7c3;
+  --t-dim: #a0a7b5;
+
+  --accent: #9cb9e2;
+  --accent-hover: #b0c9eb;
+  --accent-fg: #162133;
+  --accent-text: #afc9ed;
+  --t-good: #8bc8a9;
+  --t-bad: #f29d9e;
+  --t-warn: #e7be87;
+  --t-active: #96bde9;
+  --purple: #c1afe4;
+  --orange: #e6b48d;
+  --terrain: #869ec4;
+  --sun: #eab18a;
+  --sunset: #eab18a;
+}
+
+[data-theme="Daylight"] {
+  color-scheme: light;
+
+  --side-bg: #eeedf5;
+  --t-bg: #f8f8fc;
+  --t-card: #ffffff;
+  --raised: #ffffff;
+  --sunken: #f6f7fa;
+  --t-border: #dedeea;
+  --border-strong: #d6dae1;
+  --t-hover: rgba(20, 24, 33, 0.045);
+  --press: rgba(20, 24, 33, 0.08);
+
+  --t-fg: #292e39;
+  --t-muted: #535c6b;
+  --t-dim: #575f70;
+
+  --accent: #58489d;
+  --accent-hover: #473883;
+  --accent-fg: #ffffff;
+  --accent-text: #574594;
+  --t-good: #276448;
+  --t-bad: #a5333a;
+  --t-warn: #80511c;
+  --t-active: #355987;
+  --purple: #684895;
+  --orange: #8a4d22;
+  --on-warning: #ffffff;
+  --on-danger: #ffffff;
+  --terrain: #7067a6;
+  --sun: #bc6030;
+  --sunset: #a54878;
+
+  --shadow-s: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-m: 0 4px 14px rgba(16, 24, 40, 0.08), 0 1px 3px rgba(16, 24, 40, 0.06);
+  --shadow-l: 0 24px 64px rgba(16, 24, 40, 0.18), 0 4px 16px rgba(16, 24, 40, 0.08);
+  --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.6);
+
+  --add-bg: rgba(22, 137, 74, 0.09);
+  --del-bg: rgba(213, 59, 59, 0.08);
+  --hunk-bg: rgba(47, 111, 224, 0.07);
+  --overlay: rgba(18, 22, 30, 0.32);
+
+  --vscode-widget-shadow: rgba(16, 24, 40, 0.16);
+  --vscode-button-secondaryHoverBackground: #f0f2f5;
+  --vscode-textCodeBlock-background: rgba(20, 24, 33, 0.055);
+}
+
+/* Match the OS during startup while Crew loads its settings. */
 @media (prefers-color-scheme: light) {
-  :root {
-    color-scheme: light;
+  :root:not([data-theme]) { --side-bg: #eeedf5; --t-muted: #535c6b; }
+}
 
-    --side-bg: #f5f6f8;
-    --t-bg: #ffffff;
-    --t-card: #ffffff;
-    --raised: #ffffff;
-    --sunken: #f8f9fb;
-    --t-border: #e6e8ec;
-    --border-strong: #d6dae1;
-    --t-hover: rgba(20, 24, 33, 0.045);
-    --press: rgba(20, 24, 33, 0.08);
+/* Share each portrait between the project roster, run view and chat. */
+:is(.avatar, .role-avatar):is(.role-planner, .role-supervisor) { --portrait: url("portraits/planner.svg"); }
+:is(.avatar, .role-avatar):is(.role-developer, .role-worker) { --portrait: url("portraits/developer.svg"); }
+:is(.avatar, .role-avatar).role-reviewer { --portrait: url("portraits/reviewer.svg"); }
+:is(.avatar, .role-avatar).role-researcher { --portrait: url("portraits/researcher.svg"); }
 
-    --t-fg: #121418;
-    --t-muted: #5b6270;
-    --t-dim: #9aa1ac;
-
-    --accent: #5057f0;
-    --accent-hover: #4249de;
-    --accent-fg: #ffffff;
-    --accent-text: #4148dc;
-    --t-good: #16894a;
-    --t-bad: #d53b3b;
-    --t-warn: #b0730f;
-    --t-active: #2f6fe0;
-    --purple: #7a4fd0;
-    --orange: #c2650e;
-
-    --shadow-s: 0 1px 2px rgba(16, 24, 40, 0.06);
-    --shadow-m: 0 4px 14px rgba(16, 24, 40, 0.08), 0 1px 3px rgba(16, 24, 40, 0.06);
-    --shadow-l: 0 24px 64px rgba(16, 24, 40, 0.18), 0 4px 16px rgba(16, 24, 40, 0.08);
-    --highlight: inset 0 1px 0 rgba(255, 255, 255, 0.6);
-
-    --add-bg: rgba(22, 137, 74, 0.09);
-    --del-bg: rgba(213, 59, 59, 0.08);
-    --hunk-bg: rgba(47, 111, 224, 0.07);
-    --overlay: rgba(18, 22, 30, 0.32);
-
-    --vscode-widget-shadow: rgba(16, 24, 40, 0.16);
-    --vscode-button-secondaryHoverBackground: #f0f2f5;
-    --vscode-textCodeBlock-background: rgba(20, 24, 33, 0.055);
-  }
+body :is(.avatar, .role-avatar):is(.role-planner, .role-supervisor, .role-developer, .role-worker, .role-reviewer, .role-researcher) {
+  color: transparent;
+  background: var(--portrait) center / contain no-repeat;
+  box-shadow: none;
+  border-radius: 0;
+  font-size: 0;
 }

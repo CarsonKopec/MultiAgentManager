@@ -43,7 +43,9 @@ func main() {
 		background.A = 0
 	}
 	err := wails.Run(&options.App{
+		// On Windows the workspace header also hosts the window controls.
 		Title:            "crew",
+		Frameless:        runtime.GOOS == "windows",
 		Width:            1320,
 		Height:           860,
 		MinWidth:         880,

@@ -18,6 +18,7 @@ const inter = here("./node_modules/@fontsource-variable/inter/");
 
 async function copyStatic() {
   await mkdir(here("./dist/vs/"), { recursive: true });
+  await cp(here("./public/portraits/"), here("./dist/portraits/"), { recursive: true });
   for (const f of ["index.html", "app.css", "theme.css"]) {
     await cp(here(`./public/${f}`), `${dist}${f}`);
   }

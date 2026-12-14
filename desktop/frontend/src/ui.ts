@@ -60,39 +60,44 @@ export function icon(name: keyof typeof ICONS, cls = "icon"): SVGSVGElement {
   return svg;
 }
 
-let markId = 0;
-
-/** The app icon as SVG: three linked agents on a dark tile. */
-export function brandMark(big = false): SVGSVGElement {
+/** Rounded, single-stroke lettering shared by the sidebar and welcome page. */
+export function wordmark(): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
-  const id = `brand-tile-${++markId}`;
-  const el = <K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>, ...kids: SVGElement[]): SVGElementTagNameMap[K] => {
-    const e = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) {
-      e.setAttribute(k, String(v));
-    }
-    e.append(...kids);
-    return e;
-  };
-  const line = (x1: number, y1: number, x2: number, y2: number) => el("line", { x1, y1, x2, y2 });
-  const node = (cx: number, cy: number, fill: string) => el("g", {}, el("circle", { cx, cy, r: 2.9, fill }), el("circle", { cx, cy, r: 1.2, fill: "#181b24" }));
-  return el(
-    "svg",
-    { viewBox: "0 0 32 32", class: big ? "brand-mark big" : "brand-mark", "aria-hidden": "true" },
-    el("defs", {}, el("linearGradient", { id, x1: 0, y1: 0, x2: 0, y2: 1 }, el("stop", { offset: 0, "stop-color": "#2c3142" }), el("stop", { offset: 1, "stop-color": "#13151c" }))),
-    el("rect", { x: 0.5, y: 0.5, width: 31, height: 31, rx: 8, fill: `url(#${id})`, stroke: "rgba(255,255,255,0.14)" }),
-    el(
-      "g",
-      { transform: "translate(5.1 5.55) scale(0.908)" },
-      el("g", { stroke: "#c8d2e6", "stroke-width": 1.7, "stroke-linecap": "round" }, line(10.6, 7.6, 6.4, 15.4), line(13.4, 7.6, 17.6, 15.4), line(7.5, 17.5, 16.5, 17.5)),
-      node(12, 5.5, "#f0b450"),
-      node(5, 17.5, "#5aa9ff"),
-      node(19, 17.5, "#73c991"),
-    ),
-  );
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "wordmark");
+  svg.setAttribute("viewBox", "0 0 157 34");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Crew");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "5.6");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("d", [
+    "M30 3.5H17C-1 3.5-1 30.5 17 30.5H30",
+    "M41 30.5V3.5H59C71 3.5 71 19 59 19H49M56 19L68 30.5",
+    "M103 3.5H86Q78 3.5 78 11.5V22.5Q78 30.5 86 30.5H103M78 17H99",
+    "M112 3.5L120 28Q122 33 124 28L133 7L142 28Q144 33 146 28L154 3.5",
+  ].join(" "));
+  const star = document.createElementNS(ns, "path");
+  star.setAttribute("d", "M21 7Q22 16 31 17Q22 18 21 27Q20 18 11 17Q20 16 21 7");
+  star.setAttribute("fill", "var(--sun)");
+  svg.append(path, star);
+  return svg;
 }
 
 const ICONS = {
+  minimize: ["M4 12h16"],
+  maximize: ["M4 4h16v16H4Z"],
+  restore: ["M4 8h12v12H4Z", "M8 8V4h12v12h-4"],
+  closeWindow: ["M4 4l16 16M20 4 4 20"],
+  palette: [
+    "M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.4-3.4 1.8 1.8 0 0 1 1.3-3.1h2A3.3 3.3 0 0 0 21 11C21 6.5 17 3 12 3Z",
+    "M7.5 13h.1M9 8.5h.1M13 7h.1M17 10h.1",
+  ],
+  scenery: ["M3 5h18v14H3z", "m3 17 6-7 5 6 3-3 4 4", "M17 9a1 1 0 1 1-2 0 1 1 0 0 1 2 0"],
+  search: ["M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6"],
   logo: ["M12 3a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z", "M5 15a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z", "M19 15a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z", "M10.6 7.6 6.4 15.4M13.4 7.6l4.2 7.8M7.5 17.5h9"],
   plus: ["M12 5v14M5 12h14"],
   refresh: ["M20 11a8 8 0 1 0-2.3 5.7", "M20 4v7h-7"],
@@ -114,17 +119,6 @@ const ICONS = {
   users: ["M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z", "M2.5 20a6.5 6.5 0 0 1 13 0", "M16 4.3a3.5 3.5 0 0 1 0 6.4", "M18.5 14.2A6.5 6.5 0 0 1 21.5 20"],
   list: ["M8 6h12M8 12h12M8 18h12", "M4 6h.01M4 12h.01M4 18h.01"],
 };
-
-const HUES = ["#7178ff", "#4f9dff", "#36b37e", "#a874ff", "#ef8a45", "#e05f8c", "#22a9b8", "#c99a2e"];
-
-/** A stable color for a name, such as a repository's avatar. */
-export function hueFor(name: string): string {
-  let n = 0;
-  for (const c of name) {
-    n = (n * 31 + c.charCodeAt(0)) >>> 0;
-  }
-  return HUES[n % HUES.length] ?? HUES[0];
-}
 
 // ---- toasts ----------------------------------------------------------------
 
@@ -178,11 +172,12 @@ export function toast(text: string, tone: "info" | "good" | "bad" = "info", ms =
 
 interface DialogParts {
   box: HTMLElement;
+  overlay: HTMLElement;
   close: (v: unknown) => void;
 }
 
 /** Opens a modal and resolves with what close() was given (undefined on Escape). */
-function modal<T>(build: (parts: DialogParts) => void, wide = false): Promise<T | undefined> {
+export function modal<T>(build: (parts: DialogParts) => void, wide = false): Promise<T | undefined> {
   return new Promise((resolve) => {
     const prev = document.activeElement as HTMLElement | null;
     const box = h("div", { class: `dialog${wide ? " wide" : ""}`, role: "dialog", "aria-modal": "true" });
@@ -205,7 +200,7 @@ function modal<T>(build: (parts: DialogParts) => void, wide = false): Promise<T 
         close(undefined);
       } else if (e.key === "Tab") {
         // Keep focus inside the dialog.
-        const f = [...box.querySelectorAll<HTMLElement>("button, input, textarea, select, [tabindex]")].filter((x) => !x.hasAttribute("disabled"));
+        const f = [...box.querySelectorAll<HTMLElement>("button, input, textarea, select, [tabindex]")].filter((x) => !x.matches(":disabled, input[type=radio]:not(:checked)"));
         if (f.length === 0) {
           return;
         }
@@ -225,10 +220,42 @@ function modal<T>(build: (parts: DialogParts) => void, wide = false): Promise<T 
       }
     });
     document.addEventListener("keydown", onKey, true);
-    build({ box, close });
+    build({ box, overlay, close });
     document.body.appendChild(overlay);
-    const first = box.querySelector<HTMLElement>("[autofocus], textarea, input, select, button.primary, button");
+    const first = box.querySelector<HTMLElement>("input[type=radio]:checked") ?? box.querySelector<HTMLElement>("[autofocus], textarea, input, select, button.primary, button");
     first?.focus();
+  });
+}
+
+export function quickOpen<T>(entries: { label: string; detail: string; value: T }[]): Promise<T | undefined> {
+  return modal<T>(({ box, close }) => {
+    box.setAttribute("aria-label", "Quick open");
+    const input = h("input", { type: "text", placeholder: "Find a project, run or action", "aria-label": "Quick open" });
+    const list = h("div", { class: "jump-list" });
+    box.append(input, list);
+    const filter = () => {
+      const query = input.value.trim().toLowerCase();
+      const matches = entries.filter(({ label, detail }) => (label + " " + detail).toLowerCase().includes(query));
+      fill(list, matches.map(({ label, detail, value }) =>
+        h("button", { class: "jump-item", onclick: () => close(value) },
+          h("strong", {}, label), h("span", {}, detail))));
+      if (!matches.length) list.append(h("p", { class: "muted" }, "No matches"));
+    };
+    input.addEventListener("input", filter);
+    box.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
+      const buttons = [...list.querySelectorAll("button")];
+      if (e.key === "Enter" && e.target === input) {
+        e.preventDefault();
+        buttons[0]?.click();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = index + (e.key === "ArrowDown" ? 1 : -1);
+        (buttons[next] ?? input).focus();
+      }
+    });
+    filter();
   });
 }
 

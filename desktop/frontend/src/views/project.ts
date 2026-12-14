@@ -2,12 +2,13 @@
 // the runs so far.
 
 import { ago } from "../../../../editors/vscode/src/html";
-import { RunSummary, TeamInfo, firstLine, matchFiles } from "../../../../editors/vscode/src/model";
+import { RunSummary, TeamInfo, isTerminal, firstLine, matchFiles } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import type { Crumb, Ctx, View } from "../context";
 import { baseName } from "../paths";
 import { sessionButton } from "../session";
 import { runState } from "../status";
+import { scenePicker } from "../scenery";
 import { choose, confirm, fill, guard, h, icon, toast } from "../ui";
 
 /** An empty list's message, with an icon. */
@@ -33,7 +34,7 @@ export function runRow(ctx: Ctx, r: RunSummary, now = Date.now()): HTMLElement {
   return h(
     "button",
     { class: "run-row", title: r.run.goal, onclick: () => ctx.nav({ view: "run", run: r.run.id }) },
-    h("span", { class: `pill tone-${st.tone}` }, st.live ? h("span", { class: "dot pulse" }) : null, st.label),
+    h("span", { class: `pill tone-${st.tone}` }, st.live ? h("span", { class: "dot" }) : null, st.label),
     h("span", { class: "goal" }, firstLine(r.run.goal, 140) || r.run.id),
     st.needs > 0 ? h("span", { class: "badge", title: "Approvals and questions waiting for you" }, String(st.needs)) : null,
     h("span", { class: "muted small mono" }, r.run.id),
@@ -41,11 +42,23 @@ export function runRow(ctx: Ctx, r: RunSummary, now = Date.now()): HTMLElement {
   );
 }
 
+const filters = [
+  { label: "All", matches: (_r: RunSummary) => true },
+  { label: "Live", matches: (r: RunSummary) => runState(r).live },
+  { label: "Needs you", matches: (r: RunSummary) => !isTerminal(r.run.status) && runState(r).needs > 0 },
+  { label: "Failed", matches: (r: RunSummary) => r.run.status === "failed" },
+];
+
+type ProjectState = { draft?: string; scene?: string };
+
 export class ProjectView implements View {
   private team?: TeamInfo;
   private teamError = "";
   private files?: string[];
   private runsEl?: HTMLElement;
+  private readonly search = h("input", {
+    type: "search", placeholder: "Find a run", "aria-label": "Find a run by goal or ID",
+  });
   private teamEl?: HTMLElement;
   private ta?: HTMLTextAreaElement;
   private startBtn?: HTMLButtonElement;
@@ -54,7 +67,16 @@ export class ProjectView implements View {
   private sel = 0;
   private token?: { start: number; end: number; query: string };
   private starting = false;
-  private runsCount?: HTMLElement;
+  private selected = filters[0]!;
+  private readonly filterButtons = filters.map((filter) =>
+    h("button", {
+      class: "run-filter",
+      onclick: () => {
+        this.selected = filter;
+        this.renderRuns();
+      },
+    }, filter.label, h("span", {}, "–")));
+  private readonly header = h("header", { class: "page-head horizon" });
 
   constructor(
     private readonly ctx: Ctx,
@@ -71,56 +93,68 @@ export class ProjectView implements View {
 
   actions(): Node[] {
     return [
-      h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) }, icon("gear"), "Team settings"),
       h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "doctor", repo: this.repo }) }, icon("stethoscope"), "Check setup"),
       h("button", { class: "btn ghost small", title: this.repo, onclick: () => void guard(() => app().OpenFolder(this.repo)) }, icon("folder"), "Open folder"),
     ];
   }
 
   mount(el: HTMLElement): void {
-    const draft = (this.ctx.settings.pageState[this.key] as { draft?: string } | undefined)?.draft ?? "";
+    const state = this.ctx.settings.pageState[this.key] as ProjectState | undefined;
     this.ta = h("textarea", {
       id: "goal",
       rows: 4,
-      placeholder: "What should the team do? For example: Add JSON output to the status command",
+      placeholder: "What are we building?",
       "aria-label": "Goal for a new run",
     });
-    this.ta.value = draft;
+    this.ta.value = state?.draft ?? "";
+    const scene = scenePicker(state?.scene, (name) => this.saveState({ scene: name }));
+    fill(this.header, scene, h("h1", {}, baseName(this.repo)),
+      h("p", {}, h("span", { class: "path" }, icon("folder", "icon small"), this.repo)));
     this.suggest = h("div", { class: "suggest hidden", role: "listbox" });
-    this.startBtn = h("button", { class: "btn primary", onclick: () => void this.start() }, "Start run", icon("send"));
+    this.startBtn = h("button", { class: "btn primary", onclick: () => void this.start() });
+    this.setStartLabel();
     this.teamEl = h("div", { class: "team-summary" }, h("p", { class: "muted" }, "Loading the team…"));
     this.runsEl = h("div", { class: "run-list" });
-    const mod = this.ctx.info.platform === "darwin" ? "⌘" : "Ctrl";
     fill(
       el,
       h(
         "div",
-        { class: "page" },
-        h("header", { class: "page-head" }, h("h1", {}, baseName(this.repo)), h("p", {}, h("span", { class: "path" }, icon("folder", "icon small"), this.repo))),
-        h(
-          "section",
-          { class: "card compose-card" },
-          h("div", { class: "compose-wrap" }, this.ta, this.suggest),
+        { class: "workspace" },
+        h("div", { class: "project-main" },
+          this.header,
           h(
-            "div",
-            { class: "compose-foot" },
+            "section",
+            { class: "card compose-card" },
+            h("label", { class: "prompt", for: "goal" }, "crew run"),
+            h("div", { class: "compose-wrap" }, this.ta, this.suggest),
             h(
-              "span",
-              { class: "hint" },
-              h("span", {}, h("kbd", {}, "@"), " attaches a file"),
-              h("span", { class: "sep" }, "·"),
-              h("span", { class: "optional" }, "you approve the plan before work starts"),
-              h("span", { class: "sep optional" }, "·"),
-              h("span", {}, h("kbd", {}, mod), h("kbd", {}, "Enter"), " starts"),
+              "div",
+              { class: "compose-foot" },
+              h(
+                "span",
+                { class: "hint" },
+                h("span", {}, h("kbd", {}, "@"), "Attach file"),
+                h("span", { class: "optional" }, "You approve the plan before work starts"),
+              ),
+              h("span", { class: "grow" }),
+              this.startBtn,
             ),
-            h("span", { class: "grow" }),
-            this.startBtn,
           ),
+          h("section", { class: "history" },
+            h("div", { class: "card-head history-head" },
+              h("h2", {}, "Run history"),
+              h("label", { class: "history-search" }, icon("search", "icon small"), this.search)),
+            h("div", { class: "run-filters", role: "group", "aria-label": "Filter run history" }, this.filterButtons),
+            this.runsEl),
         ),
-        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Team"), h("span", { class: "grow" }), h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) }, icon("gear"), "Edit team")), this.teamEl),
-        h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, "Runs"), (this.runsCount = h("span", { class: "count hidden" }))), this.runsEl),
+        h("aside", { class: "inspector", "aria-label": "Project team" },
+          h("div", { class: "card-head" }, h("h2", {}, "Agents"),
+            h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "team", repo: this.repo }) },
+              icon("gear"), "Edit team")),
+          this.teamEl),
       ),
     );
+    this.search.addEventListener("input", () => this.renderRuns());
     this.ta.addEventListener("input", () => {
       this.saveDraft();
       void this.updateSuggest();
@@ -140,9 +174,21 @@ export class ProjectView implements View {
     setTimeout(() => this.ta?.focus());
   }
 
-  private saveDraft(): void {
-    this.ctx.settings.pageState[this.key] = { draft: this.ta?.value ?? "" };
+  private setStartLabel(): void {
+    if (!this.startBtn) return;
+    const mac = this.ctx.info.platform === "darwin";
+    this.startBtn.setAttribute("aria-keyshortcuts", mac ? "Meta+Enter" : "Control+Enter");
+    fill(this.startBtn, "Start run", h("kbd", { class: "run-shortcut", "aria-hidden": "true" }, mac ? "⌘ ↵" : "Ctrl ↵"));
+  }
+
+  private saveState(patch: ProjectState): void {
+    const previous = this.ctx.settings.pageState[this.key] as ProjectState | undefined;
+    this.ctx.settings.pageState[this.key] = { ...previous, ...patch };
     this.ctx.saveSettings();
+  }
+
+  private saveDraft(): void {
+    this.saveState({ draft: this.ta?.value ?? "" });
   }
 
   private async loadTeam(): Promise<void> {
@@ -200,15 +246,22 @@ export class ProjectView implements View {
             return h(
               "div",
               { class: "agent", title: `${name}: ${role} on ${a.backend}${a.model ? ` (${a.model})` : ""}` },
-              h("span", { class: `role-avatar role-${role}` }, (name[0] ?? "?").toUpperCase()),
+              h("span", { class: `role-avatar role-${role}`, "aria-hidden": "true" }, (name[0] ?? "?").toUpperCase()),
               h("span", { class: "who" }, h("strong", {}, name), h("span", {}, [a.backend, a.model].filter(Boolean).join(" · "))),
             );
           }),
         ),
       );
       const mode = String(team.execution?.mode ?? "");
-      const chips = [h("span", { class: "chip" }, `data: ${team.data_policy}`), h("span", { class: "chip" }, `execution: ${mode}${mode === "container" && team.execution?.image ? ` (${String(team.execution.image)})` : ""}`)];
-      parts.push(h("div", { class: "chips-row" }, chips, h("span", { class: "muted small mono" }, t.path)));
+      const setting = (key: string, value: string) =>
+        h("div", {}, h("dt", {}, key), h("dd", {}, value || "—"));
+      parts.push(h("section", { class: "configuration" },
+        h("div", { class: "card-head" }, h("h2", {}, "Configuration")),
+        h("dl", {},
+          setting("Team file", t.path),
+          setting("Data policy", String(team.data_policy ?? "")),
+          setting("Execution", mode),
+          mode === "container" && team.execution?.image ? setting("Image", String(team.execution.image)) : null)));
       if (mode === "local") {
         parts.push(
           h(
@@ -245,15 +298,21 @@ export class ProjectView implements View {
     }
     const runs = this.ctx.store.runsOf(this.repo);
     const now = Date.now();
-    if (this.runsCount) {
-      this.runsCount.textContent = String(runs.length);
-      this.runsCount.classList.toggle("hidden", runs.length === 0);
-    }
+    this.filterButtons.forEach((button, i) => {
+      const filter = filters[i]!;
+      button.setAttribute("aria-pressed", String(filter === this.selected));
+      button.lastElementChild!.textContent = this.ctx.store.loaded || runs.length
+        ? String(runs.filter(filter.matches).length).padStart(2, "0") : "–";
+    });
     if (runs.length === 0) {
       fill(this.runsEl, this.ctx.store.loaded ? empty("No runs yet. Describe a goal above to start one.") : h("p", { class: "muted" }, "Loading runs…"));
       return;
     }
-    fill(this.runsEl, runs.map((r) => runRow(this.ctx, r, now)));
+    const query = this.search.value.trim().toLowerCase();
+    const visible = runs.filter((r) => this.selected.matches(r) &&
+      (!query || r.run.goal.toLowerCase().includes(query) || r.run.id.toLowerCase().includes(query)));
+    fill(this.runsEl, visible.length ? visible.map((r) => runRow(this.ctx, r, now))
+      : empty(query ? "No matching runs in this filter." : "No runs match this filter."));
   }
 
   changed(run: string | undefined): void {
@@ -309,7 +368,7 @@ export class ProjectView implements View {
       this.starting = false;
       if (this.startBtn) {
         this.startBtn.disabled = false;
-        fill(this.startBtn, "Start run", icon("send"));
+        this.setStartLabel();
       }
     }
   }

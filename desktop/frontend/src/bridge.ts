@@ -57,6 +57,10 @@ interface GoApp {
 
 interface WailsRuntime {
   EventsOn(name: string, cb: (...data: unknown[]) => void): () => void;
+  WindowMinimise(): void;
+  WindowToggleMaximise(): void;
+  WindowIsMaximised(): Promise<boolean>;
+  Quit(): void;
 }
 
 declare global {

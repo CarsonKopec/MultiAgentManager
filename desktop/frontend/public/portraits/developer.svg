@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Developer</title>
+  <g stroke="#141a28" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M14 60q0-12 18-12t18 12" fill="#587fa3"/>
+    <path d="M25 58h14" stroke="#a9c7ea"/>
+    <path d="M10 31v-9l6-10h31l7 9v18l-9 13H19L10 42z" fill="#a3c7ee"/>
+    <path d="M14 21l5-12h26l5 12" fill="#6895c1"/>
+    <path d="M27 9l-2 12h13L36 9" fill="#bfdfff"/>
+    <rect x="4" y="26" width="56" height="18" rx="4" fill="#527695"/>
+    <path d="M11 23h42v16l-8 7H19l-8-7z" fill="#182939"/>
+    <path d="M25 30l-6 5 6 5m14-10 6 5-6 5" fill="none" stroke="#9fe1ff" stroke-width="4"/>
+    <path d="M13 23h38" stroke="#d6eaff"/>
+    <path d="M29 49h6" stroke="#496884"/>
+    <path d="M56 27v-9" stroke="#769cc4" stroke-width="3"/>
+    <circle cx="56" cy="16" r="3.5" fill="#ffc18b"/>
+  </g>
+</svg>

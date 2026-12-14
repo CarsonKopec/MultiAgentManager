@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Reviewer</title>
+  <g stroke="#211d23" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M17 60q0-13 15-13t15 13" fill="#bd815b"/>
+    <path d="M14 22L9 9l17 8m24 5 5-13-17 8" fill="#ecaa77"/>
+    <path d="M6 31Q6 13 32 13t26 18v7q0 15-26 15T6 38z" fill="#efb483"/>
+    <path d="M16 22q5-6 16-6" stroke="#ffe1b4" fill="none"/>
+    <rect x="9" y="26" width="44" height="21" rx="10" fill="#2d2830"/>
+    <path d="M18 36h7" stroke="#ffd1a6" stroke-width="4"/>
+    <path d="M46 44l9 10" stroke-width="8"/>
+    <path d="M46 44l9 10" stroke="#c99160" stroke-width="3"/>
+    <circle cx="40" cy="36" r="13" fill="#ffce8d"/>
+    <circle cx="40" cy="36" r="9" fill="#433946"/>
+    <circle cx="40" cy="36" r="4.5" fill="#ffbc7d" stroke="none"/>
+    <circle cx="37" cy="33" r="2.5" fill="#fff0ca" stroke="none"/>
+  </g>
+</svg>

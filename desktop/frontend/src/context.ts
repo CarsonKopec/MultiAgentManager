@@ -4,6 +4,7 @@
 import type { AppInfo } from "./bridge";
 import type { CrewClient } from "./client";
 import type { Store } from "./store";
+import type { Theme } from "./theme";
 
 export type DocKind = "plan" | "run" | "timeline" | "approval" | "artifact" | "diff" | "log";
 
@@ -16,6 +17,8 @@ export type Route =
   | { view: "doctor"; repo?: string };
 
 export interface Settings {
+  /** Missing in older settings, which followed the system appearance. */
+  theme?: Theme;
   /** Repositories added to the sidebar. */
   projects: string[];
   /** Repositories crew knows that the operator removed from the sidebar. */

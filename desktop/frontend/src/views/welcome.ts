@@ -2,7 +2,8 @@
 
 import { app } from "../bridge";
 import type { Crumb, Ctx, View } from "../context";
-import { brandMark, fill, guard, h, icon } from "../ui";
+import { landscape } from "../scenery";
+import { wordmark, fill, guard, h, icon } from "../ui";
 
 export class WelcomeView implements View {
   constructor(
@@ -23,9 +24,9 @@ export class WelcomeView implements View {
       h(
         "div",
         { class: "page welcome" },
-        h("div", { class: "hero-logo" }, brandMark(true)),
-        h("h1", {}, "Your AI engineering team, ", h("span", { class: "accent" }, "supervised"), "."),
-        h("p", { class: "lead" }, "crew puts a planner, developers and reviewers on your repository. You approve the plan, answer their questions and review the changes; they do the work."),
+        h("header", { class: "horizon" }, landscape(), h("h1", {}, wordmark())),
+        h("p", { class: "lead" }, "What are we building today?"),
+        h("p", { class: "intro" }, "Pick a repository to give your crew a task or talk it through with a supervisor."),
         info.crew_error
           ? h(
               "div",
@@ -36,23 +37,18 @@ export class WelcomeView implements View {
             )
           : h(
               "div",
-              { class: "row center" },
+              { class: "row" },
               h("button", { class: "btn primary big", onclick: () => this.add() }, icon("plus"), "Add a repository"),
               h("button", { class: "btn secondary big", onclick: () => this.ctx.nav({ view: "doctor" }) }, icon("stethoscope"), "Check setup"),
             ),
         h(
           "div",
           { class: "features" },
-          step("1", "active", "Plan", "A planner breaks your goal into tasks. Nothing starts until you approve the plan."),
-          step("2", "good", "Build", "Developers work in their own git worktree, asking you when they need a decision."),
-          step("3", "warn", "Review", "Reviewers check every change, and you see the diff, the report and the CI results."),
+          step("01", "warn", "Plan", "Describe the task and approve the plan."),
+          step("02", "active", "Build", "Follow each agent’s work and answer questions."),
+          step("03", "good", "Review", "Inspect the diff and check the results."),
         ),
-        h(
-          "p",
-          { class: "muted small" },
-          "Repositories where you have used crew appear in the sidebar on their own. ",
-          info.crew ? `Using ${info.crew}.` : "",
-        ),
+        info.crew ? h("p", { class: "muted small" }, `Using ${info.crew}.`) : null,
         info.crew
           ? null
           : h("p", { class: "muted small" }, "After installing crew, ", h("button", { class: "link", onclick: () => void this.lookAgain() }, "look for it again"), "."),

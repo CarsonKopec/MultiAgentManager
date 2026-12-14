@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Planner</title>
+  <g stroke="#121524" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M15 60q1-13 17-13t17 13" fill="#9185c0"/>
+    <path d="M23 53l9 7 9-7" fill="#e0d7fb"/>
+    <path d="M31 17L26 7" stroke="#b2a4e5" stroke-width="3"/>
+    <circle cx="25" cy="6" r="4.5" fill="#ffc28d"/>
+    <path d="M8 37Q5 13 30 13q25-2 26 19l-1 9q-2 12-21 12H23Q8 51 8 37" fill="#c6b8f1"/>
+    <rect x="5" y="30" width="10" height="16" rx="5" fill="#8074aa"/>
+    <rect x="49" y="29" width="10" height="16" rx="5" fill="#8074aa"/>
+    <rect x="15" y="25" width="38" height="23" rx="11.5" fill="#202338"/>
+    <path d="M15 23q5-7 16-7" fill="none" stroke="#eee7ff"/>
+    <path d="M27 34v5m15-5v5" stroke="#e6d8ff" stroke-width="5"/>
+    <path d="M9 41q0 9 13 9" fill="none" stroke="#736892" stroke-width="3"/>
+    <rect x="19" y="47" width="10" height="6" rx="3" fill="#ffc28d"/>
+  </g>
+</svg>

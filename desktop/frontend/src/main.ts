@@ -12,7 +12,9 @@ import { pickRepo, placeButton, placeLabel, syncServerProjects } from "./servers
 import { startSession } from "./session";
 import { runState } from "./status";
 import { Store } from "./store";
-import { brandMark, fill, guard, h, hueFor, icon, toast, toastArea } from "./ui";
+import { initTheme, pickTheme } from "./theme";
+import { windowControls } from "./titlebar";
+import { fill, guard, h, icon, quickOpen, toast, toastArea, wordmark } from "./ui";
 import { DocView } from "./views/doc";
 import { DoctorView } from "./views/doctor";
 import { ProjectView } from "./views/project";
@@ -79,7 +81,7 @@ class Shell implements Ctx {
 
   // ---- layout ---------------------------------------------------------------
 
-  mount(root: HTMLElement): void {
+  mount(root: HTMLElement, controls?: HTMLElement): void {
     fill(
       root,
       h(
@@ -88,22 +90,28 @@ class Shell implements Ctx {
         h(
           "div",
           { class: "side-head" },
-          brandMark(),
-          h("span", { class: "brand" }, "crew"),
+          h("button", { class: "brand", title: "Welcome", onclick: () => this.nav({ view: "welcome" }) }, wordmark()),
           h("span", { class: "grow" }),
-          h("button", { class: "icon-btn", title: "Add a repository", onclick: () => this.pickProject() }, icon("plus")),
+          h("button", { class: "icon-btn", title: "Color theme", "aria-label": "Color theme", "aria-haspopup": "dialog", onclick: () => pickTheme(this) }, icon("palette")),
           h("button", { class: "icon-btn", title: "Refresh (F5)", onclick: () => void this.refresh() }, icon("refresh")),
         ),
+        h("button", { class: "jump", onclick: () => void this.jump() }, icon("search"), "Quick open", h("span", { class: "grow" }), h("kbd", {}, this.info.platform === "darwin" ? "⌘ K" : "Ctrl K")),
         this.side,
+        h("button", { class: "add-project", onclick: () => this.pickProject() }, icon("plus"), "Add repository"),
         // Toasts sit here, clear of the page and its message box. Sidebar
         // redraws refill the parts around it, never this.
         toastArea(),
         this.status,
       ),
-      h("section", { class: "content" }, h("header", { class: "bar" }, this.backBtn, this.crumbsEl, h("span", { class: "grow" }), this.actionsEl), this.viewEl),
+      h("section", { class: "content" },
+        h("header", { class: "bar" }, this.backBtn, this.crumbsEl, h("span", { class: "grow" }), this.actionsEl, controls),
+        this.viewEl),
     );
     document.addEventListener("keydown", (e) => {
-      if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "r")) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        void this.jump();
+      } else if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "r")) {
         e.preventDefault();
         void this.refresh();
       } else if ((e.altKey && e.key === "ArrowLeft") || ((e.metaKey || e.ctrlKey) && e.key === "[")) {
@@ -254,6 +262,27 @@ class Shell implements Ctx {
 
   // ---- sidebar ------------------------------------------------------------------
 
+  private async jump(): Promise<void> {
+    if (document.querySelector(".overlay")) return;
+    const entries = [
+      { label: "Add a repository", detail: "Action", value: () => this.pickProject() },
+      { label: "Color theme", detail: "Appearance", value: () => pickTheme(this) },
+      { label: "Check setup", detail: "Action", value: () => this.nav({ view: "doctor", repo: this.currentRepo() }) },
+    ];
+    const projects = this.projects();
+    for (const repo of projects) {
+      entries.push({ label: baseName(repo), detail: repo, value: () => this.nav({ view: "project", repo }) });
+    }
+    for (const repo of projects) {
+      for (const { run } of this.store.runsOf(repo)) {
+        entries.push({ label: firstLine(run.goal, 100) || run.id, detail: baseName(repo) + " / " + run.id,
+          value: () => this.nav({ view: "run", run: run.id }) });
+      }
+    }
+    const open = await quickOpen(entries);
+    open?.();
+  }
+
   private scheduleSidebar(): void {
     if (this.sideTimer) {
       return;
@@ -346,7 +375,7 @@ class Shell implements Ctx {
       h(
         "button",
         { class: "project-name", title: repo, onclick: () => this.nav({ view: "project", repo }) },
-        h("span", { class: "avatar", style: `--hue: ${hueFor(baseName(repo).toLowerCase())}` }, (baseName(repo)[0] ?? "?").toUpperCase()),
+        icon("folder", "icon small"),
         h("span", { class: "label" }, baseName(repo)),
       ),
     );
@@ -365,7 +394,7 @@ class Shell implements Ctx {
         return h(
           "button",
           { class: `side-run${current === r.run.id ? " current" : ""}`, title: `${r.run.goal}\n${r.run.id} · ${st.label}`, onclick: () => this.nav({ view: "run", run: r.run.id }) },
-          h("span", { class: `dot tone-${st.tone}${st.live ? " pulse" : ""}` }),
+          h("span", { class: `dot tone-${st.tone}${st.live ? " live" : ""}` }),
           h("span", { class: "side-run-goal" }, firstLine(r.run.goal, 60) || r.run.id),
           st.needs > 0 && !isTerminal(r.run.status) ? h("span", { class: "badge" }, String(st.needs)) : h("span", { class: "muted tiny" }, shortAgo(r.run.created_at, now)),
         );
@@ -567,22 +596,26 @@ async function main(): Promise<void> {
   if (!root) {
     return;
   }
+  // Keep the window usable while connecting and if startup fails.
+  const controls = windowControls();
+  if (controls) root.prepend(h("header", { class: "bar startup-bar" }, wordmark(), h("span", { class: "grow" }), controls));
   let info: AppInfo;
   let settings: Settings;
   try {
     [info, settings] = await Promise.all([app().Info(), app().LoadSettings().then(loadSettings)]);
   } catch (err) {
-    fill(root, h("div", { class: "page" }, h("h1", {}, "crew could not start"), h("p", { class: "tone-bad" }, asError(err).message)));
+    root.querySelector(".boot")?.replaceWith(h("div", { class: "page" }, h("h1", {}, "crew could not start"), h("p", { class: "tone-bad" }, asError(err).message)));
     return;
   }
   setPlatform(info.platform);
+  initTheme(settings);
   document.documentElement.dataset.platform = info.platform;
   // The system backdrop (Mica, vibrancy) shows only through the native
   // window, not when the page is opened in a browser from wails dev.
   const native = location.protocol === "wails:" || location.hostname === "wails.localhost";
   document.documentElement.classList.toggle("backdrop", info.backdrop && native);
   const shell = new Shell(info, settings);
-  shell.mount(root);
+  shell.mount(root, controls);
   window.runtime?.EventsOn("crew:open-run", (run) => shell.nav({ view: "run", run: String(run) }));
   // Start where the app was left, or on a project, or the welcome screen.
   const last = settings.last;

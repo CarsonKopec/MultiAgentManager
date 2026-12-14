@@ -30,8 +30,18 @@ export class PageFrame {
     const state = opts.state === undefined ? "" : ` data-state="${escapeHtml(JSON.stringify(opts.state))}"`;
     const scripts = ["shim.js", ...opts.scripts].map((s) => `<script src="vs/${s}"></script>`).join("\n");
     // Relative URLs in a srcdoc frame resolve against this page's address.
+    this.el.addEventListener("load", () => {
+      // A theme switch may have happened while the frame was loading.
+      if (this.el.contentDocument) this.el.contentDocument.documentElement.dataset.theme = document.documentElement.dataset.theme;
+      this.el.contentDocument?.addEventListener("keydown", (event) => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          document.dispatchEvent(new KeyboardEvent("keydown", event));
+        }
+      });
+    });
     this.el.srcdoc = `<!DOCTYPE html>
-<html lang="en"${state}>
+<html lang="en" data-theme="${escapeHtml(document.documentElement.dataset.theme ?? "")}"${state}>
 <head>
 <meta charset="utf-8">
 <base href="${escapeHtml(new URL(".", location.href).href)}">

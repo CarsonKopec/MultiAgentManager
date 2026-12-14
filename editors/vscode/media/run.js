@@ -318,6 +318,10 @@
   let seenChat = false;
   /** Panels the user opened or closed by hand, by id: redraws keep them so. @type {Record<string, boolean>} */
   const opened = {};
+  /** When each message of the conversation was first shown, by its ID. @type {Map<string, number>} */
+  const shownAt = new Map();
+  /** How long a new message takes to come in: .msg.arrive in crew.css. */
+  const ARRIVE_MS = 180;
 
   function nearBottom() {
     const d = document.documentElement;
@@ -326,6 +330,33 @@
 
   function toBottom() {
     window.scrollTo(0, document.documentElement.scrollHeight);
+  }
+
+  /**
+   * Brings in the messages a redraw shows for the first time. The transcript
+   * the page opens with shows as it is. Every redraw replaces the markup, so
+   * a message still coming in gets its motion back from where it was; one
+   * that has come in never moves again.
+   * @param {boolean} opening
+   */
+  function arrivals(opening) {
+    const now = performance.now();
+    for (const el of main.querySelectorAll(".chat .msg[data-msg]")) {
+      if (!(el instanceof HTMLElement) || !el.dataset.msg) {
+        continue;
+      }
+      const id = el.dataset.msg;
+      const at = shownAt.get(id);
+      if (at === undefined) {
+        shownAt.set(id, opening ? -Infinity : now);
+        if (!opening) {
+          el.classList.add("arrive");
+        }
+      } else if (now - at < ARRIVE_MS) {
+        el.classList.add("arrive");
+        el.style.animationDelay = `${at - now}ms`;
+      }
+    }
   }
 
   function showStream() {
@@ -366,6 +397,7 @@
           }
         }
         if (main.querySelector(".chat")) {
+          arrivals(!seenChat);
           showStream();
           if (bottom || stick || !seenChat) {
             toBottom();

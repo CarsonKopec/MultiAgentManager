@@ -63,7 +63,13 @@ async function openPlaces(ctx: Ctx): Promise<void> {
   }
 }
 
-async function addServer(): Promise<void> {
+/** Shows crew on a server, or on this computer (""); the page reloads. */
+export async function useServer(host: string): Promise<void> {
+  await app().UseServer(host);
+  location.reload();
+}
+
+export async function addServer(): Promise<void> {
   const raw = await prompt({
     title: "Add a server",
     prompt: "The SSH address of the machine crew runs on, as you would type it after ssh. The app logs in with your SSH key, without a password prompt. Set the server up with: sudo crew server install",
@@ -91,7 +97,7 @@ async function addServer(): Promise<void> {
   }
 }
 
-async function chooseLink(servers: string[], linked: string): Promise<void> {
+export async function chooseLink(servers: string[], linked: string): Promise<void> {
   const items: Choice<string>[] = servers.map((s) => ({ label: linked === s ? `${s} ✓` : s, value: s }));
   if (linked) {
     items.push({ label: "Stop linking", description: "Work the server queues for this computer waits until it links again.", value: "" });
@@ -110,10 +116,14 @@ async function chooseLink(servers: string[], linked: string): Promise<void> {
 
 async function removeServer(servers: string[], here: string): Promise<void> {
   const host = await choose("Remove which server?", servers.map((s) => ({ label: s, value: s })), "Only the app forgets it; crew on the server keeps running.");
-  if (!host) {
-    return;
+  if (host) {
+    await forgetServer(host, here);
   }
-  if ((await confirm({ title: `Remove ${host}?`, ok: "Remove", danger: true })) !== "ok") {
+}
+
+/** Forgets a server, after asking; crew on it keeps running. */
+export async function forgetServer(host: string, here: string): Promise<void> {
+  if ((await confirm({ title: `Remove ${host}?`, detail: "Only the app forgets it; crew on the server keeps running.", ok: "Remove", danger: true })) !== "ok") {
     return;
   }
   await app().RemoveServer(host);

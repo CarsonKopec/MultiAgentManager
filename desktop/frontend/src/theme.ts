@@ -1,7 +1,7 @@
 import type { Ctx, Settings } from "./context";
 import { h, icon, modal } from "./ui";
 
-const themes = ["Dusk", "Glacier", "Ember", "Graphite", "Daylight", "System"] as const;
+export const themes = ["Dusk", "Glacier", "Ember", "Graphite", "Daylight", "System"] as const;
 export type Theme = typeof themes[number];
 
 export function resolveTheme(choice: unknown, light: boolean): Exclude<Theme, "System"> {
@@ -12,7 +12,7 @@ export function resolveTheme(choice: unknown, light: boolean): Exclude<Theme, "S
 
 const lightScheme = "(prefers-color-scheme: light)";
 
-function applyTheme(choice: Theme): void {
+export function applyTheme(choice: Theme): void {
   const theme = resolveTheme(choice, matchMedia(lightScheme).matches);
   document.documentElement.dataset.theme = theme;
   // Recolor the open run or team editor without reloading it or losing input.

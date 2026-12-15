@@ -7,7 +7,7 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
 import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentNameProblem, globalSkipList, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
+import { AGENT_KINDS, MCPServer, MCP_SERVER_NAME, SERVER_KINDS, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentKind, agentNameProblem, globalSkipList, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -572,7 +572,18 @@ class TeamPanel {
         }
         return;
       case "addServer": {
-        const added = await askServer(m.arg ?? "other", Object.keys(this.info?.team?.mcp_servers ?? {}));
+        const kind =
+          m.arg ||
+          (
+            await vscode.window.showQuickPick(
+              SERVER_KINDS.map((k) => ({ label: k.label, detail: k.description, value: k.value })),
+              { title: "Add server", placeHolder: "What should agents reach?" },
+            )
+          )?.value;
+        if (!kind) {
+          return;
+        }
+        const added = await askServer(kind, Object.keys(this.info?.team?.mcp_servers ?? {}));
         if (!added) {
           return;
         }
@@ -583,8 +594,20 @@ class TeamPanel {
         return;
       }
       case "addAgent": {
-        const [role, size] = (m.arg ?? "worker").split(":");
-        const label = role === "worker" ? (size === "small" ? "small worker" : "worker") : role;
+        // The page's Add agent asks for the role here; an arg names it.
+        const kind =
+          m.arg ||
+          (
+            await vscode.window.showQuickPick(
+              AGENT_KINDS.map((k) => ({ label: k.label, detail: k.description, value: k.value })),
+              { title: "Add agent", placeHolder: "The new agent's role" },
+            )
+          )?.value;
+        if (!kind) {
+          return;
+        }
+        const { role, size } = agentKind(kind);
+        const label = AGENT_KINDS.find((k) => k.value === kind)?.label.toLowerCase() ?? role;
         const taken = Object.keys(this.info?.team?.agents ?? {});
         const name = (
           await vscode.window.showInputBox({

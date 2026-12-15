@@ -14,7 +14,8 @@ export type Route =
   | { view: "run"; run: string; compose?: { agent?: string; task?: string } }
   | { view: "team"; repo: string; file?: string; section?: string }
   | { view: "doc"; run: string; kind: DocKind; id?: string }
-  | { view: "doctor"; repo?: string };
+  | { view: "doctor"; repo?: string }
+  | { view: "settings"; section?: string };
 
 export interface Settings {
   /** Missing in older settings, which followed the system appearance. */
@@ -54,6 +55,12 @@ export interface Ctx {
   refreshBar(): void;
   /** Adds a repository to the sidebar and opens it. */
   addProject(repo: string): void;
+  /** Takes a repository off the sidebar; its runs stay. */
+  removeProject(repo: string): void;
+  /** Puts a repository taken off the sidebar back, without opening it. */
+  restoreProject(repo: string): void;
+  /** The crew version the app is talking to, once known. */
+  crewVersion(): string;
   /** The projects shown in the sidebar, in order. */
   projects(): string[];
 }
@@ -85,5 +92,7 @@ export function routeKey(r: Route): string {
       return `doc:${r.run}:${r.kind}:${r.id ?? ""}`;
     case "doctor":
       return `doctor:${r.repo ?? ""}`;
+    case "settings":
+      return "settings";
   }
 }

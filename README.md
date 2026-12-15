@@ -176,7 +176,7 @@ State is always shown as text labels, not only color. Untrusted output (model te
 
 ## Saving API keys
 
-Backends and MCP servers read their credentials from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, an agent's `api_key_env`, the `${NAME}` references of an MCP server, `publish.token_env`). Instead of setting them in your shell, save them in crew: on the desktop app's **Check setup** page under **API keys**, or with `crew keys set NAME`, which reads the key from the terminal without showing it (or from stdin), never from the command line.
+Backends and MCP servers read their credentials from environment variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, an agent's `api_key_env`, the `${NAME}` references of an MCP server, `publish.token_env`). Instead of setting them in your shell, save them in crew: in the desktop app's **Settings** or **Check setup** page, under **API keys**, or with `crew keys set NAME`, which reads the key from the terminal without showing it (or from stdin), never from the command line.
 
 crew keeps saved keys in the system keychain: Windows Credential Manager, the macOS Keychain, or the Secret Service (GNOME Keyring, KWallet) on Linux. It lists only their names, in `crew/keys.json` in your user config folder. Every crew command that can start agents puts the saved keys in its environment, so they work wherever an environment variable would; a saved key is used instead of a value the environment also has. Each backend still receives only the variables it asks for, and saved values are redacted from logs and exports whatever their names. Runs started after you save a key get it; running runs keep the keys they started with. `crew keys` shows which keys the team in the current repository reads and whether each is saved, set in the environment, or missing; it never shows a value. Set `CREW_KEYS=off` to make crew ignore saved keys. A server has no keychain: there `crew server install` makes `~/.config/crew/secrets.json` (readable only by its user), and crew keeps saved keys in it from then on (`CREW_KEYS=file` or `CREW_KEYS=keychain` chooses explicitly).
 
@@ -226,7 +226,7 @@ Each reviewed report or answer is kept as `.crew/reports/<run>.md` (skip with `-
 - a message box on the dashboard: type `@` to mention agents (`@worker`, `@reviewer` for every reviewer, `@all`) or attach a file; a message that mentions several agents goes to each of them;
 - a "Needs you" view with approvals and agent questions, plus notifications with Approve / Reject / Reply buttons and CI results;
 - a team settings editor (*crew: Edit Team Settings…*, or the gear on `team.yaml`) for agents, workflow, CI, limits such as review revisions, execution and publishing; it changes values in place and keeps the file's comments;
-- MCP servers in the same editor: *Add Jenkins…*, *Add GitHub…* or any other server from a template, each server's policy and connection settings, and *List tools* (`crew mcp`); credentials stay `${NAME}` references;
+- MCP servers in the same editor: *Add server…* adds Jenkins, GitHub, Proxmox VE or any other server from a template, each server's policy and connection settings, and *List tools* (`crew mcp`); credentials stay `${NAME}` references;
 - task conversations and plans rendered as Markdown;
 - changes in the diff editor (base ↔ candidate commit, or ↔ the worktree while work is in progress);
 - "Start a crew Run with This File…" on any file, which attaches it with `@path`.
@@ -235,7 +235,7 @@ It talks to `crew api` and never resumes a stopped run on its own; a runner star
 
 ### Desktop app
 
-[`desktop`](desktop/README.md) is a desktop app for Windows, macOS and Linux with the same run dashboard and team settings as the VS Code extension, plus a sidebar of your repositories and runs, a **Needs you** list with Approve / Reject / Reply, a page to start runs with `@path` attachments, rendered plans, conversations, reports and diffs, `crew doctor` as **Check setup**, notifications, and crew on a server over SSH ([Running crew on a server](#running-crew-on-a-server-proxmox)). It talks to `crew api` and ships with the crew CLI inside it. Its archives are built by the [desktop workflow](.github/workflows/desktop.yml), or locally with `desktop/package.sh` (needs the Wails CLI; see [desktop/README.md](desktop/README.md)).
+[`desktop`](desktop/README.md) is a desktop app for Windows, macOS and Linux with the same run dashboard and team settings as the VS Code extension, plus a sidebar of your repositories and runs, a **Needs you** list with Approve / Reject / Reply, a page to start runs with `@path` attachments, rendered plans, conversations, reports and diffs, `crew doctor` as **Check setup**, notifications, a **Settings** page, and crew on a server over SSH ([Running crew on a server](#running-crew-on-a-server-proxmox)). It talks to `crew api` and ships with the crew CLI inside it. Its archives are built by the [desktop workflow](.github/workflows/desktop.yml), or locally with `desktop/package.sh` (needs the Wails CLI; see [desktop/README.md](desktop/README.md)).
 
 ### CI (Jenkins etc.)
 
@@ -455,7 +455,7 @@ mcp_servers:
 
 ## Proxmox VE
 
-Agents can read a Proxmox VE cluster, manage it with your approval, and run commands inside crew's containers, through one server: crew's own, `crew proxmox mcp`. For the Proxmox API's tools it runs [ry-ops/proxmox-mcp-server](https://github.com/ry-ops/proxmox-mcp-server) in Docker and passes its tools through unchanged; beside them it offers `container_exec` ([Commands inside crew's containers](#commands-inside-crews-containers)). Add it to a team from team settings (**Tools**, **Add Proxmox…**), or start a team that reports on a cluster with `crew init --preset proxmox`.
+Agents can read a Proxmox VE cluster, manage it with your approval, and run commands inside crew's containers, through one server: crew's own, `crew proxmox mcp`. For the Proxmox API's tools it runs [ry-ops/proxmox-mcp-server](https://github.com/ry-ops/proxmox-mcp-server) in Docker and passes its tools through unchanged; beside them it offers `container_exec` ([Commands inside crew's containers](#commands-inside-crews-containers)). Add it to a team from team settings (**Tools**, **Add server…**, **Proxmox VE**), or start a team that reports on a cluster with `crew init --preset proxmox`.
 
 **A token for crew.** On a node, create a user for crew and an API token for it. Proxmox shows the token's secret only once:
 
@@ -467,9 +467,9 @@ pveum user token add crew@pve crew --privsep 0
 
 PVEAuditor lets agents read everything and change nothing. Before agents can ask for changes, give the user a role with those rights on the guests concerned, for example `pveum acl modify /pool/lab --users crew@pve --roles PVEVMUser`. Proxmox decides what the token may do; crew's policy decides what waits for you. Save the token's name and secret with `crew keys set PROXMOX_TOKEN_NAME` (here `crew`) and `crew keys set PROXMOX_API_TOKEN`, or set them under **Environment** in team settings. The name is a variable too, because crew treats every setting named like a credential (TOKEN, SECRET, KEY, …) as one.
 
-**The node's certificate.** The server sends the token only to a node whose certificate it can check. Add Proxmox asks for the certificate's SHA-256 fingerprint, which the node's **System > Certificates** page and `pvenode cert info` show (`pveproxy-ssl.pem` if the node has one, otherwise `pve-ssl.pem`). Leave it empty to set `PROXMOX_TLS_FINGERPRINT` under Environment later.
+**The node's certificate.** The server sends the token only to a node whose certificate it can check. Adding Proxmox VE asks for the certificate's SHA-256 fingerprint, which the node's **System > Certificates** page and `pvenode cert info` show (`pveproxy-ssl.pem` if the node has one, otherwise `pve-ssl.pem`). Leave it empty to set `PROXMOX_TLS_FINGERPRINT` under Environment later.
 
-**What Add Proxmox writes:**
+**What adding Proxmox VE writes:**
 
 ```yaml
 mcp_servers:
@@ -493,7 +493,7 @@ mcp_servers:
 ```
 
 - **One server, two parts.** With a token in its settings, crew starts the API server (`docker run -i --rm` with the pinned image) and hands it every `PROXMOX_` setting by name, never on a command line; `PROXMOX_POOL` and `PROXMOX_SSH_PORT` are crew's own. Leave out `PROXMOX_USER` and the `PROXMOX_TOKEN_` settings for `container_exec` alone. Without Docker, the server says so. `crew mcp proxmox` lists the tools agents see, with their policy.
-- **Reads run, changes wait for you.** The server marks its read tools read-only, so agents list nodes, guests, storage, tasks and logs without asking. Starting, stopping, snapshots, backups and every other change wait for your approval. The server itself refuses deletes and commands inside guests, including consoles and guest passwords. Add `PROXMOX_PROTECTED_VMIDS: "100,101"` to keep guests out of reach altogether, or `PROXMOX_NO_POWER: "true"` to hide power actions. `PROXMOX_NO_SECRETS` cannot be used, because crew requires a `${NAME}` value for any setting named like a credential; the one credential tool in these toolsets is denied instead. Commands in containers run without asking (`allow: [container_exec]`), because crew's runner limits what they reach; answer **Ask before each command** in Add Proxmox to have them wait for you too.
+- **Reads run, changes wait for you.** The server marks its read tools read-only, so agents list nodes, guests, storage, tasks and logs without asking. Starting, stopping, snapshots, backups and every other change wait for your approval. The server itself refuses deletes and commands inside guests, including consoles and guest passwords. Add `PROXMOX_PROTECTED_VMIDS: "100,101"` to keep guests out of reach altogether, or `PROXMOX_NO_POWER: "true"` to hide power actions. `PROXMOX_NO_SECRETS` cannot be used, because crew requires a `${NAME}` value for any setting named like a credential; the one credential tool in these toolsets is denied instead. Commands in containers run without asking (`allow: [container_exec]`), because crew's runner limits what they reach; answer **Ask before each command** when you add Proxmox VE to have them wait for you too.
 - **Every tool costs context.** These toolsets hold about 190 tools, roughly 27k tokens in each turn of every agent that may use the server. Give the server only to the agents that need it (`agents: [supervisor]`), and narrow `PROXMOX_TOOLSETS` (`nodes`, `qemu`, `lxc`, `storage`, `cluster`, `access`, `firewall`, `disks`, `ceph`, …). `crew mcp proxmox` lists the tools agents see, with their policy.
 - **Long tasks.** Clones, backups and migrations return a task ID; with `wait: true` the server waits for the task, up to `PROXMOX_WAIT_TIMEOUT` seconds, then reports it as still running. Keep that below `timeout_seconds`, so crew never cuts a call off and marks it uncertain.
 - **A pinned release.** crew runs a release of the API server, not `latest` (`ghcr.io/ry-ops/proxmox-mcp-server:3.1.2`), and moves it with crew's own updates. Check an image with `gh attestation verify oci://ghcr.io/ry-ops/proxmox-mcp-server:<tag> --repo ry-ops/proxmox-mcp-server`. Docker pulls it the first time; if crew gives up waiting for the server while it does, run `docker pull` with that image once.
@@ -523,7 +523,7 @@ Try it with `crew proxmox exec pve01 <CTID> -- ping -c 4 google.com`.
 
 Proxmox lets the token make a container only when the request names the pool, so agents create containers with `pool=crew` (and `unprivileged=1`, which the runner requires); the tool's description tells them so.
 
-**Agents' tool.** `container_exec` comes with the Proxmox server, on the node in its `PROXMOX_HOST`; **Add Proxmox…** asks whether commands wait for you. To give it to every project at once, use the same button on the page of [servers for every project](#servers-for-every-project).
+**Agents' tool.** `container_exec` comes with the Proxmox server, on the node in its `PROXMOX_HOST`; Adding Proxmox VE (**Add server…**) asks whether commands wait for you. To give it to every project at once, use the same button on the page of [servers for every project](#servers-for-every-project).
 
 - **Without asking, end to end.** For agents to make and start containers without waiting for you too, set the Proxmox server's `allow` to `["*"]` (its **Allow** list in team settings). The token's rights are then what keeps agents in the pool, and `PROXMOX_NO_DELETE` still keeps deletes out of reach.
 - **Long commands.** A command may run for up to 570 seconds (crew waits at most 600 for a tool). Agents start longer work in the background (`nohup … > /root/job.log 2>&1 &`) and read its log later. Output is cut to its last 64 KiB.
@@ -625,7 +625,7 @@ A server made without `--ssh-public-keys` needs your key added once (this asks f
 type $env:USERPROFILE\.ssh\id_ed25519.pub | ssh root@crew.lan "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys"
 ```
 
-Then, in the app, the server button at the bottom of the sidebar (next to **Check setup**) adds the server and switches between **This computer** and it. On the server, the app shows the server's projects and runs, starts sessions there, and adds projects by path or git URL. Each place keeps its own sidebar, drafts and open page.
+Then, in the app, **Settings** › **Where crew runs** (or the server button at the bottom of the sidebar, next to **Check setup**) adds the server and switches between **This computer** and it. On the server, the app shows the server's projects and runs, starts sessions there, and adds projects by path or git URL. Each place keeps its own sidebar, drafts and open page.
 
 **Linking your PC.** Work that needs your PC, such as a session in a repository that lives on it, can wait on the server until the PC is on. Link the PC with:
 
@@ -633,7 +633,7 @@ Then, in the app, the server button at the bottom of the sidebar (next to **Chec
 crew link --server root@crew.lan
 ```
 
-While it runs, the server reaches the PC's sessions (so Discord shows them), and what you ask of the PC while it is off (a message, an approval, `/crew start` in one of its projects, `/crew pause`) waits in the server's queue and runs as soon as the PC links; Discord marks it ⏳ and then ✅. `crew link` also runs the PC's own scheduled jobs, ones that came due while it was off included. The app can keep the PC linked while it is open (server button, **Link this computer to a server…**); to stay linked from login without the app, run `crew link --quiet` from a Task Scheduler task. On the server, `crew queue` lists what waits and `crew queue cancel ID` drops an item.
+While it runs, the server reaches the PC's sessions (so Discord shows them), and what you ask of the PC while it is off (a message, an approval, `/crew start` in one of its projects, `/crew pause`) waits in the server's queue and runs as soon as the PC links; Discord marks it ⏳ and then ✅. `crew link` also runs the PC's own scheduled jobs, ones that came due while it was off included. The app can keep the PC linked while it is open (**Settings** › **Where crew runs** › **Link this computer**, or the server button's **Link this computer to a server…**); to stay linked from login without the app, run `crew link --quiet` from a Task Scheduler task. On the server, `crew queue` lists what waits and `crew queue cancel ID` drops an item.
 
 A linked computer answers only what Discord and queued work need: listing and reading runs and sessions, messages, answers, approvals, starting a session, and pause, resume, cancel, end, publish and apply. The server cannot change the computer's keys, team files or settings through the link.
 

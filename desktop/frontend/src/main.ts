@@ -19,6 +19,7 @@ import { DocView } from "./views/doc";
 import { DoctorView } from "./views/doctor";
 import { ProjectView } from "./views/project";
 import { RunView } from "./views/run";
+import { SETTINGS_SECTIONS, SettingsView } from "./views/settings";
 import { TeamView } from "./views/team";
 import { WelcomeView } from "./views/welcome";
 
@@ -50,7 +51,7 @@ class Shell implements Ctx {
   private saveTimer?: ReturnType<typeof setTimeout>;
   private sideTimer?: ReturnType<typeof setTimeout>;
   private seenPending?: Set<string>;
-  private crewVersion = "";
+  private version = "";
   private expanded = new Set<string>();
   private readonly projectParts = new Map<string, ProjectParts>();
   private needsEl?: HTMLElement;
@@ -94,6 +95,7 @@ class Shell implements Ctx {
           h("span", { class: "grow" }),
           h("button", { class: "icon-btn", title: "Color theme", "aria-label": "Color theme", "aria-haspopup": "dialog", onclick: () => pickTheme(this) }, icon("palette")),
           h("button", { class: "icon-btn", title: "Refresh (F5)", onclick: () => void this.refresh() }, icon("refresh")),
+          h("button", { class: "icon-btn", title: `Settings (${this.info.platform === "darwin" ? "⌘," : "Ctrl+,"})`, "aria-label": "Settings", onclick: () => this.nav({ view: "settings" }) }, icon("gear")),
         ),
         h("button", { class: "jump", onclick: () => void this.jump() }, icon("search"), "Quick open", h("span", { class: "grow" }), h("kbd", {}, this.info.platform === "darwin" ? "⌘ K" : "Ctrl K")),
         this.side,
@@ -111,6 +113,11 @@ class Shell implements Ctx {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         void this.jump();
+      } else if ((e.ctrlKey || e.metaKey) && e.key === ",") {
+        e.preventDefault();
+        if (!document.querySelector(".overlay")) {
+          this.nav({ view: "settings" });
+        }
       } else if (e.key === "F5" || ((e.ctrlKey || e.metaKey) && e.key === "r")) {
         e.preventDefault();
         void this.refresh();
@@ -172,6 +179,9 @@ class Shell implements Ctx {
         break;
       case "doctor":
         this.view = new DoctorView(this, route.repo);
+        break;
+      case "settings":
+        this.view = new SettingsView(this, route.section);
         break;
     }
     this.view.mount(this.viewEl);
@@ -237,7 +247,7 @@ class Shell implements Ctx {
     void this.store.refreshRuns();
   }
 
-  private removeProject(repo: string): void {
+  removeProject(repo: string): void {
     const k = pathKey(repo);
     this.settings.projects = this.settings.projects.filter((p) => pathKey(p) !== k);
     if (!this.settings.hidden.some((p) => pathKey(p) === k)) {
@@ -249,6 +259,20 @@ class Shell implements Ctx {
     }
     this.drawSidebar();
     toast(`Removed ${baseName(repo)} from the sidebar. Its runs are untouched; add it again any time.`);
+  }
+
+  restoreProject(repo: string): void {
+    const k = pathKey(repo);
+    this.settings.hidden = this.settings.hidden.filter((p) => pathKey(p) !== k);
+    if (!this.settings.projects.some((p) => pathKey(p) === k)) {
+      this.settings.projects.push(repo);
+    }
+    this.saveSettings();
+    this.drawSidebar();
+  }
+
+  crewVersion(): string {
+    return this.version;
   }
 
   private pickProject(): void {
@@ -268,6 +292,8 @@ class Shell implements Ctx {
       { label: "Add a repository", detail: "Action", value: () => this.pickProject() },
       { label: "Color theme", detail: "Appearance", value: () => pickTheme(this) },
       { label: "Check setup", detail: "Action", value: () => this.nav({ view: "doctor", repo: this.currentRepo() }) },
+      { label: "Settings", detail: "App", value: () => this.nav({ view: "settings" }) },
+      ...SETTINGS_SECTIONS.map((sec) => ({ label: sec.title, detail: "Settings", value: () => this.nav({ view: "settings", section: sec.id }) })),
     ];
     const projects = this.projects();
     for (const repo of projects) {
@@ -434,8 +460,8 @@ class Shell implements Ctx {
     const err = problem || this.info.crew_error || this.store.error;
     fill(
       this.status,
-      h("span", { class: `dot ${err ? "tone-bad" : this.crewVersion ? "tone-good" : "tone-dim"}` }),
-      h("span", { class: "status-text", title: err || this.info.crew }, err ? firstLine(err, 60) : this.crewVersion ? `crew ${this.crewVersion}${placeLabel(this)}` : "connecting…"),
+      h("span", { class: `dot ${err ? "tone-bad" : this.version ? "tone-good" : "tone-dim"}` }),
+      h("span", { class: "status-text", title: err || this.info.crew }, err ? firstLine(err, 60) : this.version ? `crew ${this.version}${placeLabel(this)}` : "connecting…"),
       h("span", { class: "grow" }),
       placeButton(this),
       h("button", { class: "icon-btn small", title: "Check setup", onclick: () => this.nav({ view: "doctor", repo: this.currentRepo() }) }, icon("stethoscope", "icon small")),
@@ -503,7 +529,7 @@ class Shell implements Ctx {
   async connect(): Promise<void> {
     try {
       const v = await this.client.version();
-      this.crewVersion = v.version;
+      this.version = v.version;
       if (v.api !== 1) {
         toast(`crew speaks editor API ${v.api}; this app speaks 1. Update ${v.api > 1 ? "the app" : "crew"}.`, "bad", 10000);
       }

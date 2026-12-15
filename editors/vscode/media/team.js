@@ -18,6 +18,12 @@
   let filter = "";
   /** @type {Map<HTMLElement, {value: unknown, reset?: boolean, auto?: boolean}>} */
   const dirty = new Map();
+  /** @type {{open?: string[]}} */
+  const saved = vscode.getState() || {};
+  /** The agents whose cards are open; they stay open when the page renders again. */
+  const openAgents = new Set(Array.isArray(saved.open) ? saved.open : []);
+  /** @type {Set<string> | undefined} The agents of the last render, to spot a new one. */
+  let knownAgents;
 
   /** @returns {HTMLElement[]} */
   function fields(root = main) {
@@ -304,6 +310,122 @@
     }
   }
 
+  // ---- agent cards ----
+
+  /** Opens or closes an agent's card. @param {HTMLElement} card @param {boolean} on */
+  function setOpen(card, on) {
+    card.classList.toggle("open", on);
+    card.querySelector("[data-toggle]")?.setAttribute("aria-expanded", String(on));
+    const name = card.dataset.agent || "";
+    if (on) {
+      openAgents.add(name);
+    } else {
+      openAgents.delete(name);
+    }
+    vscode.setState({ ...(vscode.getState() || {}), open: Array.from(openAgents) });
+  }
+
+  /** Opens the closed card an element is in, so it can be seen. @param {Element} el */
+  function reveal(el) {
+    const card = el.closest(".agent-card.collapsible");
+    if (card instanceof HTMLElement && !card.classList.contains("open")) {
+      setOpen(card, true);
+    }
+  }
+
+  /**
+   * Opens the cards that were open, and a newly added agent's card, which it
+   * shows. @returns {void}
+   */
+  function initAgents() {
+    const cards = /** @type {HTMLElement[]} */ (Array.from(main.querySelectorAll(".agent-card.collapsible")));
+    const names = cards.map((c) => c.dataset.agent || "");
+    const added = knownAgents ? names.filter((n) => !knownAgents?.has(n)) : [];
+    knownAgents = new Set(names);
+    for (const card of cards) {
+      const name = card.dataset.agent || "";
+      card.classList.toggle("open", openAgents.has(name) || added.includes(name));
+      card.querySelector("[data-toggle]")?.setAttribute("aria-expanded", String(card.classList.contains("open")));
+    }
+    const fresh = cards.find((c) => added.includes(c.dataset.agent || ""));
+    if (fresh) {
+      setOpen(fresh, true);
+      fresh.scrollIntoView({ block: "start" });
+      fresh.classList.remove("flash");
+      void fresh.offsetWidth;
+      fresh.classList.add("flash");
+    }
+  }
+
+  /** The value of a card's field, by the last part of its path. @param {HTMLElement} card @param {string} key */
+  function cardValue(card, key) {
+    const f = fields(card).find((x) => pathOf(x).slice(-1)[0] === key);
+    if (!f || f.classList.contains("hidden") || f.classList.contains("reset")) {
+      return "";
+    }
+    const v = read(f);
+    return typeof v === "string" ? v : "";
+  }
+
+  /** Keeps a card's head (what the agent is and runs on) in step with its fields. @param {HTMLElement} card */
+  function refreshHead(card) {
+    const summary = card.querySelector(".agent-summary");
+    if (summary) {
+      const effort = cardValue(card, "effort");
+      summary.textContent = [cardValue(card, "backend"), cardValue(card, "model") || "default model", effort ? `${effort} effort` : ""].filter(Boolean).join(" · ");
+    }
+    const kind = card.querySelector(".agent-kind");
+    const size = fields(card).find((x) => pathOf(x).slice(-1)[0] === "size");
+    if (kind && size) {
+      kind.textContent = `${read(size) === "small" ? "small" : "large"} worker`;
+    }
+  }
+
+  // ---- section links ----
+
+  /** Marks the section link of the section at the top of the window. */
+  function spy() {
+    const links = /** @type {HTMLElement[]} */ (Array.from(main.querySelectorAll(".settings-nav .navlink")));
+    if (!links.length) {
+      return;
+    }
+    const secs = /** @type {HTMLElement[]} */ (Array.from(main.querySelectorAll(".card.settings"))).filter((x) => !x.classList.contains("filtered"));
+    let cur = secs[0];
+    const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
+    for (const sec of secs) {
+      if (sec.getBoundingClientRect().top <= 140) {
+        cur = sec;
+      }
+    }
+    if (atEnd && secs.length) {
+      cur = secs[secs.length - 1];
+    }
+    for (const l of links) {
+      const on = !!cur && l.dataset.jump === cur.id;
+      l.classList.toggle("current", on);
+      if (on) {
+        l.setAttribute("aria-current", "true");
+      } else {
+        l.removeAttribute("aria-current");
+      }
+    }
+  }
+
+  let spyQueued = false;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (!spyQueued) {
+        spyQueued = true;
+        requestAnimationFrame(() => {
+          spyQueued = false;
+          spy();
+        });
+      }
+    },
+    { passive: true },
+  );
+
   function refreshBar() {
     const n = dirty.size;
     bar.classList.toggle("show", n > 0);
@@ -317,6 +439,7 @@
   function collect() {
     const bad = fields().find(blocking);
     if (bad) {
+      reveal(bad);
       bad.scrollIntoView({ block: "center" });
       inputOf(bad).focus();
       return undefined;
@@ -407,6 +530,7 @@
 
   function applyFilter() {
     const q = filter.trim().toLowerCase();
+    main.classList.toggle("filtering", !!q);
     let any = false;
     for (const f of fields()) {
       const hit = !q || (f.dataset.search || "").includes(q);
@@ -418,6 +542,7 @@
       box.classList.toggle("filtered", !!q && !shown);
     }
     main.querySelector(".none-match")?.classList.toggle("hidden", any || !q);
+    spy();
   }
 
   /** @type {string} A section asked for before the page had rendered. */
@@ -476,6 +601,7 @@
           }
         }
         initModels();
+        initAgents();
         applyFilter();
         refreshBar();
         if (pendingJump) {
@@ -584,11 +710,23 @@
     if (card instanceof HTMLElement && pathOf(f).slice(-1)[0] === "size") {
       applyFitRole(card);
     }
+    if (card instanceof HTMLElement && card.classList.contains("collapsible")) {
+      refreshHead(card);
+    }
   });
 
   document.addEventListener("click", (e) => {
     const t = e.target instanceof Element ? e.target : null;
     if (!t) {
+      return;
+    }
+    const toggle = t.closest("[data-toggle]");
+    if (toggle) {
+      e.preventDefault();
+      const card = toggle.closest(".agent-card.collapsible");
+      if (card instanceof HTMLElement) {
+        setOpen(card, !card.classList.contains("open"));
+      }
       return;
     }
     const rm = t.closest("[data-remove]");

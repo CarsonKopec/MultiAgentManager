@@ -801,6 +801,29 @@ export function agentNameProblem(name: string, taken: string[]): string {
   return taken.includes(name) ? `The team already has an agent named ${name}` : "";
 }
 
+/** The kinds of MCP server Add server offers. */
+export const SERVER_KINDS: { value: string; label: string; description: string }[] = [
+  { value: "jenkins", label: "Jenkins", description: "Builds, their logs and test results, through the Jenkins MCP Server plugin" },
+  { value: "github", label: "GitHub", description: "Issues, pull requests and Actions" },
+  { value: "proxmox", label: "Proxmox VE", description: "Your VMs and containers, and commands in containers" },
+  { value: "other", label: "Another server", description: "Any MCP server: an HTTP endpoint or a command" },
+];
+
+/** The kinds of agent Add agent offers; value is the role, or worker:small. */
+export const AGENT_KINDS: { value: string; label: string; description: string }[] = [
+  { value: "supervisor", label: "Supervisor", description: "Plans each request, splits it into parts for its workers and checks the combined result." },
+  { value: "worker", label: "Worker", description: "Builds the core of the work." },
+  { value: "worker:small", label: "Small worker", description: "Takes contained parts, such as tests, docs and small fixes, often on a cheaper model. A part it gets stuck on moves to a large worker." },
+  { value: "reviewer", label: "Reviewer", description: "Reviews each part before it is merged, and asks for changes." },
+  { value: "researcher", label: "Researcher", description: "Investigates when another agent asks, and writes up its findings. It never edits anything." },
+];
+
+/** An Add agent kind's role and worker size. */
+export function agentKind(value: string): { role: string; size?: string } {
+  const [role, size] = value.split(":");
+  return { role: role || "worker", size: size || undefined };
+}
+
 /**
  * A name for a new agent: the role's name (helper for a small worker) when
  * it is free, else that name with the first free number.

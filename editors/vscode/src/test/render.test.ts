@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, applyCard, chatText, ciCard, composerData, envSection, esc, globalToolsPage, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
-import { AgentEvent, Message, Snapshot, Task, TeamInfo, agentChanges, isSession, requestTasks, sessionBusy, sessionLead, sessionRequests, teamSupervisors, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
+import { COMPOSER, agentKindLabel, agentSummary, applyCard, chatText, ciCard, composerData, envSection, esc, globalToolsPage, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
+import { AGENT_KINDS, AgentEvent, Message, SERVER_KINDS, Snapshot, Task, TeamInfo, agentChanges, agentKind, isSession, requestTasks, sessionBusy, sessionLead, sessionRequests, teamSupervisors, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
 function task(seq: number, kind: Task["kind"], state: Task["state"], extra: Partial<Task> = {}): Task {
@@ -265,10 +265,12 @@ test("the Tools section edits MCP servers by kind", () => {
     return html.slice(html.lastIndexOf("<div", i), html.indexOf('<p class="error-text">', i));
   };
   assert.match(html, /data-jump="tools"/);
-  assert.match(html, /<section class="card settings" id="tools"><h2>Tools \(MCP servers\) <span class="count">2<\/span>/);
-  for (const kind of ["jenkins", "github", "other"]) {
-    assert.ok(html.includes(`data-cmd="addServer" data-arg="${kind}"`), `add ${kind}`);
-  }
+  assert.match(html, /<section class="card settings" id="tools"><div class="section-head"><h2>Tools \(MCP servers\) <span class="count">2<\/span>/);
+  // One Add server button; the host asks which kind.
+  assert.equal(html.match(/data-cmd="addServer"/g)?.length, 1, "one Add server button");
+  assert.match(html, /data-cmd="addServer"[^>]*>Add server…</);
+  assert.doesNotMatch(html, /data-cmd="addServer" data-arg=/);
+  assert.match(html, /data-jump="tools">Tools<span class="nav-count">2<\/span>/);
   assert.ok(html.indexOf('data-server="github"') < html.indexOf('data-server="jenkins"'), "servers in name order");
   assert.match(html, /data-cmd="listTools" data-arg="jenkins"/);
   assert.match(html, /data-server="jenkins"[^>]*>[\s\S]*?data-remove[ >]/);
@@ -399,7 +401,7 @@ test("the Environment section lists the team's variables and saved keys, never v
   assert.match(html, /data-jump="env">Environment</);
   const sec = envSection(info.env);
   assert.ok(html.includes(sec), "the page holds the section the hosts redraw");
-  assert.match(sec, /<section class="card settings" id="env"><h2>Environment variables <span class="count">5<\/span>/);
+  assert.match(sec, /<section class="card settings" id="env"><div class="section-head"><h2>Environment variables <span class="count">5<\/span>/);
   assert.ok(!sec.includes("ANTHROPIC_API_KEY"), "a key the team does not use and nobody saved is left out");
   // The ones the team needs first, in crew's order, then the others it reads, then other saved keys.
   const order = ["JENKINS_USER", "JENKINS_API_TOKEN", "CREW_TOKEN", "OPENAI_API_KEY", "OLD_TOKEN"].map((n) => sec.indexOf(`data-env="${n}"`));
@@ -448,14 +450,48 @@ test("workers get a size and a supervisor; agents can be added and removed", () 
   assert.match(field("agents", "worker", "supervisor"), /value="lead"/);
   assert.doesNotMatch(field("agents", "worker", "supervisor"), /value="reviewer"/, "only supervisors lead a group");
   assert.equal(html.indexOf('data-path="[&quot;agents&quot;,&quot;lead&quot;,&quot;size&quot;]"'), -1, "supervisors have no size");
-  assert.match(html, /<b>helper<\/b><span class="muted">small worker<\/span><span class="pill small tone-none">in web-lead&#39;s group<\/span>/);
-  assert.match(html, /<b>worker<\/b><span class="muted">large worker<\/span><span class="pill small tone-none">shared<\/span>/);
+  assert.match(html, /<b>helper<\/b><span class="muted agent-kind">small worker<\/span><span class="pill small tone-none">in web-lead&#39;s group<\/span>/);
+  assert.match(html, /<b>worker<\/b><span class="muted agent-kind">large worker<\/span><span class="pill small tone-none">shared<\/span>/);
   assert.match(html, /data-agent="helper" data-path="[^"]+">[\s\S]*?data-remove[ >]/);
-  for (const arg of ["supervisor", "worker", "worker:small", "reviewer", "researcher"]) {
-    assert.ok(html.includes(`data-cmd="addAgent" data-arg="${arg}"`), `add ${arg}`);
-  }
+  // Each agent's head says what it runs on, and opens its settings.
+  assert.match(html, /data-agent="helper"[\s\S]*?<span class="agent-summary">claude-code · haiku<\/span>/);
+  assert.match(html, /data-agent="web-lead"[\s\S]*?<span class="agent-summary">claude-code · default model<\/span>/);
+  assert.match(html, /data-agent="helper"[^>]*>\s*<div class="agent-head"><button type="button" class="agent-toggle" data-toggle aria-expanded="false" aria-controls="agent-helper-fields"/);
+  assert.match(html, /<div class="card-fields" id="agent-helper-fields">/);
+  // One Add agent button; the host asks for the role.
+  assert.equal(html.match(/data-cmd="addAgent"/g)?.length, 1, "one Add agent button");
+  assert.match(html, /data-cmd="addAgent"[^>]*>Add agent…</);
+  assert.doesNotMatch(html, /data-cmd="addAgent" data-arg=/);
+  assert.match(html, /data-jump="agents">Agents<span class="nav-count">5<\/span>/);
   assert.ok(html.includes('data-path="[&quot;workflow&quot;,&quot;supervisor_check&quot;]"'));
   assert.ok(html.includes('data-path="[&quot;limits&quot;,&quot;max_followup_rounds&quot;]"'));
+});
+
+test("Add agent offers every role, and the page's links are grouped", () => {
+  assert.deepEqual(
+    AGENT_KINDS.map((k) => k.value),
+    ["supervisor", "worker", "worker:small", "reviewer", "researcher"],
+  );
+  for (const k of AGENT_KINDS) {
+    assert.ok(k.description.length > 10, `${k.value} says what it does`);
+  }
+  assert.deepEqual(agentKind("worker:small"), { role: "worker", size: "small" });
+  assert.deepEqual(agentKind("reviewer"), { role: "reviewer", size: undefined });
+  assert.deepEqual(agentKind(""), { role: "worker", size: undefined });
+  assert.equal(newAgentName(agentKind("worker:small").role, agentKind("worker:small").size, []), "helper");
+
+  assert.equal(agentKindLabel({ role: "worker" }), "large worker");
+  assert.equal(agentKindLabel({ role: "worker", size: "small" }), "small worker");
+  assert.equal(agentKindLabel({ role: "researcher" }), "researcher");
+  assert.equal(agentSummary({ backend: "codex", model: "gpt-5.5", effort: "high" }), "codex · gpt-5.5 · high effort");
+  assert.equal(agentSummary({ backend: "claude-code" }), "claude-code · default model");
+
+  const html = teamPage(teamInfo());
+  assert.match(html, /<div class="settings-layout">\n<nav class="settings-nav"/);
+  assert.match(html, /<span class="nav-title">Team<\/span><button type="button" class="navlink" data-jump="agents">/);
+  assert.match(html, /<span class="nav-title">Runs<\/span><button type="button" class="navlink" data-jump="workflow">/);
+  assert.ok(html.indexOf('id="filter"') < html.indexOf('data-jump="agents"'), "the filter heads the links");
+  assert.ok(html.indexOf('<div class="settings-body">') < html.indexOf('id="agents"'), "the sections stand beside the links");
 });
 
 test("each agent picks a model from its backend's list, with what the model suits", () => {
@@ -742,8 +778,9 @@ test("the page of servers for every project edits global.yaml's servers", () => 
   assert.match(html, /data-server="proxmox-exec" data-path="\[&quot;mcp_servers&quot;,&quot;proxmox-exec&quot;\]"/);
   assert.match(html, /title="Remove this server from crew&#39;s servers for every project"|title="Remove this server from crew's servers for every project"/);
   assert.match(html, /in any project's team|in any project&#39;s team/);
-  assert.match(html, /data-cmd="addServer" data-arg="proxmox"/);
-  assert.doesNotMatch(html, /data-cmd="addServer" data-arg="proxmox-exec"/, "one Proxmox server: its commands come with Add Proxmox");
+  assert.match(html, /data-cmd="addServer"[^>]*>Add server…</);
+  assert.ok(SERVER_KINDS.some((k) => k.value === "proxmox"), "Add server offers Proxmox VE");
+  assert.ok(!SERVER_KINDS.some((k) => k.value === "proxmox-exec"), "one Proxmox server: its commands come with it");
   assert.doesNotMatch(html, /From every project/);
   assert.match(html, /These servers read|The keys and tokens these servers read/);
   assert.match(html, /PROXMOX_API_TOKEN/);

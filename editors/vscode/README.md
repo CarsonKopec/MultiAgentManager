@@ -26,7 +26,8 @@ It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
 - **Team settings.** *crew: Edit Team Settings…* (the gear in the Runs view,
   or in the title of an open `team.yaml`) edits the team file in a form:
   agents (backend, model, reasoning effort, CodeRabbit gate, turn minutes,
-  instructions), workflow, CI after publishing, limits such as review
+  instructions; each agent is a row that opens to its settings, and *Add
+  agent…* asks for the role and name), workflow, CI after publishing, limits such as review
   revisions, total turns and run minutes, execution and publishing. Each
   value shows whether it is set in the file or a default; ↺ removes it so the
   default applies. Saving changes only those lines, so comments and
@@ -36,12 +37,12 @@ It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
   (search for `crew`) has a *Limits* entry whose link opens this form at the
   Limits section.
 - **Tools (MCP servers).** The settings form's *Tools* section adds MCP
-  servers from templates: *Add Jenkins…* asks for the endpoint of the
-  Jenkins MCP Server plugin and reads the credentials from `JENKINS_USER`
-  and `JENKINS_API_TOKEN`; *Add GitHub…* offers GitHub's hosted server, a
-  local `github-mcp-server` or its Docker image, reading
-  `GITHUB_PERSONAL_ACCESS_TOKEN`; *Add another server…* takes any URL or
-  command. Each server's URL or command, agents, allow/approve/deny globs,
+  servers from templates with *Add server…*: *Jenkins* asks for the
+  endpoint of the Jenkins MCP Server plugin and reads the credentials from
+  `JENKINS_USER` and `JENKINS_API_TOKEN`; *GitHub* offers GitHub's hosted
+  server, a local `github-mcp-server` or its Docker image, reading
+  `GITHUB_PERSONAL_ACCESS_TOKEN`; *Proxmox VE* sets up crew's own Proxmox
+  server; *Another server* takes any URL or command. Each server's URL or command, agents, allow/approve/deny globs,
   read-only, local, timeout, env, headers and basic auth are editable, and
   *Remove* takes it out on save. Credentials are only ever `${NAME}`
   references; the form refuses a literal password or token, and the

@@ -34,7 +34,8 @@ export class PageFrame {
       // A theme switch may have happened while the frame was loading.
       if (this.el.contentDocument) this.el.contentDocument.documentElement.dataset.theme = document.documentElement.dataset.theme;
       this.el.contentDocument?.addEventListener("keydown", (event) => {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        // The app's own shortcuts: Quick open and Settings.
+        if ((event.ctrlKey || event.metaKey) && (event.key.toLowerCase() === "k" || event.key === ",")) {
           event.preventDefault();
           document.dispatchEvent(new KeyboardEvent("keydown", event));
         }

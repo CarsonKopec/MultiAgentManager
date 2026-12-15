@@ -615,6 +615,93 @@ code {
   margin-right: 8px;
 }
 
+/* The links' groups (Team, Runs) are one row until the page is wide. */
+.nav-group {
+  display: contents;
+}
+
+.nav-title {
+  display: none;
+}
+
+.nav-count {
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: 0.88em;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-nav .navlink.current {
+  color: var(--fg);
+  background: var(--hover);
+}
+
+/* Wide pages: the section links stand in a column beside the settings. */
+@media (min-width: 960px) {
+  .settings-layout {
+    display: grid;
+    grid-template-columns: 184px minmax(0, 1fr);
+    gap: 28px;
+    align-items: start;
+  }
+
+  .settings-layout > .settings-nav {
+    top: 16px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+  }
+
+  .settings-layout > .settings-nav input[type="search"] {
+    width: 100%;
+    margin: 0 0 6px;
+  }
+
+  .settings-layout .nav-group {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-top: 12px;
+  }
+
+  .settings-layout .nav-title {
+    display: block;
+    padding: 0 10px 4px;
+    color: var(--muted);
+    font-size: 0.78em;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .settings-layout .navlink {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-radius: 6px;
+    text-align: left;
+  }
+
+  .settings-layout .card.settings {
+    scroll-margin-top: 16px;
+  }
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.section-head h2 {
+  margin: 0;
+}
+
 .card.settings {
   margin-bottom: 14px;
   scroll-margin-top: 56px;
@@ -641,6 +728,107 @@ code {
 
 .agent-card .field {
   margin-top: 10px;
+}
+
+/* Agents: one row each, opened to show its settings. */
+.agent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.agent-card.collapsible {
+  padding: 0;
+}
+
+.agent-card.removable.collapsible > .agent-head {
+  flex-wrap: nowrap;
+  padding: 6px 12px 6px 6px;
+}
+
+.agent-toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  color: inherit;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-toggle:hover {
+  background: var(--hover);
+}
+
+.agent-toggle:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.agent-title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.agent-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.agent-summary {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.9em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-toggle .chev {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin: 0 6px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+.agent-card.open .agent-toggle .chev {
+  transform: rotate(45deg);
+}
+
+.agent-card.collapsible > .removed-note {
+  margin: 0 16px 10px;
+}
+
+.agent-card.collapsible .card-fields {
+  display: none;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 0 24px;
+  padding: 4px 16px 16px;
+  border-top: 1px solid var(--border);
+}
+
+.agent-card.collapsible.open .card-fields,
+.filtering .agent-card.collapsible .card-fields {
+  display: grid;
+}
+
+.agent-card.collapsible .card-fields .field[data-kind="textarea"],
+.agent-card.collapsible .card-fields .field[data-kind="model"] {
+  grid-column: 1 / -1;
 }
 
 .agent-head {

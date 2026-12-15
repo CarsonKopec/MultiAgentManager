@@ -6,13 +6,13 @@
 // global_tools and set_global_tools), reached from a project's Tools.
 
 import { SAVE_BAR, envSection, globalToolsPage, modelCatalogHtml, teamPage } from "../../../../editors/vscode/src/html";
-import { MCPServer, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, globalSkipList, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
+import { AGENT_KINDS, MCPServer, SERVER_KINDS, MCP_SERVER_NAME, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentKind, globalSkipList, agentNameProblem, newAgentName, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, tlsFingerprint } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import { KEY_NAME, envSetNames, type KeyList } from "../keystate";
 import type { Crumb, Ctx, View } from "../context";
 import { PageFrame, type FrameMessage } from "../frame";
 import { baseName } from "../paths";
-import { choose, confirm, guard, h, icon, prompt, showOutput, toast } from "../ui";
+import { choose, confirm, fill, guard, h, icon, modal, prompt, showOutput, toast } from "../ui";
 import { pickPreset } from "./project";
 
 /** The team route's file for the page of the MCP servers for every project. */
@@ -39,6 +39,10 @@ export class TeamView implements View {
   }
 
   crumbs(): Crumb[] {
+    if (this.global && !this.repo) {
+      // Opened from the app's Settings.
+      return [{ label: "Settings", route: { view: "settings", section: "tools" } }, { label: "Servers for every project", title: this.info?.path }];
+    }
     const project: Crumb = { label: baseName(this.repo), title: this.repo, route: { view: "project", repo: this.repo } };
     if (this.global) {
       return [project, { label: "Team settings", route: { view: "team", repo: this.repo } }, { label: "Servers for every project", title: this.info?.path }];
@@ -59,10 +63,17 @@ export class TeamView implements View {
   }
 
   mount(el: HTMLElement): void {
+    // The page keeps which agents are open; they stay open when you come back.
+    const key = `team:${this.repo}:${this.global ? GLOBAL_TOOLS : ""}`;
     this.frame = new PageFrame({
       scripts: ["team.js"],
       extra: SAVE_BAR,
       title: "crew team settings",
+      state: this.ctx.settings.pageState[key],
+      onState: (st) => {
+        this.ctx.settings.pageState[key] = st;
+        this.ctx.saveSettings();
+      },
       onMessage: (m) => void this.onMessage(m).catch((err) => toast((err as Error).message, "bad")),
     });
     el.appendChild(this.frame.el);
@@ -199,7 +210,11 @@ export class TeamView implements View {
         }
         return;
       case "addServer": {
-        const added = await askServer(String(m.arg ?? "other"), Object.keys(this.info?.team?.mcp_servers ?? {}));
+        const kind = m.arg || (await choose("Add server", SERVER_KINDS.map((k) => ({ label: k.label, description: k.description, value: k.value })), "Agents use the server's tools as server__tool, through crew's policy."));
+        if (!kind) {
+          return;
+        }
+        const added = await askServer(String(kind), Object.keys(this.info?.team?.mcp_servers ?? {}));
         if (!added) {
           return;
         }
@@ -209,20 +224,10 @@ export class TeamView implements View {
         return;
       }
       case "addAgent": {
-        const [role, size] = String(m.arg ?? "worker").split(":");
-        const label = role === "worker" ? (size === "small" ? "small worker" : "worker") : role;
-        const taken = Object.keys(this.info?.team?.agents ?? {});
-        const name = (
-          await prompt({
-            title: `Add a ${label}`,
-            prompt: "Its name in the team file. It starts with a teammate's backend and model; change them, and its other settings, on its card.",
-            value: newAgentName(role, size, taken),
-            ok: "Add",
-            validate: (v) => agentNameProblem(v.trim(), taken),
-          })
-        )?.trim();
-        if (name) {
-          await this.save([...changes, ...agentChanges(name, role, size, this.info?.team)], hash, `Added ${name}`);
+        const added = await askAgent(Object.keys(this.info?.team?.agents ?? {}), String(m.arg || "worker"));
+        if (added) {
+          const { role, size } = agentKind(added.kind);
+          await this.save([...changes, ...agentChanges(added.name, role, size, this.info?.team)], hash, `Added ${added.name}`);
         }
         return;
       }
@@ -390,6 +395,71 @@ export class TeamView implements View {
     clearInterval(this.poll);
     this.frame?.dispose();
   }
+}
+
+/**
+ * Asks for a new agent: its role, from a list, and its name, which follows
+ * the role until it is typed over.
+ */
+function askAgent(taken: string[], initial: string): Promise<{ name: string; kind: string } | undefined> {
+  return modal<{ name: string; kind: string }>(({ box, close }) => {
+    box.setAttribute("aria-labelledby", "add-agent-title");
+    const kind = h("select", { id: "add-agent-kind", autofocus: true }, AGENT_KINDS.map((k) => h("option", { value: k.value, selected: k.value === initial }, k.label)));
+    const about = h("p", { class: "form-note", id: "add-agent-about" });
+    kind.setAttribute("aria-describedby", "add-agent-about");
+    const name = h("input", { type: "text", id: "add-agent-name", spellcheck: "false", autocomplete: "off" });
+    const err = h("p", { class: "error hidden", role: "alert" });
+    let typed = false;
+    const sync = () => {
+      about.textContent = AGENT_KINDS.find((k) => k.value === kind.value)?.description ?? "";
+      if (!typed) {
+        const { role, size } = agentKind(kind.value);
+        name.value = newAgentName(role, size, taken);
+      }
+    };
+    const submit = () => {
+      const v = name.value.trim();
+      const why = agentNameProblem(v, taken);
+      if (why) {
+        err.textContent = why;
+        err.classList.remove("hidden");
+        name.focus();
+        return;
+      }
+      close({ name: v, kind: kind.value });
+    };
+    kind.addEventListener("change", sync);
+    name.addEventListener("input", () => {
+      typed = name.value.trim() !== "";
+      err.classList.add("hidden");
+    });
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.isComposing && (e.target === name || e.target === kind)) {
+        e.preventDefault();
+        submit();
+      }
+    });
+    fill(
+      box,
+      h("h2", { id: "add-agent-title" }, "Add agent"),
+      h("p", { class: "detail" }, "It starts on a teammate's backend and model. Change them, and its other settings, on its card."),
+      h(
+        "div",
+        { class: "form" },
+        h("div", { class: "form-field" }, h("label", { for: "add-agent-kind" }, "Role"), kind, about),
+        h("div", { class: "form-field" }, h("label", { for: "add-agent-name" }, "Name"), name, h("p", { class: "form-note" }, "What the team file, the run and other agents call it.")),
+      ),
+      err,
+      h(
+        "div",
+        { class: "actions" },
+        h("span", { class: "grow" }),
+        h("button", { class: "btn secondary", onclick: () => close(undefined) }, "Cancel"),
+        h("button", { class: "btn primary", onclick: submit }, "Add agent"),
+      ),
+    );
+    sync();
+  });
 }
 
 /** Asks for a new MCP server: its kind, name and endpoint or command. */

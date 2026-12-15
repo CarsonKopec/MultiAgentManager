@@ -18,6 +18,7 @@ import {
   TASK_SYM,
   Task,
   Team,
+  TeamAgent,
   TeamInfo,
   Tone,
   agentName,
@@ -779,7 +780,7 @@ function agentFields(name: string, role: string, info: TeamInfo): Field[] {
       label: "Model",
       kind: "model",
       not: ["coderabbit", "mock"],
-      help: "The models this backend offers here, with what each suits. Prices are API prices per million input / output tokens; with a subscription, use counts against your plan instead. Other… takes any name the backend accepts.",
+      help: "The models this backend offers here, with what each suits. Other… takes any name the backend accepts.",
     },
     { path: p("effort"), label: "Reasoning effort", kind: "enum", blank: true, effort: true, only: effortBackends },
     { path: p("options", "gate"), label: "Request changes at", kind: "enum", choices: c.gate, blank: true, only: ["coderabbit"], help: "Findings at or above this severity request changes (default major)." },
@@ -1165,19 +1166,13 @@ function toolsSection(team: Team, info: TeamInfo, global = false): string {
   const servers = team.mcp_servers ?? {};
   const names = Object.keys(servers).sort();
   const cards = names.map((n) => serverCard(n, servers[n] ?? {}, team, info, global));
-  const add = [
-    button("Add Jenkins…", "addServer", { arg: "jenkins", kind: "secondary" }),
-    button("Add GitHub…", "addServer", { arg: "github", kind: "secondary" }),
-    button("Add Proxmox…", "addServer", { arg: "proxmox", kind: "secondary" }),
-    button("Add another server…", "addServer", { arg: "other", kind: "ghost" }),
-  ];
+  const add = button("Add server…", "addServer", { kind: "primary", small: true, title: "Add Jenkins, GitHub, Proxmox VE or another MCP server" });
   const intro = global
     ? `Every project's team gets these servers, unless it has its own server of the same name or skips them on its Tools. Agents use their tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>.`
     : `Agents use these servers' tools as <code>server__tool</code>, through crew's policy: allowed and read-only tools run, others wait for your approval. Credentials are only ever <code>\${NAME}</code> references to environment variables, whose values you set under <button type="button" class="linkbtn" data-jump="env">Environment</button>; they never go in the file.`;
-  return `<section class="card settings" id="tools"><h2>${global ? "Servers for every project" : "Tools (MCP servers)"} <span class="count">${names.length}</span></h2>
+  return `<section class="card settings" id="tools"><div class="section-head"><h2>${global ? "Servers for every project" : "Tools (MCP servers)"} <span class="count">${names.length}</span></h2>${add}</div>
   <p class="muted small">${intro}</p>
-  <div class="toolbar">${add.join("")}</div>
-  ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, GitHub for issues, pull requests and Actions, or Proxmox for your VMs and containers.</p>`}
+  ${names.length ? `<div class="agents">${cards.join("\n")}</div>` : `<p class="muted">No servers yet. Add Jenkins to let agents read builds and logs, GitHub for issues, pull requests and Actions, or Proxmox VE for your VMs and containers.</p>`}
   ${global ? "" : globalServersHtml(team, info)}
 </section>`;
 }
@@ -1214,10 +1209,9 @@ export function envSection(env: KeyList | null | undefined, global = false): str
   const about = global
     ? `The keys and tokens these servers read: the <code>\${NAME}</code> references in their settings. Values are kept in ${esc(keychain)}, never in a file, and every project's runs use the same saved values.`
     : `The keys and tokens the team reads: each agent's <code>api_key_env</code>, the <code>\${NAME}</code> references in its tools' settings and <code>publish.token_env</code>. Values are kept in ${esc(keychain)}, never in the team file, and only the agents and servers that use a variable receive it.`;
-  return `<section class="card settings" id="env"><h2>Environment variables <span class="count">${rows.length}</span></h2>
+  return `<section class="card settings" id="env"><div class="section-head"><h2>Environment variables <span class="count">${rows.length}</span></h2>${button("New variable…", "newEnv", { kind: "secondary", small: true })}</div>
   <p class="muted small">${about} Runs started after you set a value get it.</p>
   ${env?.problem ? `<p class="small tone-warn env-problem">${esc(env.problem)}</p>` : ""}
-  <div class="toolbar">${button("New variable…", "newEnv", { kind: "secondary" })}</div>
   ${list}
 </section>`;
 }
@@ -1259,37 +1253,20 @@ export function teamPage(info: TeamInfo): string {
   }
   const sections = teamSections(info);
   // Buttons, not <a href="#">: VS Code's webview host scrolls to the top on those.
-  const tab = (id: string, title: string) => `<button type="button" class="navlink" data-jump="${esc(id)}">${esc(title)}</button>`;
-  const nav = [tab("agents", "Agents"), tab("tools", "Tools"), tab("env", "Environment"), ...sections.map((s) => tab(s.id, s.title))].join("");
+  const tab = (id: string, title: string, n?: number) =>
+    `<button type="button" class="navlink" data-jump="${esc(id)}">${esc(title)}${n === undefined ? "" : `<span class="nav-count">${n}</span>`}</button>`;
+  const order = (team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {})).filter((n) => team.agents?.[n]);
+  const servers = Object.keys(team.mcp_servers ?? {}).length;
+  const nav = `<nav class="settings-nav" aria-label="Team settings sections">
+  <input type="search" id="filter" placeholder="Filter settings" aria-label="Filter settings">
+  <div class="nav-group" role="group" aria-label="Team"><span class="nav-title">Team</span>${tab("agents", "Agents", order.length)}${tab("tools", "Tools", servers)}${tab("env", "Environment")}</div>
+  <div class="nav-group" role="group" aria-label="Runs"><span class="nav-title">Runs</span>${sections.map((s) => tab(s.id, s.title)).join("")}</div>
+</nav>`;
   const body: string[] = [];
-  const order = team.agent_order?.length ? team.agent_order : Object.keys(team.agents ?? {});
-  const cards = order
-    .filter((n) => team.agents?.[n])
-    .map((n) => {
-      const a = team.agents[n];
-      const kind = a.role === "worker" ? `${a.size === "small" ? "small" : "large"} worker` : a.role;
-      const lead = a.role === "worker" ? (a.supervisor ? `in ${a.supervisor}'s group` : "shared") : "";
-      const fitRole = a.role === "worker" ? (a.size === "small" ? "small" : "worker") : a.role;
-      return `<div class="agent-card removable" data-fit-role="${esc(fitRole)}" data-agent="${esc(n)}" data-path="${esc(JSON.stringify(["agents", n]))}">
-      <div class="agent-head"><span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? n.slice(0, 1).toUpperCase())}</span><b>${esc(n)}</b><span class="muted">${esc(kind)}</span>${lead ? `<span class="pill small tone-none">${esc(lead)}</span>` : ""}<span class="grow"></span>
-      <button class="btn danger small" data-remove title="Remove this agent from the team file">Remove</button></div>
-      <p class="removed-note">Removed from the team file when you save.</p>
-      <div class="card-fields">${agentFields(n, a.role, info)
-        .map((f) => fieldHtml(f, team, info, a.backend))
-        .join("\n")}</div>
-    </div>`;
-    });
-  const addAgent = [
-    button("Add supervisor…", "addAgent", { arg: "supervisor", kind: "secondary" }),
-    button("Add worker…", "addAgent", { arg: "worker", kind: "secondary" }),
-    button("Add small worker…", "addAgent", { arg: "worker:small", kind: "secondary" }),
-    button("Add reviewer…", "addAgent", { arg: "reviewer", kind: "ghost" }),
-    button("Add researcher…", "addAgent", { arg: "researcher", kind: "ghost" }),
-  ];
-  body.push(`<section class="card settings" id="agents"><h2>Agents <span class="count">${cards.length}</span></h2>
-  <p class="muted small">Supervisors plan each request, split it into parts for their workers and check the combined result. Workers build: large ones the core of the work, small ones contained parts, which move to a large worker when a small one gets stuck. A worker in a supervisor's group works for that supervisor; shared workers work for all of them.</p>
-  <div class="toolbar">${addAgent.join("")}</div>
-  <div class="agents">${cards.join("\n")}</div>${modelCatalogHtml(info.choices.models, info.choices.backends)}</section>`);
+  const cards = order.map((n) => agentCard(n, team.agents[n], team, info));
+  body.push(`<section class="card settings" id="agents"><div class="section-head"><h2>Agents <span class="count">${cards.length}</span></h2>${button("Add agent…", "addAgent", { kind: "primary", small: true, title: "Add a supervisor, worker, reviewer or researcher" })}</div>
+  <p class="muted small">Supervisors plan each request, split it into parts for their workers and check the combined result. Workers build: large ones the core of the work, small ones contained parts, which move to a large worker when a small one gets stuck. A worker in a supervisor's group works for that supervisor; shared workers work for all of them. Open an agent to change its backend, model and instructions. Model prices are API prices per million input / output tokens; with a subscription, use counts against your plan instead.</p>
+  ${cards.length ? `<div class="agent-list">${cards.join("\n")}</div>` : `<p class="muted">No agents yet. Add a supervisor and a worker to start.</p>`}${modelCatalogHtml(info.choices.models, info.choices.backends)}</section>`);
   body.push(toolsSection(team, info));
   body.push(envSection(info.env));
   for (const s of sections) {
@@ -1297,9 +1274,42 @@ export function teamPage(info: TeamInfo): string {
   }
   return `${head}
 ${problems}
-<div class="settings-nav"><input type="search" id="filter" placeholder="Filter settings" aria-label="Filter settings">${nav}</div>
+<div class="settings-layout">
+${nav}
+<div class="settings-body">
 ${body.join("\n")}
-<p class="muted small none-match hidden">No setting matches the filter.</p>`;
+<p class="muted small none-match hidden">No setting matches the filter.</p>
+</div>
+</div>`;
+}
+
+/** What an agent is, as its card's head says it: "large worker", "reviewer". */
+export function agentKindLabel(a: Pick<TeamAgent, "role" | "size">): string {
+  return a.role === "worker" ? `${a.size === "small" ? "small" : "large"} worker` : a.role;
+}
+
+/** The line under a closed agent's name: its backend, model and effort. */
+export function agentSummary(a: Pick<TeamAgent, "backend" | "model" | "effort">): string {
+  return [a.backend, a.model || "default model", a.effort ? `${a.effort} effort` : ""].filter(Boolean).join(" · ");
+}
+
+/**
+ * An agent's card: a head that opens and closes it, with what the agent is
+ * and runs on, and its settings. The page's script opens cards (the ones
+ * open before a save, a new agent, a field the filter or an error points at).
+ */
+function agentCard(n: string, a: TeamAgent, team: Team, info: TeamInfo): string {
+  const lead = a.role === "worker" ? (a.supervisor ? `in ${a.supervisor}'s group` : "shared") : "";
+  const fitRole = a.role === "worker" ? (a.size === "small" ? "small" : "worker") : a.role;
+  const fieldsId = `agent-${n.replace(/[^A-Za-z0-9_-]/g, "_")}-fields`;
+  return `<div class="agent-card removable collapsible" data-fit-role="${esc(fitRole)}" data-agent="${esc(n)}" data-path="${esc(JSON.stringify(["agents", n]))}">
+      <div class="agent-head"><button type="button" class="agent-toggle" data-toggle aria-expanded="false" aria-controls="${esc(fieldsId)}" title="Show or hide ${esc(n)}'s settings"><span class="avatar role-${esc(a.role)}">${esc(ROLE_SYM[a.role] ?? n.slice(0, 1).toUpperCase())}</span><span class="agent-title"><span class="agent-name"><b>${esc(n)}</b><span class="muted agent-kind">${esc(agentKindLabel(a))}</span>${lead ? `<span class="pill small tone-none">${esc(lead)}</span>` : ""}</span><span class="agent-summary">${esc(agentSummary(a))}</span></span><span class="chev" aria-hidden="true"></span></button>
+      <button class="btn danger small" data-remove title="Remove this agent from the team file">Remove</button></div>
+      <p class="removed-note">Removed from the team file when you save.</p>
+      <div class="card-fields" id="${esc(fieldsId)}">${agentFields(n, a.role, info)
+        .map((f) => fieldHtml(f, team, info, a.backend))
+        .join("\n")}</div>
+    </div>`;
 }
 
 // ---- message composer --------------------------------------------------------

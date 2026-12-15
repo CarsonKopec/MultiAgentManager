@@ -6,9 +6,10 @@ A desktop app for crew on Windows, macOS and Linux. It shows every repository yo
 - a repository page to start a run (type `@` to attach files from the repository), see the team, and see its runs;
 - the run dashboard from the VS Code extension: stages, decisions waiting for you, tasks, CI, usage against the run's limits, agents, and a message box that mentions agents with `@`;
 - plans, task conversations, reports, CI failure logs and changes, rendered in the app;
-- the team settings editor from the VS Code extension, including MCP servers (*Add Jenkins…*, *Add GitHub…*, *List tools*);
+- the team settings editor from the VS Code extension: agents as rows that open to their settings, *Add agent…* with the role picked from a list, and MCP servers (*Add server…* for Jenkins, GitHub, Proxmox VE or another server, *List tools*);
 - **Check setup**, which saves the API keys your agents use in the system keychain (never showing them again), runs `crew doctor` and can switch the team to container mode;
-- notifications when a run needs you while the app is in the background.
+- notifications when a run needs you while the app is in the background;
+- **Settings** (the gear at the top of the sidebar, or Ctrl+, / ⌘,): the color theme, notifications, where crew runs (this computer or a server, and linking this computer to it), the projects in the sidebar, saved API keys, the MCP servers every project gets, and which app and crew these are.
 
 It talks to `crew api`, like the VS Code extension, and never resumes a stopped run on its own: a runner starts only when you act on the run.
 

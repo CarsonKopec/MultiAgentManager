@@ -103,6 +103,11 @@ Function ${un}CloseCrew
     MessageBox MB_OKCANCEL|MB_ICONINFORMATION "crew is open. Setup will close it and continue.$\r$\n$\r$\nRuns keep going while it is closed." /SD IDOK IDOK ask_done
     Abort
     ask_done:
+  ${EndIf}
+  ; Ask it to quit, and again every 2.5 seconds: a crew that is still
+  ; starting may not answer the first time.
+  IntOp $1 $R9 % 5
+  ${If} $1 == 0
     System::Call 'user32::FindWindowW(w "${APP_ID}-sic", w "${APP_ID}-siw") p .r1'
     ${If} $1 P<> 0
       ; COPYDATASTRUCT { ULONG_PTR dwData = 1542; DWORD cbData; PVOID lpData }

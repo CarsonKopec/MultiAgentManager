@@ -212,3 +212,18 @@ func TestApplyArchive(t *testing.T) {
 		t.Error("a broken archive was applied")
 	}
 }
+
+// Setup asks a running crew to quit before replacing it; Wails can pass that
+// on before startup has run, and the app must not drop it.
+func TestQuitAskedWhileStarting(t *testing.T) {
+	a := &App{}
+	a.secondInstance([]string{"--something"})
+	if a.quitOnStart {
+		t.Fatal("a second start without --quit made the app quit")
+	}
+	a.secondInstance([]string{quitFlag})
+	if !a.quitOnStart {
+		t.Fatal("--quit while starting was dropped; startup would not quit")
+	}
+	a.secondInstance([]string{quitFlag}) // asked again while quitting: ignored
+}

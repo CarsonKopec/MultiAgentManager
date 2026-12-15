@@ -43,8 +43,15 @@ type App struct {
 	server string    // the server shown (crew api over SSH); "" for this computer
 	link   *exec.Cmd // crew link, while the app keeps this computer linked
 
-	upd         updater
-	quitOnStart bool // started with --quit, and no other copy was running to quit
+	upd updater
+
+	// startMu orders startup against secondInstance, which Wails can call
+	// before startup has run.
+	startMu sync.Mutex
+	// quitOnStart: the app is to quit, as soon as it has started. Set when
+	// it starts with --quit (no other copy was running to quit) or another
+	// copy asks it to quit; later requests are then ignored.
+	quitOnStart bool
 }
 
 type fileList struct {
@@ -74,8 +81,11 @@ func NewApp() *App {
 }
 
 func (a *App) startup(ctx context.Context) {
+	a.startMu.Lock()
 	a.ctx = ctx
-	if a.quitOnStart {
+	quit := a.quitOnStart
+	a.startMu.Unlock()
+	if quit {
 		wruntime.Quit(ctx)
 		return
 	}
@@ -123,15 +133,28 @@ func (a *App) shutdown(ctx context.Context) {
 // secondInstance brings the window forward when the app is opened again,
 // or quits when that start asked it to (--quit, as the installer does).
 func (a *App) secondInstance(args []string) {
-	if a.ctx == nil {
+	quit := slices.Contains(args, quitFlag)
+	a.startMu.Lock()
+	ctx := a.ctx
+	if quit {
+		if a.quitOnStart {
+			// Quitting already (setup asks again while it waits).
+			a.startMu.Unlock()
+			return
+		}
+		// While the app is still starting, startup quits once it runs.
+		a.quitOnStart = true
+	}
+	a.startMu.Unlock()
+	if ctx == nil {
 		return
 	}
-	if slices.Contains(args, quitFlag) {
-		wruntime.Quit(a.ctx)
+	if quit {
+		wruntime.Quit(ctx)
 		return
 	}
-	wruntime.WindowUnminimise(a.ctx)
-	wruntime.WindowShow(a.ctx)
+	wruntime.WindowUnminimise(ctx)
+	wruntime.WindowShow(ctx)
 }
 
 // crew finds the crew program once the environment is loaded, and again

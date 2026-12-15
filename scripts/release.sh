@@ -25,7 +25,17 @@ fi
 sed -i.bak "s/^const version = \"[^\"]*\"/const version = \"$v\"/" cmd/crew/main.go
 sed -i.bak "s/\"productVersion\": \"[^\"]*\"/\"productVersion\": \"$v\"/" desktop/wails.json
 rm -f cmd/crew/main.go.bak desktop/wails.json.bak
-(cd editors/vscode && npm version "$v" --no-git-tag-version --allow-same-version >/dev/null)
+# Only the version fields: npm version would reformat package.json.
+(cd editors/vscode && node -e '
+const fs = require("fs");
+const v = process.argv[1];
+const pkg = fs.readFileSync("package.json", "utf8");
+fs.writeFileSync("package.json", pkg.replace(/^(  "version": ")[^"]*"/m, `$1${v}"`));
+const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
+lock.version = v;
+lock.packages[""].version = v;
+fs.writeFileSync("package-lock.json", JSON.stringify(lock, null, 2) + "\n");
+' "$v")
 scripts/check-versions.sh "$v"
 git add cmd/crew/main.go desktop/wails.json editors/vscode/package.json editors/vscode/package-lock.json
 git commit -q -m "Release $v"

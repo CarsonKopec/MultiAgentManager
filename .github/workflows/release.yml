@@ -1,0 +1,117 @@
+name: release
+
+# Publishes a GitHub release when a version tag (v1.2.3) is pushed: the
+# desktop app's installers and archives for Windows, macOS and Linux, the VS
+# Code extension, and the crew program alone for each system, with their
+# SHA-256 sums in SHA256SUMS. Installed copies of the app and the extension
+# look for new releases here and update themselves.
+#
+# scripts/release.sh VERSION sets the version and makes the tag.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  versions:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check-versions.sh "$GITHUB_REF_NAME"
+
+  desktop:
+    name: Build
+    needs: versions
+    uses: ./.github/workflows/desktop.yml
+
+  cli:
+    name: crew program
+    needs: versions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build crew for each system
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir -p cli
+          for target in linux/amd64 linux/arm64 darwin/arm64 darwin/amd64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            if [ "$os" = windows ]; then
+              ext=".exe"
+            fi
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w" -o "cli/crew-$v-$os-$arch$ext" ./cmd/crew
+          done
+          ls -l cli
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: crew-cli
+          path: cli/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: [desktop, cli]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Gather the files and their sums
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir release
+          find artifacts -type f -exec mv -t release {} +
+          cd release
+          for f in "crew-setup-$v-windows-amd64.exe" "crew-desktop-$v-windows-amd64.zip" \
+            "crew-setup-$v-darwin-universal.pkg" "crew-desktop-$v-darwin-universal.zip" \
+            "crew_${v}_amd64.deb" "crew-$v-1.x86_64.rpm" "crew-desktop-$v-linux-amd64.tar.gz" \
+            "crew-vscode-$v.vsix" "crew-$v-linux-amd64" "crew-$v-windows-amd64.exe"; do
+            if [ ! -f "$f" ]; then
+              echo "The release is missing $f." >&2
+              ls -l >&2
+              exit 1
+            fi
+          done
+          sha256sum -- * >SHA256SUMS
+          cat SHA256SUMS
+          cat >../notes.md <<EOF
+          ## Install
+
+          | System | File |
+          | --- | --- |
+          | Windows 10 and 11 | \`crew-setup-$v-windows-amd64.exe\` (or the \`.zip\`, to run crew without installing it) |
+          | macOS | \`crew-setup-$v-darwin-universal.pkg\` |
+          | Debian and Ubuntu | \`crew_${v}_amd64.deb\`: \`sudo apt install ./crew_${v}_amd64.deb\` |
+          | Fedora and openSUSE | \`crew-$v-1.x86_64.rpm\`: \`sudo dnf install ./crew-$v-1.x86_64.rpm\` |
+          | VS Code | \`crew-vscode-$v.vsix\`: Extensions view, ⋯, Install from VSIX… |
+          | crew alone (a server) | \`crew-$v-linux-amd64\`, \`crew-$v-linux-arm64\` and the other \`crew-$v-*\` files |
+
+          Installed copies of the app and of the VS Code extension find this release and offer to update. \`SHA256SUMS\` lists each file's SHA-256.
+
+          EOF
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "crew ${GITHUB_REF_NAME#v}" --notes-file notes.md --generate-notes

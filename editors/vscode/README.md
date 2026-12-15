@@ -7,6 +7,20 @@ diff editor, and edit the team's settings.
 
 It works in VS Code and in editors built on it (Cursor, Windsurf, VSCodium).
 
+## Install
+
+Download `crew-vscode-<version>.vsix` from the [newest release](https://github.com/CarsonKopec/MultiAgentManager/releases/latest), then
+in VS Code open the Extensions view, choose **⋯ › Install from VSIX…** and pick
+it (or run `code --install-extension crew-vscode-<version>.vsix`). It needs the
+crew program: the desktop app's installers put it on your PATH, or set
+`crew.path`.
+
+The extension looks for a newer release when VS Code starts, at most twice a
+day, and offers to install it: **Install** downloads the release's `.vsix`,
+checks it against the release's `SHA256SUMS`, installs it and offers to
+reload the window. *crew: Check for Updates* looks any time; the
+`crew.checkForUpdates` setting turns the automatic look off.
+
 ## What you get
 
 - **Runs view.** This workspace's runs, newest first, with the stage each one
@@ -123,7 +137,7 @@ Host, or package and install it:
 
 ```powershell
 npm run package
-code --install-extension crew-0.3.0.vsix
+code --install-extension crew-<version>.vsix
 ```
 
 The package script passes `--skip-license --allow-missing-repository` so

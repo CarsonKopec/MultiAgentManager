@@ -1,11 +1,12 @@
 // The app's settings: how it looks and notifies, where crew runs, the
 // projects in the sidebar, the keys crew keeps, the MCP servers every project
-// gets, and which app and crew these are. Each section saves as you change
-// it; there is no Save button.
+// gets, updates, and which app and crew these are. Each section saves as you
+// change it; there is no Save button.
 
 import type { MCPServer, TeamInfo } from "../../../../editors/vscode/src/model";
 import { app, asError, type ServersState } from "../bridge";
 import type { Crumb, Ctx, View } from "../context";
+import { renderMarkdown, safeHref } from "../markdown";
 import { baseName } from "../paths";
 import { addServer, chooseLink, forgetServer, pickRepo, useServer } from "../servers";
 import { applyTheme, resolveTheme, themes } from "../theme";
@@ -21,6 +22,7 @@ export const SETTINGS_SECTIONS = [
   { id: "projects", title: "Projects" },
   { id: "keys", title: "API keys" },
   { id: "tools", title: "Servers for every project" },
+  { id: "updates", title: "Updates" },
   { id: "about", title: "About" },
 ] as const;
 
@@ -32,6 +34,9 @@ export class SettingsView implements View {
   private readonly sections = new Map<string, HTMLElement>();
   private readonly onScroll = () => this.spy();
   private spyQueued = false;
+  private offUpdates?: () => void;
+  /** Whether "What's new" is open; redraws (download progress) keep it so. */
+  private notesOpen = false;
 
   constructor(
     private readonly ctx: Ctx,
@@ -76,6 +81,7 @@ export class SettingsView implements View {
             this.projects(),
             keys.el,
             this.tools(),
+            this.updates(),
             this.about(),
           ),
         ),
@@ -91,6 +97,7 @@ export class SettingsView implements View {
 
   dispose(): void {
     this.scroller?.removeEventListener("scroll", this.onScroll);
+    this.offUpdates?.();
   }
 
   // ---- layout -------------------------------------------------------------------
@@ -331,6 +338,101 @@ export class SettingsView implements View {
       }
     })();
     return el;
+  }
+
+  private updates(): HTMLElement {
+    const u = this.ctx.updates;
+    const windows = this.ctx.info.platform === "windows";
+    const body = h("div", {});
+    const auto = h("input", { type: "checkbox", role: "switch", checked: u.auto, "aria-label": "Look for updates automatically" });
+    auto.addEventListener("change", () => {
+      u.auto = auto.checked;
+    });
+    const draw = () => fill(body, ...this.updateRows());
+    this.offUpdates = u.onChange(draw);
+    draw();
+    return this.section(
+      "updates",
+      "Updates",
+      windows
+        ? "The app looks for new releases of crew on GitHub and installs them itself: it replaces the app, and the crew program beside it when it has one. Your settings, keys and runs stay as they are."
+        : "The app looks for new releases of crew on GitHub. Install a new one with its installer for this system, from the release's page.",
+      body,
+      this.row(
+        "Look for updates automatically",
+        "When the app starts and twice a day while it runs. It sends GitHub nothing about you or your projects.",
+        h("label", { class: "switch" }, auto, h("span", { class: "slider", "aria-hidden": "true" })),
+      ),
+    );
+  }
+
+  private updateRows(): Node[] {
+    const u = this.ctx.updates;
+    const i = u.info;
+    const current = this.ctx.info.version;
+    const dev = !/^\d+\.\d+\.\d+/.test(current);
+    let title = `crew desktop ${current}`;
+    let detail: Node | string;
+    if (u.installing) {
+      title = `Installing crew ${i?.latest ?? ""}`;
+      detail = `Downloading… ${Math.round(u.progress * 100)}%`;
+    } else if (i?.installed) {
+      title = `crew ${i.latest} is installed`;
+      detail = "Restart the app to use it. Runs keep going while it restarts.";
+    } else if (i?.newer) {
+      title = `crew ${i.latest} is available`;
+      detail = `You have ${current}.${i.published ? ` Released ${new Date(i.published).toLocaleDateString()}.` : ""}`;
+    } else if (u.checking) {
+      detail = "Looking for updates…";
+    } else if (u.error) {
+      detail = h("p", { class: "tone-bad" }, u.error);
+    } else if (dev) {
+      detail = "A development build: it is not updated from releases.";
+    } else if (i && !i.latest) {
+      detail = "No release of crew is published yet.";
+    } else if (i) {
+      detail = `This is the newest release.${u.lastCheck ? ` Checked ${new Date(u.lastCheck).toLocaleString()}.` : ""}`;
+    } else {
+      detail = "Not checked yet.";
+    }
+    const end: (Node | null)[] = [];
+    if (i?.installed) {
+      end.push(h("button", { class: "btn primary small", onclick: () => void u.restart() }, icon("refresh"), "Restart now"));
+    } else if (i?.newer && i.can_install) {
+      end.push(h("button", { class: "btn primary small", disabled: u.installing, onclick: () => void u.install() }, icon("download"), "Update and restart"));
+    } else if (i?.newer) {
+      end.push(h("button", { class: "btn primary small", onclick: () => void guard(() => app().OpenURL(i.url)) }, icon("download"), "Get the installer"));
+    }
+    end.push(h("button", { class: "btn ghost small", disabled: u.checking || u.installing, onclick: () => void u.check() }, "Check now"));
+    const rows: Node[] = [this.row(title, detail, ...end)];
+    if (i?.newer && i.notes.trim()) {
+      const notes = h("div", { class: "doc update-notes" });
+      notes.innerHTML = renderMarkdown(i.notes);
+      // Links open in the browser, never in the app's window.
+      notes.addEventListener("click", (e) => {
+        const a = e.target instanceof Element ? e.target.closest("a") : null;
+        if (!a) {
+          return;
+        }
+        e.preventDefault();
+        const href = a.getAttribute("data-href") ?? a.getAttribute("href") ?? "";
+        if (/^https?:/i.test(href) && safeHref(href)) {
+          void guard(() => app().OpenURL(href));
+        }
+      });
+      const details = h(
+        "details",
+        { class: "update-details", open: this.notesOpen },
+        h("summary", {}, `What's new in ${i.latest}`),
+        notes,
+        h("button", { class: "btn ghost small", onclick: () => void guard(() => app().OpenURL(i.url)) }, "Open the release page"),
+      );
+      details.addEventListener("toggle", () => {
+        this.notesOpen = details.open;
+      });
+      rows.push(details);
+    }
+    return rows;
   }
 
   private about(): HTMLElement {

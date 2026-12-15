@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,9 @@ type App struct {
 
 	server string    // the server shown (crew api over SSH); "" for this computer
 	link   *exec.Cmd // crew link, while the app keeps this computer linked
+
+	upd         updater
+	quitOnStart bool // started with --quit, and no other copy was running to quit
 }
 
 type fileList struct {
@@ -71,6 +75,13 @@ func NewApp() *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	if a.quitOnStart {
+		wruntime.Quit(ctx)
+		return
+	}
+	if exe := selfPath(); exe != "" {
+		go removeOld(filepath.Dir(exe), filepath.Base(exe))
+	}
 	go func() {
 		a.envErr = loadShellEnv()
 		if a.envErr != nil {
@@ -109,9 +120,14 @@ func (a *App) shutdown(ctx context.Context) {
 	}
 }
 
-// secondInstance brings the window forward when the app is opened again.
-func (a *App) secondInstance() {
+// secondInstance brings the window forward when the app is opened again,
+// or quits when that start asked it to (--quit, as the installer does).
+func (a *App) secondInstance(args []string) {
 	if a.ctx == nil {
+		return
+	}
+	if slices.Contains(args, quitFlag) {
+		wruntime.Quit(a.ctx)
 		return
 	}
 	wruntime.WindowUnminimise(a.ctx)

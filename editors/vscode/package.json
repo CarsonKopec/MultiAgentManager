@@ -97,7 +97,8 @@
       { "command": "crew.copyId", "title": "Copy ID", "category": "crew" },
       { "command": "crew.doctor", "title": "Check Setup (crew doctor)", "category": "crew" },
       { "command": "crew.init", "title": "Create team.yaml (crew init)", "category": "crew" },
-      { "command": "crew.showLog", "title": "Show Extension Log", "category": "crew" }
+      { "command": "crew.showLog", "title": "Show Extension Log", "category": "crew" },
+      { "command": "crew.checkForUpdates", "title": "Check for Updates", "category": "crew" }
     ],
     "menus": {
       "view/title": [
@@ -208,6 +209,11 @@
           "type": "boolean",
           "default": true,
           "description": "Show a notification when an agent asks you a question, an approval is requested, or CI on a run's pull request finishes."
+        },
+        "crew.checkForUpdates": {
+          "type": "boolean",
+          "default": true,
+          "description": "Look for new releases of crew on GitHub when VS Code starts (at most twice a day) and offer to install the newer extension. crew: Check for Updates looks any time."
         }
       }
     }

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs after the installer puts crew.app in Applications: links the crew
+# program into /usr/local/bin, so it runs from a terminal. A crew there that
+# is not such a link (installed some other way) is left alone.
+target="${2%/}/Applications/crew.app/Contents/MacOS/crew"
+link=/usr/local/bin/crew
+mkdir -p /usr/local/bin
+if [ ! -e "$link" ] || [ -L "$link" ]; then
+  ln -sf "$target" "$link"
+fi
+exit 0

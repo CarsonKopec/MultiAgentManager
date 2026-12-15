@@ -9,7 +9,8 @@ A desktop app for crew on Windows, macOS and Linux. It shows every repository yo
 - the team settings editor from the VS Code extension: agents as rows that open to their settings, *Add agent…* with the role picked from a list, and MCP servers (*Add server…* for Jenkins, GitHub, Proxmox VE or another server, *List tools*);
 - **Check setup**, which saves the API keys your agents use in the system keychain (never showing them again), runs `crew doctor` and can switch the team to container mode;
 - notifications when a run needs you while the app is in the background;
-- **Settings** (the gear at the top of the sidebar, or Ctrl+, / ⌘,): the color theme, notifications, where crew runs (this computer or a server, and linking this computer to it), the projects in the sidebar, saved API keys, the MCP servers every project gets, and which app and crew these are.
+- **Settings** (the gear at the top of the sidebar, or Ctrl+, / ⌘,): the color theme, notifications, where crew runs (this computer or a server, and linking this computer to it), the projects in the sidebar, saved API keys, the MCP servers every project gets, updates, and which app and crew these are;
+- updates from crew's GitHub releases (see [Updates](#updates)).
 
 It talks to `crew api`, like the VS Code extension, and never resumes a stopped run on its own: a runner starts only when you act on the run.
 
@@ -17,11 +18,17 @@ It follows the system's light or dark appearance. On Windows 11 the window uses 
 
 ## Install
 
-Download the archive for your platform from a run of the **desktop** workflow on GitHub (Actions → desktop → a run → Artifacts), or build it (below). Each archive includes the crew CLI.
+Get the installer for your system from the [newest release](https://github.com/CarsonKopec/MultiAgentManager/releases/latest). Each one includes the crew CLI. (Every push also builds them: Actions → desktop → a run → Artifacts. Or build them yourself, below.)
 
-- **Windows** (`…-windows-amd64.zip`): extract it (right-click → **Extract All**) and run `crew-desktop.exe`; keep `crew.exe` next to it. The app is not code-signed, so for a downloaded copy Windows SmartScreen may say it protected your PC: choose **More info**, then **Run anyway**. To start it from the Start menu, right-click `crew-desktop.exe` and choose **Pin to Start**. The app needs the Microsoft Edge WebView2 runtime: Windows 11 includes it, and Windows 10 gets it with Microsoft Edge.
-- **macOS** (`…-darwin-universal.zip`, for Apple silicon and Intel Macs): unzip and move `crew.app` to Applications. The app is not signed with a Developer ID, so the first time, right-click it and choose **Open**, or run `xattr -dr com.apple.quarantine /Applications/crew.app`. The crew CLI is at `crew.app/Contents/MacOS/crew`; to use it in a terminal, link it onto your PATH: `ln -s /Applications/crew.app/Contents/MacOS/crew /usr/local/bin/crew`.
-- **Linux**: extract it and run `./install.sh`, which puts `crew` and `crew-desktop` in `~/.local/bin` and adds crew to the applications menu. The app needs GTK 3 and WebKitGTK (`libwebkit2gtk-4.1-0` on Debian and Ubuntu, `webkit2gtk4.1` on Fedora).
+- **Windows 10 and 11** (`crew-setup-<version>-windows-amd64.exe`): run it. It installs crew for you alone, without administrator rights, in `%LOCALAPPDATA%\Programs\crew`, and adds it to the Start menu and to Installed apps. It can also put `crew` on your PATH (on unless you untick it), add a desktop shortcut and start crew when you sign in; run it again to change those, or to update. If crew is open, setup closes it first; runs keep going. Uninstall crew from **Settings › Apps › Installed apps**: your settings, saved keys and runs stay. Setup is not code-signed, so Windows SmartScreen may say it protected your PC: choose **More info**, then **Run anyway**. The app needs the Microsoft Edge WebView2 runtime: Windows 11 includes it, and Windows 10 gets it with Microsoft Edge (setup says if it is missing). To use crew without installing it, the `crew-desktop-<version>-windows-amd64.zip` holds `crew-desktop.exe` and `crew.exe`; keep them side by side.
+- **macOS** (`crew-setup-<version>-darwin-universal.pkg`, for Apple silicon and Intel Macs): open it and follow the installer. It puts crew in Applications and links `crew` into `/usr/local/bin` (unless another `crew` is already there). The package is not signed with a Developer ID, so the first time macOS may refuse to open it: choose **Open Anyway** in **System Settings › Privacy & Security**. The app it installs opens without asking. To remove crew, move it from Applications to the Bin and delete `/usr/local/bin/crew`. The `crew-desktop-<version>-darwin-universal.zip` holds just `crew.app`; a copy from there needs right-click → **Open** the first time.
+- **Debian and Ubuntu** (`crew_<version>_amd64.deb`): `sudo apt install ./crew_<version>_amd64.deb`. **Fedora and openSUSE** (`crew-<version>-1.x86_64.rpm`): `sudo dnf install ./crew-<version>-1.x86_64.rpm`, or `sudo zypper install` it. Both put `crew` and `crew-desktop` in `/usr/bin` and crew in the applications menu, and bring GTK 3 and WebKitGTK 4.1 along; remove crew with `sudo apt remove crew` or `sudo dnf remove crew`. On other distributions, extract `crew-desktop-<version>-linux-amd64.tar.gz` and run `./install.sh`, which puts `crew` and `crew-desktop` in `~/.local/bin` and adds crew to the applications menu; the app needs GTK 3 and WebKitGTK 4.1.
+
+## Updates
+
+The app looks for a newer release of crew when it starts and twice a day while it runs, and shows **Update** at the bottom of the sidebar when there is one; **Settings › Updates** shows what's new, looks again (**Check now**) and turns the automatic look off. It asks GitHub only for the newest release, and sends nothing about you or your projects.
+
+On Windows the app installs the update itself: **Update and restart** downloads the release's zip, checks it against the release's `SHA256SUMS`, replaces the app and the `crew.exe` beside it (when it has one there, as an installed crew does; runs going on keep using the old crew until they finish), and restarts. A copy that uses a crew from elsewhere (`CREW_BIN`, PATH) updates only the app. On macOS and Linux, **Get the installer** opens the release: install its package over the old one.
 
 ## Which crew it uses
 
@@ -64,12 +71,21 @@ On Linux, also install the GTK and WebKitGTK development packages (`libgtk-3-dev
 
 ```sh
 cd desktop
-./package.sh            # builds the app and the crew CLI, archives them in build/dist/
+./package.sh            # builds the app and the crew CLI, archives them and builds the installer in build/dist/
 wails dev               # runs the app with live reload; also serves it at http://localhost:34115
 wails build             # just the app, in build/bin/
 ```
 
-`package.sh` builds for the platform it runs on (on Windows, run it from Git Bash); on macOS it builds one app for Apple silicon and Intel. Before archiving, it checks that the crew CLI and the app start (the app without opening a window; on macOS both architectures, the Intel one when Rosetta is installed). The [desktop workflow](../.github/workflows/desktop.yml) runs it on Windows, macOS and Linux.
+`package.sh` builds for the platform it runs on (on Windows, run it from Git Bash); on macOS it builds one app for Apple silicon and Intel. Before archiving, it checks that the crew CLI and the app start (the app without opening a window; on macOS both architectures, the Intel one when Rosetta is installed). Then it builds the system's installer: on Windows with NSIS's `makensis` ([packaging/windows/crew.nsi](packaging/windows/crew.nsi)), on macOS with `pkgbuild` and `productbuild` (the Xcode command line tools), and on Linux a `.deb` with `dpkg-deb` and an `.rpm` with `rpmbuild`. It skips an installer whose tool is missing, unless `CREW_INSTALLER=required`. The [desktop workflow](../.github/workflows/desktop.yml) runs it on Windows, macOS and Linux, then installs, checks and removes crew with each installer.
+
+### Releasing
+
+```sh
+scripts/release.sh 1.2.3        # sets 1.2.3 in crew, the app and the extension; commits and tags v1.2.3
+git push origin HEAD v1.2.3     # the release workflow publishes it
+```
+
+The [release workflow](../.github/workflows/release.yml) runs on a `v*` tag: it checks that the tag is the version in the code, builds and tries everything as the desktop workflow does, builds the crew CLI alone for Linux, macOS and Windows, and publishes a GitHub release with all of it and a `SHA256SUMS` file. Installed apps and extensions update from there.
 
 Tests:
 

@@ -10,6 +10,7 @@ import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentState
 import { RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
 import { CrewState } from "./state";
 import { InboxProvider, Node, RunsProvider, runLabel } from "./tree";
+import { Updates } from "./updates";
 
 let output: vscode.OutputChannel;
 
@@ -39,10 +40,12 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const inboxView = vscode.window.createTreeView("crew.inbox", { treeDataProvider: inbox });
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   status.name = "crew";
+  const updates = new Updates(ctx, log);
   const runPanels = new RunPanels(ctx.extensionUri, state, report);
   const teamPanels = new TeamPanels(ctx.extensionUri, state, log);
   ctx.subscriptions.push(
     state,
+    updates,
     docs,
     runPanels,
     teamPanels,
@@ -817,6 +820,8 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
   });
 
+  reg("crew.checkForUpdates", () => updates.check(true));
+
   reg("crew.doctor", async () => {
     const folder = folderFor();
     output.show(true);
@@ -914,6 +919,7 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
     await state.refreshRuns();
   })();
+  updates.start();
 }
 
 export function deactivate(): void {

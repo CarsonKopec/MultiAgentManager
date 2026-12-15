@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
+	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/menu"
@@ -29,7 +31,13 @@ func main() {
 		printEnv(os.Args[2])
 		return
 	}
+	if len(os.Args) == 3 && os.Args[1] == waitFlag {
+		// Restarting after an update: the old copy holds the one-window
+		// lock until it has quit.
+		waitForExit(os.Args[2], 20*time.Second)
+	}
 	app := NewApp()
+	app.quitOnStart = slices.Contains(os.Args[1:], quitFlag)
 	var appMenu *menu.Menu
 	if runtime.GOOS == "darwin" {
 		// Without an Edit menu, copy and paste shortcuts do nothing on macOS.
@@ -51,6 +59,7 @@ func main() {
 		MinWidth:         880,
 		MinHeight:        560,
 		BackgroundColour: background,
+		StartHidden:      app.quitOnStart,
 		AssetServer:      &assetserver.Options{Assets: assets},
 		Menu:             appMenu,
 		OnStartup:        app.startup,
@@ -58,7 +67,7 @@ func main() {
 		Bind:             []interface{}{app},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId:               "c7e0b3a2-crew-desktop",
-			OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.secondInstance() },
+			OnSecondInstanceLaunch: func(d options.SecondInstanceData) { app.secondInstance(d.Args) },
 		},
 		Windows: &windows.Options{
 			Theme:                windows.SystemDefault,

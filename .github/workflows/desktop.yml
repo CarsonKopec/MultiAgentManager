@@ -1,15 +1,18 @@
 name: desktop
 
 # Builds the crew desktop app with the crew CLI inside it on Windows, macOS
-# (one app for Apple silicon and Intel) and Linux, after its tests pass, and
-# uploads each archive as an artifact.
+# (one app for Apple silicon and Intel) and Linux, after its tests pass, with
+# each system's installer, which it tries: it installs, checks and removes
+# crew on the runner. It also tests and packages the VS Code extension.
+# Each archive, installer and the extension are uploaded as artifacts. The
+# release workflow runs this one for a version tag and publishes the files.
 
 on:
   push:
+    branches: ["**"]
     paths: &paths
       - desktop/**
-      - editors/vscode/src/**
-      - editors/vscode/media/**
+      - editors/vscode/**
       - cmd/**
       - internal/**
       - go.mod
@@ -18,6 +21,7 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -33,6 +37,9 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # Every system's installer is part of the build here.
+      CREW_INSTALLER: required
     steps:
       - uses: actions/checkout@v7
 
@@ -53,7 +60,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config rpm
+
+      - name: Install NSIS
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v makensis >/dev/null && [ ! -x "/c/Program Files (x86)/NSIS/makensis.exe" ]; then
+            choco install nsis --no-progress -y
+          fi
 
       - name: Install the wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
@@ -76,9 +90,117 @@ jobs:
       - name: Package
         run: desktop/package.sh
 
-      # The archive is uploaded as it is (no zip around it), under its own name.
+      # Install, check, run setup again over it (an update) and uninstall.
+      - name: Try the installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem desktop/build/dist/crew-setup-*.exe).FullName
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\crew'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\crew'
+          $onPath = { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $dir }
+          foreach ($round in 1, 2) {
+            $app = $null
+            if ($round -eq 2) {
+              # Setup closes an open crew (it asks it to quit) before replacing it.
+              $app = Start-Process -FilePath (Join-Path $dir 'crew-desktop.exe') -PassThru
+              Start-Sleep -Seconds 8
+              if ($app.HasExited) { Write-Warning "crew did not stay open on this runner (exit $($app.ExitCode)); skipping the close check"; $app = $null }
+            }
+            Start-Process -FilePath $setup -ArgumentList '/S' -Wait
+            if ($app -and -not $app.WaitForExit(5000)) { throw 'setup did not close the open crew' }
+            foreach ($f in 'crew-desktop.exe', 'crew.exe', 'uninstall.exe') {
+              if (-not (Test-Path (Join-Path $dir $f))) { throw "setup did not install $f" }
+            }
+            & (Join-Path $dir 'crew.exe') version
+            if (-not (& $onPath)) { throw 'setup did not put crew on PATH' }
+            if (-not (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'crew.lnk'))) { throw 'no Start menu shortcut' }
+            "Installed apps lists crew $((Get-ItemProperty $key).DisplayVersion)"
+          }
+          # The uninstaller runs a copy of itself and returns at once.
+          Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait
+          for ($i = 0; $i -lt 60 -and (Test-Path (Join-Path $dir 'crew-desktop.exe')); $i++) { Start-Sleep -Milliseconds 500 }
+          if (Test-Path (Join-Path $dir 'crew-desktop.exe')) { throw 'the uninstaller left crew-desktop.exe' }
+          if (& $onPath) { throw 'the uninstaller left crew on PATH' }
+          if (Test-Path $key) { throw 'the uninstaller left crew in Installed apps' }
+          'Installed, updated and removed.'
+
+      - name: Try the installer
+        if: runner.os == 'macOS'
+        run: |
+          sudo installer -pkg desktop/build/dist/crew-setup-*.pkg -target /
+          test -x /Applications/crew.app/Contents/MacOS/crew
+          /usr/local/bin/crew version
+          codesign --verify --strict /Applications/crew.app
+
+      - name: Try the packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./desktop/build/dist/crew_*.deb
+          crew version
+          test -x /usr/bin/crew-desktop
+          test -f /usr/share/applications/crew-desktop.desktop
+          sudo apt-get remove -y crew
+          if [ -e /usr/bin/crew ] || [ -e /usr/bin/crew-desktop ]; then echo "removing the package left crew in /usr/bin" >&2; exit 1; fi
+          rpm -qip desktop/build/dist/crew-*.rpm
+          rpm -qlp desktop/build/dist/crew-*.rpm
+
+      # Each file is uploaded as it is (no zip around it), under its own name.
       - uses: actions/upload-artifact@v7
         with:
           path: desktop/build/dist/crew-desktop-*
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the installer
+        if: runner.os != 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          path: desktop/build/dist/crew-setup-*
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the Debian package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          path: desktop/build/dist/crew_*.deb
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload the RPM package
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          path: desktop/build/dist/crew-*.rpm
+          archive: false
+          if-no-files-found: error
+
+  vscode:
+    name: VS Code extension
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+
+      - name: Test
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+      - name: Package
+        run: npm run package -- --out "crew-vscode-$(node -p 'require("./package.json").version').vsix"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: editors/vscode/crew-vscode-*.vsix
           archive: false
           if-no-files-found: error

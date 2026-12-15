@@ -14,6 +14,7 @@ import { runState } from "./status";
 import { Store } from "./store";
 import { initTheme, pickTheme } from "./theme";
 import { windowControls } from "./titlebar";
+import { Updates } from "./updates";
 import { fill, guard, h, icon, quickOpen, toast, toastArea, wordmark } from "./ui";
 import { DocView } from "./views/doc";
 import { DoctorView } from "./views/doctor";
@@ -44,6 +45,7 @@ class Shell implements Ctx {
   client: CrewClient;
   info: AppInfo;
   settings: Settings;
+  updates: Updates;
 
   private route: Route = { view: "welcome" };
   private view?: View;
@@ -65,6 +67,8 @@ class Shell implements Ctx {
     this.projectList,
   );
   private readonly status = h("div", { class: "side-status" });
+  /** A newer release, beside the connection status; kept across status redraws. */
+  private readonly updateSlot = h("span", { class: "update-slot" });
   private readonly crumbsEl = h("div", { class: "crumbs" });
   private readonly actionsEl = h("div", { class: "bar-actions" });
   private readonly backBtn = h("button", { class: "icon-btn", title: "Back (Alt+Left)", onclick: () => this.back() }, icon("back"));
@@ -77,6 +81,8 @@ class Shell implements Ctx {
     this.store = new Store(this.client, () => this.settings.projects, (line) => console.warn(line));
     this.store.onChange((run) => this.onStoreChange(run));
     this.client.on("exit", (msg) => this.drawStatus(msg));
+    this.updates = new Updates(this);
+    this.updates.onChange(() => this.drawUpdate());
     this.side.append(this.projectsSection);
   }
 
@@ -463,9 +469,33 @@ class Shell implements Ctx {
       h("span", { class: `dot ${err ? "tone-bad" : this.version ? "tone-good" : "tone-dim"}` }),
       h("span", { class: "status-text", title: err || this.info.crew }, err ? firstLine(err, 60) : this.version ? `crew ${this.version}${placeLabel(this)}` : "connecting…"),
       h("span", { class: "grow" }),
+      this.updateSlot,
       placeButton(this),
       h("button", { class: "icon-btn small", title: "Check setup", onclick: () => this.nav({ view: "doctor", repo: this.currentRepo() }) }, icon("stethoscope", "icon small")),
     );
+  }
+
+  private drawUpdate(): void {
+    const u = this.updates;
+    const i = u.info;
+    if (i?.installed) {
+      fill(
+        this.updateSlot,
+        h("button", { class: "update-pill", title: `crew ${i.latest} is installed; restart the app to use it`, onclick: () => void u.restart() }, icon("refresh", "icon small"), "Restart"),
+      );
+    } else if (i?.newer) {
+      fill(
+        this.updateSlot,
+        h(
+          "button",
+          { class: "update-pill", title: `crew ${i.latest} is available`, onclick: () => this.nav({ view: "settings", section: "updates" }) },
+          icon("download", "icon small"),
+          u.installing ? `${Math.round(u.progress * 100)}%` : "Update",
+        ),
+      );
+    } else {
+      fill(this.updateSlot);
+    }
   }
 
   private currentRepo(): string | undefined {
@@ -666,6 +696,7 @@ async function main(): Promise<void> {
     }
   }, 15_000);
   setInterval(() => shell.tick(), 30_000);
+  shell.updates.start();
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) {
       void shell.refresh();

@@ -5,6 +5,7 @@ import type { AppInfo } from "./bridge";
 import type { CrewClient } from "./client";
 import type { Store } from "./store";
 import type { Theme } from "./theme";
+import type { Updates } from "./updates";
 
 export type DocKind = "plan" | "run" | "timeline" | "approval" | "artifact" | "diff" | "log";
 
@@ -32,6 +33,8 @@ export interface Settings {
   pageState: Record<string, unknown>;
   /** The route open when the app last closed. */
   last?: Route;
+  /** Looking for new releases: on unless check is false; when it last looked. */
+  updates?: { check?: boolean; lastCheck?: number };
 }
 
 export const DEFAULT_SETTINGS: Settings = { projects: [], hidden: [], collapsed: [], notifications: true, pageState: {} };
@@ -61,6 +64,8 @@ export interface Ctx {
   restoreProject(repo: string): void;
   /** The crew version the app is talking to, once known. */
   crewVersion(): string;
+  /** New releases of crew, and installing them. */
+  updates: Updates;
   /** The projects shown in the sidebar, in order. */
   projects(): string[];
 }

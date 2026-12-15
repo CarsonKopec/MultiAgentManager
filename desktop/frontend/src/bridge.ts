@@ -23,6 +23,23 @@ export interface ServersState {
   linked: boolean;
 }
 
+/** The newest release of crew next to this app's version (update.go). */
+export interface UpdateInfo {
+  current: string;
+  /** The newest release's version; empty when none is published. */
+  latest: string;
+  newer: boolean;
+  /** The release's page. */
+  url: string;
+  notes: string;
+  published: string;
+  /** The app installs it itself (Windows); elsewhere the release page has its installer. */
+  can_install: boolean;
+  size: number;
+  /** In place, and runs once the app restarts. */
+  installed: boolean;
+}
+
 export interface CrewOutput {
   output: string;
   code: number;
@@ -53,6 +70,9 @@ interface GoApp {
   RemoveServer(host: string): Promise<void>;
   UseServer(host: string): Promise<AppInfo>;
   SetLink(host: string): Promise<void>;
+  CheckUpdate(): Promise<UpdateInfo>;
+  InstallUpdate(): Promise<UpdateInfo>;
+  RestartApp(): Promise<void>;
 }
 
 interface WailsRuntime {

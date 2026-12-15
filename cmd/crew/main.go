@@ -20,7 +20,7 @@ import (
 	"crew/internal/runner"
 )
 
-const version = "0.2.0"
+const version = "0.4.0"
 
 func init() { integrations.ClientVersion = version }
 

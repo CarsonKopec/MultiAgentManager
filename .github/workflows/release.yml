@@ -57,9 +57,11 @@ jobs:
           done
           ls -l cli
 
+      # One zipped artifact; its name keeps it out of the publish job's crew*
+      # download.
       - uses: actions/upload-artifact@v7
         with:
-          name: crew-cli
+          name: cli-binaries
           path: cli/
           if-no-files-found: error
 
@@ -72,8 +74,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          name: cli-binaries
+          path: artifacts
+
+      # The desktop workflow uploads each file as it is. Kept so, the .zip
+      # archives among them are not unzipped (they are named by the server,
+      # after the file).
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: crew*
           path: artifacts
           merge-multiple: true
+          skip-decompress: true
 
       - name: Gather the files and their sums
         run: |

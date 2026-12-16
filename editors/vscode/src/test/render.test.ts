@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { COMPOSER, agentKindLabel, agentSummary, applyCard, chatText, ciCard, composerData, envSection, esc, globalToolsPage, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
-import { AGENT_KINDS, AgentEvent, Message, SERVER_KINDS, Snapshot, Task, TeamInfo, agentChanges, agentKind, isSession, requestTasks, sessionBusy, sessionLead, sessionRequests, teamSupervisors, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
+import { COMPOSER, agentKindLabel, builderPage, agentSummary, applyCard, chatText, ciCard, composerData, envSection, esc, globalToolsPage, modelCatalogHtml, modelSpec, runPage, teamPage, tokenCount } from "../html";
+import { AGENT_KINDS, AgentEvent, BuilderInfo, countsText, Message, SERVER_KINDS, Snapshot, Task, TeamInfo, agentChanges, agentKind, isSession, requestTasks, sessionBusy, sessionLead, sessionRequests, teamSupervisors, agentNameProblem, ciCounts, ciMark, currentStage, groupByStage, newAgentName, parseDiffFiles, shortRev, stageState, taskTitle } from "../model";
 import { pipeline, renderRun, renderTimeline } from "../render";
 
 function task(seq: number, kind: Task["kind"], state: Task["state"], extra: Partial<Task> = {}): Task {
@@ -544,7 +544,7 @@ test("each agent picks a model from its backend's list, with what the model suit
   const cat = modelCatalogHtml(info.choices.models, info.choices.backends);
   assert.match(cat, /^<div id="model-catalog" hidden>/);
   assert.match(cat, /<template data-backend="claude-code"[^>]*><option value=""[^>]*>default \(Claude Opus 5\.5 \(opus\)\)<\/option><option value="opus"/);
-  assert.match(cat, /<template data-backend="codex" data-source="codex is not installed">/);
+  assert.match(cat, /<template data-backend="codex" data-source="codex is not installed" data-problem="true">/);
   assert.match(cat, /<template data-backend="mock" data-source="Listing this backend&#39;s models…">/);
   assert.ok(!/<option value="opus"[^>]* selected/.test(cat), "the catalog selects nothing");
   assert.ok(html.includes('<div id="model-catalog" hidden>'), "the page carries the catalog");
@@ -787,4 +787,70 @@ test("the page of servers for every project edits global.yaml's servers", () => 
   const broken = globalToolsPage({ path: "/g.yaml", exists: true, valid: false, problems: ["mcp_servers.Bad: server names…"], choices: teamInfo().choices, team: { mcp_servers: {} } as unknown as TeamInfo["team"] });
   assert.match(broken, /Problems in global\.yaml/);
   assert.match(broken, /runs do not start until they are fixed/);
+});
+
+const builderInfo: BuilderInfo = {
+  presets: [
+    {
+      id: "lowest-tokens",
+      title: "Lowest token usage",
+      about: "The cheapest model of each AI.",
+      backend: "claude-code",
+      counts: { supervisor: 1, worker: 1, reviewer: 1 },
+      defaults: { "claude-code": { supervisor: "haiku", worker: "haiku", reviewer: "haiku" } },
+      efforts: { "claude-code": "low" },
+    },
+    {
+      id: "local-only",
+      title: "Local only",
+      about: "Ollama models <on this machine>.",
+      backend: "ollama",
+      backends: ["ollama"],
+      counts: { supervisor: 1, worker: 2, "worker:small": 0, reviewer: 1 },
+      defaults: { ollama: { worker: "qwen3:32b" } },
+    },
+  ],
+  kinds: AGENT_KINDS.map((k) => ({ id: k.value, min: k.value === "worker:small" || k.value === "researcher" ? 0 : 1, max: 4 })),
+  backends: ["claude-code", "ollama", "coderabbit"],
+  models: { "claude-code": { models: [{ id: "haiku", name: "Haiku" }], source: "built in" } },
+  path: "/repo/team.yaml",
+  exists: false,
+};
+
+test("how many agents of each kind, in words", () => {
+  const kinds = AGENT_KINDS.map((k) => k.value);
+  assert.equal(countsText({ supervisor: 1, worker: 2, "worker:small": 1, reviewer: 1 }, kinds), "1 supervisor · 2 workers · 1 small worker · 1 reviewer");
+  assert.equal(countsText({ worker: 0, reviewer: 2 }, kinds), "2 reviewers");
+});
+
+test("the Build a team page: preset cards, a stepper per kind, the models and its data", () => {
+  const html = builderPage(builderInfo, "local-only");
+  assert.match(html, /<h1>Build a team<\/h1>/);
+  assert.match(html, /data-preset="lowest-tokens" aria-pressed="false"/);
+  assert.match(html, /data-preset="local-only" aria-pressed="true"/);
+  assert.match(html, /1 supervisor · 1 worker · 1 reviewer/);
+  assert.match(html, /<span>low effort<\/span>/);
+  assert.match(html, /<span>Ollama only<\/span>/);
+  assert.match(html, /Ollama models &lt;on this machine&gt;\./, "preset text is escaped");
+  for (const k of AGENT_KINDS) {
+    assert.ok(html.includes(`data-kind="${k.value}"`), `a stepper for ${k.value}`);
+  }
+  assert.match(html, /<template data-backend="claude-code"/);
+  assert.match(html, />Create team</);
+  // The page's data cannot end its script element early.
+  const json = /<script type="application\/json" id="builder-data">(.*)<\/script>/.exec(html)?.[1] ?? "";
+  assert.ok(!json.includes("<"), "no < in the data");
+  const data = JSON.parse(json);
+  assert.equal(data.preset, "local-only");
+  assert.equal(data.presets[1].about, "Ollama models <on this machine>.");
+  assert.deepEqual(
+    data.backends.map((b: { label: string }) => b.label),
+    ["Claude Code", "Ollama", "CodeRabbit"],
+  );
+  assert.equal(data.kinds.find((k: { id: string }) => k.id === "worker:small").label, "Small worker");
+
+  const replace = builderPage({ ...builderInfo, exists: true });
+  assert.match(replace, /Building replaces it/);
+  assert.match(replace, />Replace team file</);
+  assert.doesNotMatch(replace, /aria-pressed="true"/);
 });

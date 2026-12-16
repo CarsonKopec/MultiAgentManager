@@ -98,6 +98,11 @@ func agentFor(team *config.Team, backend string) config.Agent {
 // cache (and from lists that need no command) without running anything;
 // refresh lists every backend again.
 func modelCatalog(ctx context.Context, team *config.Team, refresh, cachedOnly bool) map[string]*backendModels {
+	return modelCatalogOf(ctx, team, refresh, cachedOnly, nil)
+}
+
+// modelCatalogOf is modelCatalog for some backends only (nil: all of them).
+func modelCatalogOf(ctx context.Context, team *config.Team, refresh, cachedOnly bool, only []string) map[string]*backendModels {
 	modelsMu.Lock()
 	cache := readModelsCache()
 	modelsMu.Unlock()
@@ -106,6 +111,9 @@ func modelCatalog(ctx context.Context, team *config.Team, refresh, cachedOnly bo
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for _, b := range listedBackends() {
+		if only != nil && !slices.Contains(only, b) {
+			continue
+		}
 		ad, err := adapter.Get(b)
 		lister, ok := ad.(adapter.ModelLister)
 		if err != nil || !ok {

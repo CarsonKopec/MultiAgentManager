@@ -244,7 +244,15 @@ Clean up
                                         kept unless --delete-branches.
 
 Set up
-  crew init [--preset claude|supervised|antigravity|mixed|grok-ollama|local|company|company-mock|proxmox|mock] [--file team.yaml]
+  crew init [--preset NAME] [--agent KIND[*N]=AI[/MODEL]]... [--file team.yaml] [--force]
+                                        write a team file. The team builder's presets set how
+                                        the team spends tokens: lowest-tokens, balanced,
+                                        best-quality, local-only; --agent picks a kind's
+                                        agents (supervisor, worker, small, reviewer, researcher),
+                                        e.g. --agent worker*2=codex --agent reviewer=gemini-cli/pro.
+                                        Ready-made files: claude (the default), supervised,
+                                        antigravity, mixed, grok-ollama, local, company,
+                                        company-mock, proxmox, mock
   crew doctor [--team team.yaml] [--online] [--json] [--use-containers [--image IMG]]
   crew config [--team team.yaml]        effective configuration and where each value comes from
   crew keys [list] [--repo DIR] [--json]

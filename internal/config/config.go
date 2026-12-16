@@ -955,6 +955,9 @@ var effortLevels = map[string][]string{
 	BackendCodex:       {"low", "medium", "high", "xhigh", "max", "ultra"},
 }
 
+// EffortOK reports whether a backend takes a reasoning effort level.
+func EffortOK(backend, effort string) bool { return validateEffort(backend, effort) == "" }
+
 func validateEffort(backend, effort string) string {
 	levels, ok := effortLevels[backend]
 	if !ok {

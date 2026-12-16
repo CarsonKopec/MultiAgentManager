@@ -14,6 +14,7 @@ export type Route =
   | { view: "project"; repo: string }
   | { view: "run"; run: string; compose?: { agent?: string; task?: string } }
   | { view: "team"; repo: string; file?: string; section?: string }
+  | { view: "build"; repo: string; preset?: string }
   | { view: "doc"; run: string; kind: DocKind; id?: string }
   | { view: "doctor"; repo?: string }
   | { view: "settings"; section?: string };
@@ -93,6 +94,8 @@ export function routeKey(r: Route): string {
       return `run:${r.run}`;
     case "team":
       return `team:${r.repo}:${r.file ?? ""}`;
+    case "build":
+      return `build:${r.repo}`;
     case "doc":
       return `doc:${r.run}:${r.kind}:${r.id ?? ""}`;
     case "doctor":

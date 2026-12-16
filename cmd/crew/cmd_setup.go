@@ -7,6 +7,7 @@ import (
 	"crew/internal/config"
 	"crew/internal/doctor"
 	"crew/internal/execm"
+	"crew/internal/teambuild"
 	"flag"
 	"fmt"
 	"os"
@@ -22,20 +23,45 @@ func cmdInit(args []string) error {
 	preset := fs.String("preset", "claude", "")
 	file := fs.String("file", "team.yaml", "")
 	force := fs.Bool("force", false, "")
+	var agents multiFlag
+	fs.Var(&agents, "agent", "")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	body, ok := presets[*preset]
-	if !ok {
-		var names []string
-		for k := range presets {
-			names = append(names, k)
+	var body string
+	if _, built := teambuild.Find(*preset); built {
+		spec, err := agentSpec(*preset, agents)
+		if err != nil {
+			return err
 		}
-		sort.Strings(names)
-		return usageErr("unknown preset %q (%s)", *preset, strings.Join(names, ", "))
-	}
-	if _, err := os.Stat(*file); err == nil && !*force {
-		return usageErr("%s already exists (use --force to overwrite)", *file)
+		if _, err := os.Stat(*file); err == nil && !*force {
+			return usageErr("%s already exists (use --force to overwrite)", *file)
+		}
+		out, err := buildTeamFile(context.Background(), spec, false)
+		if err != nil {
+			if strings.Contains(err.Error(), teambuild.ErrNeedsModel) {
+				return fmt.Errorf("%v; name one with --agent KIND=AI/MODEL (crew models lists them)", err)
+			}
+			return err
+		}
+		body = string(out)
+	} else {
+		var ok bool
+		body, ok = presets[*preset]
+		if !ok {
+			var names []string
+			for k := range presets {
+				names = append(names, k)
+			}
+			sort.Strings(names)
+			return usageErr("unknown preset %q (team builder: %s; ready-made: %s)", *preset, strings.Join(teambuild.IDs(), ", "), strings.Join(names, ", "))
+		}
+		if len(agents) > 0 {
+			return usageErr("--agent works with the team builder's presets (%s), not %s", strings.Join(teambuild.IDs(), ", "), *preset)
+		}
+		if _, err := os.Stat(*file); err == nil && !*force {
+			return usageErr("%s already exists (use --force to overwrite)", *file)
+		}
 	}
 	if err := os.WriteFile(*file, []byte(body), 0o644); err != nil {
 		return err

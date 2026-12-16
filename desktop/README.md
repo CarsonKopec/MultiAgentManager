@@ -6,6 +6,7 @@ A desktop app for crew on Windows, macOS and Linux. It shows every repository yo
 - a repository page to start a run (type `@` to attach files from the repository), see the team, and see its runs;
 - the run dashboard from the VS Code extension: stages, decisions waiting for you, tasks, CI, usage against the run's limits, agents, and a message box that mentions agents with `@`;
 - plans, task conversations, reports, CI failure logs and changes, rendered in the app;
+- **Build a team**: a preset (lowest token usage, balanced, best quality or local only), how many agents of each kind, and each agent's AI and model, written to the project's `team.yaml` (from a project without a team file, or *Build a team* on Team settings, which asks before replacing the file);
 - the team settings editor from the VS Code extension: agents as rows that open to their settings, *Add agent…* with the role picked from a list, and MCP servers (*Add server…* for Jenkins, GitHub, Proxmox VE or another server, *List tools*);
 - **Check setup**, which saves the API keys your agents use in the system keychain (never showing them again), runs `crew doctor` and can switch the team to container mode;
 - notifications when a run needs you while the app is in the background;

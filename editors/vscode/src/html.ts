@@ -1,10 +1,16 @@
-// HTML for the webviews: the run dashboard and the team settings editor.
-// Pure functions of crew's JSON, so they can be tested with plain Node. The
-// pages' scripts (media/run.js, media/team.js) only route clicks and track
-// unsaved edits; every bit of markup is built here.
+// HTML for the webviews: the run dashboard, the team settings editor and the
+// Build a team page. Pure functions of crew's JSON, so they can be tested
+// with plain Node. The pages' scripts (media/run.js, media/team.js) only
+// route clicks and track unsaved edits; every bit of markup is built here,
+// except the builder's agent rows, which media/builder.js makes as counts
+// change.
 
 import {
+  AGENT_KINDS,
   Agent,
+  BuilderInfo,
+  backendLabel,
+  countsText,
   BackendModels,
   ModelCatalog,
   ModelInfo,
@@ -1010,7 +1016,7 @@ function modelSourceText(bm: BackendModels | undefined): string {
  */
 export function modelCatalogHtml(cat: ModelCatalog | undefined, backends: string[]): string {
   return `<div id="model-catalog" hidden>${backends
-    .map((b) => `<template${attrs({ "data-backend": b, "data-source": modelSourceText(cat?.[b]) })}>${modelOptions(cat?.[b], "")}</template>`)
+    .map((b) => `<template${attrs({ "data-backend": b, "data-source": modelSourceText(cat?.[b]), "data-problem": cat?.[b]?.problem ? "true" : undefined })}>${modelOptions(cat?.[b], "")}</template>`)
     .join("")}</div>`;
 }
 
@@ -1367,6 +1373,78 @@ export const COMPOSER = `<div id="composer" class="composer hidden" role="region
 <div id="toast" class="toast" role="status"></div>`;
 
 /** The team page's save bar (outside <main>, so redraws keep it). */
+/**
+ * The Build a team page: 1, a preset; 2, how many agents of each kind; 3,
+ * each agent's AI and model. media/builder.js makes the agent rows from the
+ * page's data and asks the host to build. preset, when given, is chosen
+ * already; otherwise steps 2 and 3 wait for one.
+ */
+export function builderPage(info: BuilderInfo, preset = ""): string {
+  const kindIds = info.kinds.map((k) => k.id);
+  const kindInfo = (id: string) => AGENT_KINDS.find((k) => k.value === id);
+  const cards = info.presets
+    .map((p) => {
+      const efforts = Object.values(p.efforts ?? {});
+      const facts = [p.backends?.length ? `${p.backends.map(backendLabel).join(", ")} only` : "", efforts.length ? `${efforts[0]} effort` : ""].filter(Boolean);
+      return `<button type="button" class="preset-card"${attrs({ "data-preset": p.id, "aria-pressed": p.id === preset ? "true" : "false" })}>
+  <span class="preset-title">${esc(p.title)}</span>
+  <span class="preset-about">${esc(p.about)}</span>
+  <span class="preset-counts">${esc(countsText(p.counts, kindIds))}</span>
+  ${facts.length ? `<span class="preset-facts">${facts.map((f) => `<span>${esc(f)}</span>`).join("")}</span>` : ""}
+</button>`;
+    })
+    .join("\n");
+  const kinds = info.kinds
+    .map((k) => {
+      const ki = kindInfo(k.id);
+      return `<div class="kind-row"${attrs({ "data-kind": k.id })}>
+  <div class="kind-text"><span class="kind-label">${esc(ki?.label ?? k.id)}</span><span class="muted small">${esc(ki?.description ?? "")}</span></div>
+  <div class="stepper" role="group"${attrs({ "aria-label": `${ki?.label ?? k.id} agents` })}>
+    <button type="button" class="icon-btn" data-step="-1"${attrs({ "aria-label": `One ${ki?.label.toLowerCase() ?? k.id} fewer` })}>−</button>
+    <output class="count-value">0</output>
+    <button type="button" class="icon-btn" data-step="1"${attrs({ "aria-label": `One more ${ki?.label.toLowerCase() ?? k.id}` })}>+</button>
+  </div>
+</div>`;
+    })
+    .join("\n");
+  const data = {
+    preset,
+    exists: info.exists,
+    presets: info.presets,
+    kinds: info.kinds.map((k) => ({ ...k, label: kindInfo(k.id)?.label ?? k.id })),
+    backends: info.backends.map((b) => ({ id: b, label: backendLabel(b) })),
+  };
+  // In a JSON script element, "<" is the only character that could end it early.
+  const json = JSON.stringify(data).replace(/</g, "\\u003c");
+  return `<header class="hero">
+  <h1>Build a team</h1>
+  <div class="meta"><span><code>${esc(info.path)}</code></span></div>
+  <p class="muted">Choose a preset, how many agents of each kind, and each agent's AI and model. crew writes the team file; you can change any of it later on the team settings page.</p>
+</header>
+${info.exists ? `<section class="card attention"><p>This folder has a team file already. Building replaces it.</p></section>` : ""}
+<section class="card builder-step" id="step-preset">
+  <h2><span class="step-num">1</span>Preset</h2>
+  <p class="muted small">A preset sets how the team spends tokens: which model each agent starts on, its reasoning effort, the review rounds and the run's limits.</p>
+  <div class="preset-grid">${cards}</div>
+</section>
+<section class="card builder-step" id="step-counts">
+  <h2><span class="step-num">2</span>How many agents</h2>
+  <div class="kind-rows">${kinds}</div>
+</section>
+<section class="card builder-step" id="step-agents">
+  <div class="section-head"><h2><span class="step-num">3</span>Each agent's AI and model</h2>${button("↻ List models again", "refreshModels", { kind: "ghost", small: true, title: "Ask each AI for its models again" })}</div>
+  <p class="muted small">The preset picks each model; change any of them. Prices are API prices per million input / output tokens; with a subscription, use counts against your plan instead.</p>
+  <div id="agent-rows" class="agent-rows"></div>
+</section>
+<div class="builder-bar">
+  <span id="build-summary" class="muted"></span>
+  <span class="grow"></span>
+  <button type="button" id="build" class="btn primary">${info.exists ? "Replace team file" : "Create team"}</button>
+</div>
+${modelCatalogHtml(info.models, info.backends)}
+<script type="application/json" id="builder-data">${json}</script>`;
+}
+
 export const SAVE_BAR = `<div id="savebar" class="savebar" role="region" aria-label="Unsaved changes">
   <span id="dirty-count"></span><span class="grow"></span>
   <span class="muted small">Ctrl+S saves</span>

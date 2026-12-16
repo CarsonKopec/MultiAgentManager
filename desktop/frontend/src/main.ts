@@ -21,6 +21,7 @@ import { DoctorView } from "./views/doctor";
 import { ProjectView } from "./views/project";
 import { RunView } from "./views/run";
 import { SETTINGS_SECTIONS, SettingsView } from "./views/settings";
+import { BuilderView } from "./views/builder";
 import { TeamView } from "./views/team";
 import { WelcomeView } from "./views/welcome";
 
@@ -180,6 +181,9 @@ class Shell implements Ctx {
       case "team":
         this.view = new TeamView(this, route.repo, route.file, route.section);
         break;
+      case "build":
+        this.view = new BuilderView(this, route.repo, route.preset);
+        break;
       case "doc":
         this.view = new DocView(this, route.run, route.kind, route.id);
         break;
@@ -260,7 +264,7 @@ class Shell implements Ctx {
       this.settings.hidden.push(repo);
     }
     this.saveSettings();
-    if ((this.route.view === "project" || this.route.view === "team") && pathKey(this.route.repo) === k) {
+    if ((this.route.view === "project" || this.route.view === "team" || this.route.view === "build") && pathKey(this.route.repo) === k) {
       this.nav(this.projects()[0] ? { view: "project", repo: this.projects()[0] } : { view: "welcome" }, true);
     }
     this.drawSidebar();
@@ -329,7 +333,7 @@ class Shell implements Ctx {
     const now = Date.now();
     const pending = this.store.pending();
     const current = this.route.view === "run" || this.route.view === "doc" ? this.route.run : "";
-    const currentRepo = this.route.view === "project" || this.route.view === "team" ? pathKey(this.route.repo) : "";
+    const currentRepo = this.route.view === "project" || this.route.view === "team" || this.route.view === "build" ? pathKey(this.route.repo) : "";
     // Projects move only when their order changes; put focus back on one that moved.
     const focused = document.activeElement;
 
@@ -500,7 +504,7 @@ class Shell implements Ctx {
 
   private currentRepo(): string | undefined {
     const r = this.route;
-    if (r.view === "project" || r.view === "team") {
+    if (r.view === "project" || r.view === "team" || r.view === "build") {
       return r.repo;
     }
     if (r.view === "run" || r.view === "doc") {

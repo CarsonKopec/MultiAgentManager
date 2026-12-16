@@ -9,6 +9,8 @@ import type {
   AgentEvent,
   ApplyState,
   Artifact,
+  BuildSpec,
+  BuilderInfo,
   DiffView,
   ModelCatalog,
   RemovedRun,
@@ -334,6 +336,20 @@ export class CrewClient extends EventEmitter {
    */
   models(repo: string, path = "", refresh = false): Promise<ModelCatalog> {
     return this.request("models", { repo, path, refresh });
+  }
+
+  /**
+   * What the Build a team page is made from: the presets, the kinds of
+   * agent, and each AI's models. cached answers at once from the model lists
+   * crew already has; refresh asks every AI again.
+   */
+  teamBuilder(repo: string, opts: { cached?: boolean; refresh?: boolean } = {}): Promise<BuilderInfo> {
+    return this.request("team_builder", { repo, cached: !!opts.cached, refresh: !!opts.refresh }, 120_000);
+  }
+
+  /** Writes the team file a builder spec makes; an existing file is replaced only with replace. */
+  buildTeam(repo: string, spec: BuildSpec, replace = false): Promise<TeamInfo> {
+    return this.request("build_team", { repo, spec, replace });
   }
 
   dispose(): void {

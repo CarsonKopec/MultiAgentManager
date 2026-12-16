@@ -9,7 +9,7 @@ This implements [multi-agent-tui-spec.md](multi-agent-tui-spec.md) (v0.2) in Go 
 ```powershell
 go build -o crew.exe ./cmd/crew
 .\crew.exe demo                 # sample repo + scripted agents: no credentials needed
-.\crew.exe init                 # writes team.yaml (presets: claude, antigravity, mixed, grok-ollama, local, company, mock)
+.\crew.exe init --preset balanced  # writes team.yaml; see Building a team for the presets
 .\crew.exe doctor               # backends, versions, auth readiness, git, execution environment
 .\crew.exe run --task "Add JSON output to the status command"
 .\crew.exe run --issue 142      # reads the issue with gh
@@ -20,7 +20,30 @@ go build -o crew.exe ./cmd/crew
 
 ### The home screen
 
-Run `crew` with no arguments inside a repository (`go install ./cmd/crew` puts it on your PATH). It shows the team file it will use and every run for that repository. Type what the team should do and press **Ctrl+S** to start a run, or press **Tab** to pick an existing run and **Enter** to open it. From a run, `q` brings you back to the home screen and Ctrl+C leaves crew. With no `team.yaml` yet, the home screen offers the presets and writes one at the repository root.
+Run `crew` with no arguments inside a repository (`go install ./cmd/crew` puts it on your PATH). It shows the team file it will use and every run for that repository. Type what the team should do and press **Ctrl+S** to start a run, or press **Tab** to pick an existing run and **Enter** to open it. From a run, `q` brings you back to the home screen and Ctrl+C leaves crew. With no `team.yaml` yet, the home screen offers the presets (the team builder's four first, see [Building a team](#building-a-team)) and writes one at the repository root.
+
+### Building a team
+
+The team builder makes a team file in three steps: a **preset**, **how many agents** of each kind, and **each agent's AI and model**. A preset sets how the team spends tokens:
+
+| Preset | Agents | Models and limits |
+|---|---|---|
+| `lowest-tokens` | 1 supervisor, 1 worker, 1 reviewer | The cheapest model of each AI, low reasoning effort, one round of review, tight turn and time limits |
+| `balanced` | 1 supervisor, 2 workers, 1 small worker, 1 reviewer | The cheapest model that suits each part: a strong supervisor and reviewer, mid-size workers, the cheapest model for small work |
+| `best-quality` | 1 supervisor, 2 workers, 2 reviewers | The AI's default where it suits the part, else its strongest; high effort; both reviewers must approve; more review rounds |
+| `local-only` | 1 supervisor, 1 worker, 1 reviewer | Ollama models on this machine, `data_policy: local_only`, runs in a container with no network |
+
+The builder picks each model from the AI's list (see [Choosing models](#choosing-models)): by price where the list has prices, and otherwise by what each model suits. Where a list has no prices, Balanced takes a model made for the part rather than one made for a bigger part.
+
+In the desktop app, a project without a team file shows the presets as cards; **Build a team** on Team settings makes the team again (it asks before replacing the file). In VS Code, run *crew: Build a Team…*, or pick a preset under *Build a team* in *crew: Create team.yaml*. In the terminal:
+
+```powershell
+crew init --preset best-quality
+crew init --preset balanced --agent worker*3=codex --agent reviewer=gemini-cli/pro
+crew init --preset local-only --agent supervisor=ollama/llama3.3:70b --agent worker=ollama/qwen3:32b --agent reviewer=ollama/qwen3:32b
+```
+
+`--agent KIND[*N]=AI[/MODEL]` sets a kind's agents (`supervisor`, `worker`, `small`, `reviewer`, `researcher`); the kinds it does not name keep the preset's. Without a model, an agent gets the preset's pick for its AI. Ollama and Grok need a model; when none is listed on the machine, name one. The ready-made team files (`claude`, the default, `supervised`, `antigravity`, `mixed`, `grok-ollama`, `local`, `company`, `company-mock`, `proxmox`, `mock`) are still there for `--preset`.
 
 A run whose runner stopped while it still had work (the process was killed, the machine slept or crashed) shows as **interrupted** on the home screen, in `crew status` and in VS Code, instead of "running". Press **Enter** on it to resume it (opening a run starts its runner), or **x** twice to cancel it; from the command line, use `crew resume <run>` or `crew cancel <run>`. A run waiting for your answer or approval is not interrupted: crew starts its runner again when you act.
 

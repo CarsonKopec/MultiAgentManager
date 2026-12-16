@@ -37,6 +37,12 @@ reload the window. *crew: Check for Updates* looks any time; the
   to open the file at the line) and the failed jobs' log. When CI fails and
   crew asks whether to send the failure to the developer, the notification
   has *Send to Developer* and *Leave It* buttons.
+- **Build a team.** *crew: Build a Team…* (or *Build a team* in the empty
+  Runs view) opens a page with three steps: a preset (lowest token usage,
+  balanced, best quality or local only), how many agents of each kind, and
+  each agent's AI and model, starting from the preset's picks. *Create team*
+  writes the folder's `team.yaml` (*Replace team file* asks first when there
+  is one) and opens its team settings.
 - **Team settings.** *crew: Edit Team Settings…* (the gear in the Runs view,
   or in the title of an open `team.yaml`) edits the team file in a form:
   agents (backend, model, reasoning effort, CodeRabbit gate, turn minutes,
@@ -101,8 +107,9 @@ reload the window. *crew: Check for Updates* looks any time; the
 ## Requirements
 
 - crew 0.2 or later on `PATH` (or set `crew.path`).
-- A `team.yaml` in the workspace folder. *crew: Create team.yaml* runs
-  `crew init` with a preset you choose; *crew: Check Setup* runs `crew doctor`.
+- A `team.yaml` in the workspace folder. *crew: Build a Team…* makes one from
+  a preset; *crew: Create team.yaml* offers those presets and the ready-made
+  team files (`crew init`); *crew: Check Setup* runs `crew doctor`.
 - A trusted workspace: crew runs agents and commands from `team.yaml`, so the
   extension stays off in Restricted Mode.
 

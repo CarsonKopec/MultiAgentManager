@@ -818,6 +818,104 @@ export const AGENT_KINDS: { value: string; label: string; description: string }[
   { value: "researcher", label: "Researcher", description: "Investigates when another agent asks, and writes up its findings. It never edits anything." },
 ];
 
+/** The AIs' names as people know them. */
+export const BACKEND_LABELS: Record<string, string> = {
+  "claude-code": "Claude Code",
+  codex: "Codex",
+  "gemini-cli": "Gemini CLI",
+  antigravity: "Antigravity",
+  grok: "Grok",
+  ollama: "Ollama",
+  coderabbit: "CodeRabbit",
+  mock: "Mock",
+};
+
+export function backendLabel(backend: string): string {
+  return BACKEND_LABELS[backend] ?? backend;
+}
+
+/**
+ * The team builder's presets, for pickers that list them before crew is
+ * asked (`crew api team_builder` has the rest: counts, models, efforts).
+ * The words are crew's (internal/teambuild); a test checks they match.
+ */
+export const BUILDER_PRESETS: { id: string; title: string; about: string }[] = [
+  { id: "lowest-tokens", title: "Lowest token usage", about: "The cheapest model of each AI, low reasoning effort, one round of review and tight turn limits." },
+  { id: "balanced", title: "Balanced", about: "A strong supervisor and reviewer, mid-size workers, and small helpers on the cheapest model." },
+  { id: "best-quality", title: "Best quality", about: "Each AI's strongest model for its role at high effort, a review panel, more review rounds and the supervisor's final check." },
+  { id: "local-only", title: "Local only", about: "Ollama models on this machine: nothing leaves it, no tokens are billed, and runs happen in a container with no network." },
+];
+
+/** A kind of agent the team builder counts (an AGENT_KINDS value), and how many a team may have. */
+export interface BuilderKind {
+  id: string;
+  min: number;
+  max: number;
+}
+
+/** One of the team builder's presets, as `crew api team_builder` gives it. */
+export interface BuilderPreset {
+  id: string;
+  title: string;
+  about: string;
+  /** The AI each agent starts on. */
+  backend: string;
+  /** The only AIs the preset allows, when it limits them. */
+  backends?: string[] | null;
+  /** How many agents of each kind the team starts with. */
+  counts: Record<string, number>;
+  /** The model the preset gives each kind on each AI: backend → kind → model ("" is the AI's own default). */
+  defaults: Record<string, Record<string, string>>;
+  /** The reasoning effort the preset sets, by AI. */
+  efforts?: Record<string, string> | null;
+}
+
+/** What the Build a team page is made from. */
+export interface BuilderInfo {
+  presets: BuilderPreset[];
+  kinds: BuilderKind[];
+  backends: string[];
+  models: ModelCatalog;
+  /** The team file the builder writes; exists says building replaces it. */
+  path: string;
+  exists: boolean;
+}
+
+/** An agent of a team to build. */
+export interface BuildAgent {
+  kind: string;
+  backend: string;
+  model?: string;
+  name?: string;
+}
+
+/** A team to build: a preset and its agents. */
+export interface BuildSpec {
+  preset: string;
+  agents: BuildAgent[];
+  /** Models as given: an empty one is the AI's own default, not the preset's choice. */
+  exact?: boolean;
+}
+
+/** "1 supervisor · 2 workers · 1 reviewer": how many agents of each kind, in kind order. */
+export function countsText(counts: Record<string, number>, kinds: string[]): string {
+  const names: Record<string, [string, string]> = {
+    supervisor: ["supervisor", "supervisors"],
+    worker: ["worker", "workers"],
+    "worker:small": ["small worker", "small workers"],
+    reviewer: ["reviewer", "reviewers"],
+    researcher: ["researcher", "researchers"],
+  };
+  return kinds
+    .filter((k) => (counts[k] ?? 0) > 0)
+    .map((k) => {
+      const n = counts[k];
+      const [one, many] = names[k] ?? [k, k];
+      return `${n} ${n === 1 ? one : many}`;
+    })
+    .join(" · ");
+}
+
 /** An Add agent kind's role and worker size. */
 export function agentKind(value: string): { role: string; size?: string } {
   const [role, size] = value.split(":");

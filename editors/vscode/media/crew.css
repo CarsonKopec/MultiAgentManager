@@ -1790,3 +1790,231 @@ body.has-composer {
     max-width: 100%;
   }
 }
+
+/* Build a team: a preset, how many agents of each kind, each agent's AI and model */
+.builder-step {
+  margin-bottom: 14px;
+}
+
+.builder-step h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.step-num {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--active) 22%, transparent);
+  color: var(--fg);
+  font-size: 0.8em;
+  font-weight: 700;
+}
+
+.builder-step.waiting {
+  opacity: 0.55;
+}
+
+.builder-step.waiting .kind-rows {
+  pointer-events: none;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.preset-card:hover {
+  background: var(--hover);
+}
+
+.preset-card:focus-visible {
+  outline: 1px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.preset-card[aria-pressed="true"] {
+  border-color: var(--active);
+  background: color-mix(in srgb, var(--active) 12%, transparent);
+  box-shadow: inset 0 0 0 1px var(--active);
+}
+
+.preset-title {
+  font-weight: 600;
+}
+
+.preset-about {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.preset-counts {
+  margin-top: auto;
+  padding-top: 4px;
+  font-size: 0.85em;
+}
+
+.preset-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.preset-facts span {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 14%, transparent);
+  font-size: 0.8em;
+}
+
+.kind-rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: 6px;
+}
+
+.kind-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border);
+}
+
+.kind-row:first-child {
+  border-top: 0;
+}
+
+.kind-row.none .kind-label {
+  color: var(--muted);
+}
+
+.kind-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.kind-label {
+  font-weight: 600;
+}
+
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.stepper .icon-btn {
+  width: 28px;
+  height: 26px;
+  font-size: 1.1em;
+}
+
+.stepper .icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.count-value {
+  min-width: 22px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.build-agent {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.build-agent-name {
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.build-agent-fields {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr) minmax(200px, 2fr);
+  gap: 10px;
+}
+
+.build-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.build-field-label {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.builder-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 4px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+
+/* The part a row's agent plays is marked when the model suits it, as on agent cards. */
+.build-agent[data-fit-role="supervisor"] .fit[data-fit="supervisor"],
+.build-agent[data-fit-role="worker"] .fit[data-fit="worker"],
+.build-agent[data-fit-role="small"] .fit[data-fit="small"],
+.build-agent[data-fit-role="reviewer"] .fit[data-fit="reviewer"],
+.build-agent[data-fit-role="researcher"] .fit[data-fit="researcher"] {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 16%, transparent);
+  font-weight: 600;
+}
+
+.build-agent[data-fit-role="supervisor"] .fit[data-fit="supervisor"]::before,
+.build-agent[data-fit-role="worker"] .fit[data-fit="worker"]::before,
+.build-agent[data-fit-role="small"] .fit[data-fit="small"]::before,
+.build-agent[data-fit-role="reviewer"] .fit[data-fit="reviewer"]::before,
+.build-agent[data-fit-role="researcher"] .fit[data-fit="researcher"]::before {
+  content: "✓ ";
+}
+
+@media (max-width: 640px) {
+  .build-agent-fields {
+    grid-template-columns: 1fr;
+  }
+}

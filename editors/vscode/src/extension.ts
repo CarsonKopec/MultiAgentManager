@@ -6,8 +6,8 @@ import * as path from "node:path";
 import * as vscode from "vscode";
 import { API_VERSION, CrewClient } from "./api";
 import { CrewDocuments, GIT_SCHEME, GitContent, SCHEME, docUri, gitUri, openMarkdown } from "./docs";
-import { Approval, Artifact, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, extendChoices, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle, teamSupervisors } from "./model";
-import { RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
+import { Approval, Artifact, BUILDER_PRESETS, CIStatus, Question, Run, Snapshot, Task, agentStateLabel, approvalLabel, checkLabel, ciDone, extendChoices, firstLine, isTerminal, parseDiffFiles, prLabel, shortRev, taskTitle, teamSupervisors } from "./model";
+import { BuilderPanels, RunPanels, TeamPanels, openLink, openRunFile } from "./panels";
 import { CrewState } from "./state";
 import { InboxProvider, Node, RunsProvider, runLabel } from "./tree";
 import { Updates } from "./updates";
@@ -43,12 +43,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
   const updates = new Updates(ctx, log);
   const runPanels = new RunPanels(ctx.extensionUri, state, report);
   const teamPanels = new TeamPanels(ctx.extensionUri, state, log);
+  const builderPanels = new BuilderPanels(ctx.extensionUri, state, log, teamPanels);
   ctx.subscriptions.push(
     state,
     updates,
     docs,
     runPanels,
     teamPanels,
+    builderPanels,
     runsView,
     inboxView,
     status,
@@ -837,6 +839,14 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
   });
 
+  reg("crew.buildTeam", async () => {
+    const folder = folderFor();
+    if (!folder) {
+      throw new Error("open a folder first");
+    }
+    builderPanels.show(folder.uri.fsPath);
+  });
+
   reg("crew.init", async () => {
     const folder = folderFor();
     if (!folder) {
@@ -853,6 +863,9 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
     const preset = await vscode.window.showQuickPick(
       [
+        { label: "Build a team", kind: vscode.QuickPickItemKind.Separator },
+        ...BUILDER_PRESETS.map((p) => ({ label: p.title, description: p.about, preset: p.id, build: true })),
+        { label: "Ready-made teams", kind: vscode.QuickPickItemKind.Separator },
         { label: "claude", description: "Claude Code supervisor, worker and reviewer" },
         { label: "supervised", description: "Claude supervisor, two large workers, a small worker and a reviewer" },
         { label: "antigravity", description: "Google Antigravity CLI agents" },
@@ -863,9 +876,13 @@ export function activate(ctx: vscode.ExtensionContext): void {
         { label: "proxmox", description: "daily health and weekly backup reports on a Proxmox VE cluster, read-only" },
         { label: "mock", description: "scripted agents, no model calls (try crew out)" },
       ],
-      { placeHolder: "Team preset for team.yaml" },
+      { placeHolder: "Build a team from a preset, or start from a ready-made team.yaml", matchOnDescription: true },
     );
     if (!preset) {
+      return;
+    }
+    if ("build" in preset) {
+      builderPanels.show(folder.uri.fsPath, preset.preset);
       return;
     }
     const res = await runCrew(["init", "--preset", preset.label, "--file", file.fsPath], folder.uri.fsPath);

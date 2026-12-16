@@ -55,7 +55,7 @@
     "viewsWelcome": [
       {
         "view": "crew.runs",
-        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun) · [Talk with a supervisor](command:crew.newSession)\nA run needs a team file. [Create team.yaml](command:crew.init) · [Edit team settings](command:crew.editTeam) · [Check setup](command:crew.doctor)"
+        "contents": "No crew runs for this workspace yet.\n[Start a run](command:crew.newRun) · [Talk with a supervisor](command:crew.newSession)\nA run needs a team file. [Build a team](command:crew.buildTeam) · [Create team.yaml](command:crew.init) · [Edit team settings](command:crew.editTeam) · [Check setup](command:crew.doctor)"
       },
       {
         "view": "crew.inbox",
@@ -97,6 +97,7 @@
       { "command": "crew.copyId", "title": "Copy ID", "category": "crew" },
       { "command": "crew.doctor", "title": "Check Setup (crew doctor)", "category": "crew" },
       { "command": "crew.init", "title": "Create team.yaml (crew init)", "category": "crew" },
+      { "command": "crew.buildTeam", "title": "Build a Team…", "category": "crew" },
       { "command": "crew.showLog", "title": "Show Extension Log", "category": "crew" },
       { "command": "crew.checkForUpdates", "title": "Check for Updates", "category": "crew" }
     ],

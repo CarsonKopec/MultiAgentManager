@@ -2,7 +2,7 @@
 // the runs so far.
 
 import { ago } from "../../../../editors/vscode/src/html";
-import { RunSummary, TeamInfo, isTerminal, firstLine, matchFiles } from "../../../../editors/vscode/src/model";
+import { BUILDER_PRESETS, RunSummary, TeamInfo, isTerminal, firstLine, matchFiles } from "../../../../editors/vscode/src/model";
 import { app } from "../bridge";
 import type { Crumb, Ctx, View } from "../context";
 import { baseName } from "../paths";
@@ -217,7 +217,17 @@ export class ProjectView implements View {
     if (!t.exists) {
       fill(
         el,
-        h("p", {}, "This repository has no team file yet. A team file says which agents work on runs: their backends, models and permissions."),
+        h("p", {}, "This repository has no team file yet. A team file says which agents work on runs: their AIs, models and permissions."),
+        h("h3", { class: "presets-head" }, "Build a team"),
+        h("p", { class: "muted small" }, "Choose how the team spends tokens, then how many agents of each kind and each one's AI and model."),
+        h(
+          "div",
+          { class: "presets" },
+          BUILDER_PRESETS.map((p) =>
+            h("button", { class: "choice", onclick: () => this.ctx.nav({ view: "build", repo: this.repo, preset: p.id }) }, h("span", { class: "label" }, p.title), h("span", { class: "desc" }, p.about)),
+          ),
+        ),
+        h("h3", { class: "presets-head" }, "Or start from a ready-made team file"),
         h(
           "div",
           { class: "presets" },
@@ -464,11 +474,17 @@ export class ProjectView implements View {
   }
 }
 
-/** Asks which preset to create team.yaml from. */
+/**
+ * Asks which preset to create team.yaml from: a builder preset, as
+ * "build:<id>" (open the builder with it), or a ready-made file's name.
+ */
 export function pickPreset(hint = ""): Promise<string | undefined> {
   return choose(
     "Create team.yaml",
-    PRESETS.map((p) => ({ label: p.name, description: p.description, value: p.name })),
+    [
+      ...BUILDER_PRESETS.map((p) => ({ label: `Build a team: ${p.title}`, description: p.about, value: `build:${p.id}` })),
+      ...PRESETS.map((p) => ({ label: p.name, description: p.description, value: p.name })),
+    ],
     hint,
   );
 }

@@ -9,6 +9,7 @@ import (
 	"crew/internal/model"
 	"crew/internal/runner"
 	"crew/internal/sanitize"
+	"crew/internal/teambuild"
 	"crew/internal/tui"
 	"encoding/json"
 	"errors"
@@ -329,6 +330,10 @@ func attach(runID string) error {
 // ---- home ---------------------------------------------------------------
 
 var presetInfo = []tui.Preset{
+	{Name: "lowest-tokens", Description: "Team builder: Claude on its cheapest model at low effort, with tight limits"},
+	{Name: "balanced", Description: "Team builder: an Opus supervisor and reviewer, two Sonnet workers and a Haiku helper"},
+	{Name: "best-quality", Description: "Team builder: Claude's strongest model for each role at high effort, with a review panel"},
+	{Name: "local-only", Description: "Team builder: this machine's Ollama models, in a container with no network"},
 	{Name: "claude", Description: "Claude Code in every role: a supervisor, a worker and a reviewer"},
 	{Name: "supervised", Description: "Claude: a supervisor, two large workers and a small one build in parallel, then the supervisor checks the result"},
 	{Name: "mixed", Description: "Claude supervises, Codex builds, Gemini CLI reviews"},
@@ -408,6 +413,13 @@ func cmdHome() error {
 		Dir: dir, RepoRoot: root, Branch: branch, Store: st, Team: teamInfo, Presets: presetInfo,
 		InitTeam: func(preset string) (string, error) {
 			body, ok := presets[preset]
+			if _, built := teambuild.Find(preset); built {
+				out, err := buildTeamFile(context.Background(), teambuild.Spec{Preset: preset}, false)
+				if err != nil {
+					return "", err
+				}
+				body, ok = string(out), true
+			}
 			if !ok {
 				return "", fmt.Errorf("unknown preset %q", preset)
 			}

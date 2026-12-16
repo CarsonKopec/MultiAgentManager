@@ -27,7 +27,7 @@ async function copyStatic() {
   }
   // The extension's dashboard: markup comes from its html.ts (bundled into
   // app.js); these scripts and styles run inside the frames.
-  for (const f of ["crew.css", "run.js", "team.js", "mentions.js"]) {
+  for (const f of ["crew.css", "run.js", "team.js", "mentions.js", "builder.js"]) {
     await cp(`${vscodeMedia}${f}`, `${dist}vs/${f}`);
   }
   // Inter (SIL Open Font License), Latin, variable weight; its license goes

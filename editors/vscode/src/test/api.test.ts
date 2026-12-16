@@ -13,7 +13,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
 import { CrewClient } from "../api";
-import { serverChanges, serverTemplate } from "../model";
+import { AGENT_KINDS, BUILDER_PRESETS, serverChanges, serverTemplate } from "../model";
 import { AgentEvent, Approval, parseDiffFiles } from "../model";
 import { renderPlan, renderRun, renderTimeline } from "../render";
 
@@ -238,6 +238,54 @@ test("crew api: read and edit the team file", { skip: !bin && "set CREW_BIN to a
   } finally {
     client.dispose();
     await new Promise((r) => setTimeout(r, 500));
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
+});
+
+test("crew api: build a team from a preset", { skip: !bin && "set CREW_BIN to a crew binary", timeout: 60_000 }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "crew-vscode-builder-"));
+  const home = path.join(tmp, "home");
+  const repo = path.join(tmp, "repo");
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  const client = new CrewClient({ path: bin!, home, cwd: repo });
+  try {
+    const info = await client.teamBuilder(repo, { cached: true });
+    assert.equal(info.exists, false);
+    assert.equal(path.basename(info.path), "team.yaml");
+    // The pickers' words are crew's.
+    assert.deepEqual(
+      info.presets.map((p) => ({ id: p.id, title: p.title, about: p.about })),
+      BUILDER_PRESETS,
+    );
+    assert.deepEqual(
+      info.kinds.map((k) => k.id),
+      AGENT_KINDS.map((k) => k.value),
+    );
+    const balanced = info.presets.find((p) => p.id === "balanced")!;
+    assert.equal(balanced.defaults["claude-code"]?.worker, "sonnet");
+    assert.equal(info.presets.find((p) => p.id === "local-only")!.backends?.join(), "ollama");
+
+    const team = await client.buildTeam(repo, {
+      preset: "balanced",
+      exact: true,
+      agents: [
+        { kind: "supervisor", backend: "claude-code", model: "opus" },
+        { kind: "worker", backend: "claude-code", model: "sonnet" },
+        { kind: "worker", backend: "claude-code", model: "" },
+        { kind: "reviewer", backend: "claude-code", model: "opus" },
+      ],
+    });
+    assert.equal(team.valid, true, (team.problems ?? []).join("; "));
+    assert.deepEqual(team.team?.agent_order, ["supervisor", "worker-1", "worker-2", "reviewer"]);
+    assert.equal(team.team?.agents["worker-2"].model ?? "", "");
+    await assert.rejects(client.buildTeam(repo, { preset: "balanced", agents: [] }), /already exists/);
+    assert.equal((await client.teamBuilder(repo, { cached: true })).exists, true);
+    const again = await client.buildTeam(repo, { preset: "lowest-tokens", agents: [] }, true);
+    assert.equal(again.team?.agents.worker.model, "haiku");
+  } finally {
+    client.dispose();
+    await new Promise((r) => setTimeout(r, 300));
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 });

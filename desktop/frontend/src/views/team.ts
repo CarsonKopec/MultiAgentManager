@@ -57,9 +57,16 @@ export class TeamView implements View {
 
   actions(): Node[] {
     const path = this.info?.exists ? this.info.path : "";
-    return path
-      ? [h("button", { class: "btn ghost small", title: path, onclick: () => void guard(() => app().OpenFile(path, 1)) }, icon("folder"), this.ctx.info.vscode ? "Open in VS Code" : "Show file")]
-      : [];
+    const out: Node[] = [];
+    if (!this.global && this.info) {
+      out.push(
+        h("button", { class: "btn ghost small", title: "Make the team again from a preset: how many agents of each kind and each one's AI and model", onclick: () => this.ctx.nav({ view: "build", repo: this.repo }) }, icon("users"), "Build a team"),
+      );
+    }
+    if (path) {
+      out.push(h("button", { class: "btn ghost small", title: path, onclick: () => void guard(() => app().OpenFile(path, 1)) }, icon("folder"), this.ctx.info.vscode ? "Open in VS Code" : "Show file"));
+    }
+    return out;
   }
 
   mount(el: HTMLElement): void {
@@ -174,6 +181,10 @@ export class TeamView implements View {
   private async init(): Promise<void> {
     const preset = await pickPreset(`Writes a starter team file at the root of ${baseName(this.repo)}.`);
     if (!preset) {
+      return;
+    }
+    if (preset.startsWith("build:")) {
+      this.ctx.nav({ view: "build", repo: this.repo, preset: preset.slice("build:".length) });
       return;
     }
     const res = await app().RunCrew(["init", "--preset", preset], this.repo);

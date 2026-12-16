@@ -1,13 +1,14 @@
-// Webview panels: the run dashboard and the team settings editor. The markup
-// comes from html.ts; these classes wire it to crew api and VS Code commands.
+// Webview panels: the run dashboard, the team settings editor and the Build a
+// team page. The markup comes from html.ts; these classes wire it to crew api
+// and VS Code commands.
 
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import * as path from "node:path";
 import * as vscode from "vscode";
 import { KEY_NAME, envSetNames, type KeyList } from "./envkeys";
-import { COMPOSER, SAVE_BAR, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
-import { AGENT_KINDS, MCPServer, MCP_SERVER_NAME, SERVER_KINDS, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentKind, agentNameProblem, globalSkipList, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
+import { COMPOSER, SAVE_BAR, builderPage, composerData, envSection, esc, modelCatalogHtml, runPage, teamPage } from "./html";
+import { AGENT_KINDS, BuildSpec, BuilderInfo, MCPServer, MCP_SERVER_NAME, SERVER_KINDS, ServerTemplate, TeamChange, TeamInfo, agentChanges, agentKind, agentNameProblem, globalSkipList, firstLine, isTerminal, matchFiles, newAgentName, sessionLead, proxmoxAddress, proxmoxUserProblem, serverChanges, serverEnvRefs, serverSetupNote, serverTemplate, taskTitle, tlsFingerprint } from "./model";
 import { CrewState } from "./state";
 import type { Node } from "./tree";
 
@@ -977,6 +978,112 @@ export class TeamPanels implements vscode.Disposable {
   dispose(): void {
     for (const p of [...this.panels.values()]) {
       p.panel.dispose();
+    }
+  }
+}
+
+/** A message from the Build a team page. */
+type BuilderMessage = { cmd: "ready" } | { cmd: "refreshModels" } | { cmd: "build"; spec: BuildSpec; replace?: boolean };
+
+/**
+ * The Build a team page, one per folder: a preset, how many agents of each
+ * kind, and each agent's AI and model. Building writes the folder's
+ * team.yaml (`crew api build_team`) and opens its team settings.
+ */
+export class BuilderPanels implements vscode.Disposable {
+  private readonly panels = new Map<string, vscode.WebviewPanel>();
+
+  constructor(
+    private readonly ext: vscode.Uri,
+    private readonly state: CrewState,
+    private readonly log: (line: string) => void,
+    private readonly teams: TeamPanels,
+  ) {}
+
+  /** Opens the page for a folder, with a preset chosen already when one is given. */
+  show(repo: string, preset = ""): void {
+    const key = process.platform === "win32" ? repo.toLowerCase() : repo;
+    const open = this.panels.get(key);
+    if (open) {
+      open.reveal(undefined, false);
+      return;
+    }
+    const panel = vscode.window.createWebviewPanel("crew.builder", `crew: build a team · ${path.basename(repo)}`, vscode.ViewColumn.Active, {
+      enableScripts: true,
+      retainContextWhenHidden: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.ext, "media")],
+    });
+    panel.iconPath = panelIcon(this.ext);
+    panel.webview.html = shell(panel.webview, this.ext, "builder.js", "crew: build a team");
+    this.panels.set(key, panel);
+    panel.onDidDispose(() => this.panels.delete(key));
+
+    let info: BuilderInfo | undefined;
+    let firstRender = true;
+    const post = (m: unknown) => void panel.webview.postMessage(m);
+    const render = () => {
+      if (info) {
+        post({ type: "render", html: builderPage(info, firstRender ? preset : "") });
+        firstRender = false;
+      }
+    };
+    // Fresh model lists, and the presets' picks from them; choices stay.
+    const models = async (refresh: boolean) => {
+      try {
+        const fresh = await this.state.client.teamBuilder(repo, { refresh });
+        info = fresh;
+        post({ type: "models", html: modelCatalogHtml(fresh.models, fresh.backends), presets: fresh.presets });
+      } catch (err) {
+        this.log(`build a team: listing models: ${(err as Error).message}`);
+      }
+    };
+    panel.webview.onDidReceiveMessage((m: BuilderMessage) => {
+      void (async () => {
+        switch (m.cmd) {
+          case "ready":
+            if (info) {
+              render();
+              return;
+            }
+            // The page opens with the model lists crew has, then asks for fresh ones.
+            info = await this.state.client.teamBuilder(repo, { cached: true });
+            render();
+            void models(false);
+            return;
+          case "refreshModels":
+            await models(true);
+            return;
+          case "build": {
+            if (m.replace) {
+              const ok = await vscode.window.showWarningMessage(
+                `Replace ${info ? path.basename(info.path) : "team.yaml"} in ${path.basename(repo)}?`,
+                { modal: true, detail: "The team file is written again from the builder; changes made in it by hand are lost." },
+                "Replace",
+              );
+              if (ok !== "Replace") {
+                post({ type: "cancelled" });
+                return;
+              }
+            }
+            const team = await this.state.client.buildTeam(repo, m.spec, !!m.replace);
+            panel.dispose();
+            void vscode.window.showInformationMessage(`crew: wrote ${path.basename(team.path)} with ${Object.keys(team.team?.agents ?? {}).length} agents.`);
+            await this.teams.show(repo, team.path);
+            await this.state.refreshRuns();
+            return;
+          }
+        }
+      })().catch((err) => {
+        const text = (err as Error).message;
+        this.log(`build a team: ${text}`);
+        post({ type: "error", text });
+      });
+    });
+  }
+
+  dispose(): void {
+    for (const p of [...this.panels.values()]) {
+      p.dispose();
     }
   }
 }

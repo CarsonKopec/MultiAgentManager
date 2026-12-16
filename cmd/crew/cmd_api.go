@@ -173,6 +173,10 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.startSession(params)
 	case "team":
 		return s.team(params)
+	case "team_builder":
+		return s.teamBuilder(params)
+	case "build_team":
+		return s.buildTeam(params)
 	case "set_team":
 		return s.setTeam(params)
 	case "global_tools":

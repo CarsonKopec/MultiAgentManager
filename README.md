@@ -231,6 +231,7 @@ crew keeps saved keys in the system keychain: Windows Credential Manager, the ma
 | `crew config`, `crew schema` | Effective configuration with sources; JSON Schema of the team file |
 | `crew migrate [--dry-run]` | Move runs that earlier versions kept in `~/.crew` into their repositories' `.crew` folders |
 | `crew mcp [server…] [--team team.yaml \| --global] [--json]` | Connect to the team's MCP servers (GitHub, Jenkins, …), its own and those for every project, and list every tool with its policy; `--global` lists the servers for every project |
+| `crew plugins [list] \| add <folder> \| remove <id> \| enable <id> [--set k=v]… [--yes] \| disable <id> \| doctor [id]` | Add-ons that give teams MCP servers and skills: install one from its folder, then enable it per project; see [Plugins](#plugins) |
 | `crew proxmox setup root@NODE [--grant USER@REALM!TOKEN] [--pool crew]`, `crew proxmox check\|exec\|key\|mcp` | crew's Proxmox server (`mcp`): the Proxmox API's tools, and commands inside unprivileged containers in crew's pool once `setup` has run; see [Proxmox VE](#proxmox-ve) |
 | `crew api` | JSON-lines API on stdin/stdout for editor integrations (used by the VS Code extension) |
 
@@ -475,6 +476,88 @@ mcp_servers:
 - **Context.** Every tool costs context in each turn of each agent that may use it, in every project. Give large servers only to the agents that need them with `agents:` (roles such as `supervisor` work in any team).
 - **Checks.** `crew mcp --global` lists their tools, `crew mcp` and `crew config` show them in a team (`crew config` marks them `global.yaml`), and a `global.yaml` with problems stops runs from starting until it is fixed, rather than running without its servers.
 - **A crew server** has a `global.yaml` of its own, for the runs on it; the app edits the server's when it shows the server.
+
+## Plugins
+
+A plugin is a folder with a `crew-plugin.yaml` at its top, usually a tool's own repository, that offers teams MCP servers (with the tool policy they run under), Agent Skill files for some kinds of agent, the settings those need, and a health check. KDS Studio ships one, so a team uses its studio servers without copying them into its file.
+
+Installing and enabling are two steps, and neither lets a plugin grant itself anything:
+
+```sh
+crew plugins add C:\src\StudioEngine          # this computer: lists the folder in global.yaml; no team changes
+crew plugins list                              # what each offers: servers and their policy, skills, settings
+crew plugins enable kds-studio --set workspace=D:\studio   # this project: shows the servers and policy, then asks
+crew plugins doctor kds-studio                 # runs its health check with the team's settings
+crew plugins disable kds-studio                # off for this project; its settings stay in the file
+crew plugins remove kds-studio                 # off this computer's list; the folder stays as it is
+```
+
+`enable` prints the plugin's servers, their tool policy and its skills before it changes anything, asks for settings it was not given and for a yes; without a terminal it needs `--yes`. In the desktop app, a project's **Plugins** button opens the same thing as a page: add a plugin by folder, see each server's tools and whether they run, ask or are hidden, the health check's result, and enable, turn off or change settings for the project. The VS Code command **crew: List Plugins** shows `crew plugins list`.
+
+Enabling writes the team file's `plugins` section, which you can also edit by hand:
+
+```yaml
+plugins:
+  kds-studio:
+    enabled: true               # false turns it off and keeps the settings; an entry with nothing under it is on
+    settings:
+      workspace: D:\studio      # relative paths are relative to the team file
+    servers:                    # optional: tighten the plugin's policy (never loosen it)
+      studio-dev:
+        approve: [studio_submit_job]   # ask you before these
+        deny: [studio_cancel_job]      # hide these
+        read_only: true                # hide every tool that would ask
+        agents: [developer]            # only some of the agents the plugin gives it
+```
+
+- **Servers** join the team's `mcp_servers` with the settings filled in, under the policy the manifest gives them, and are checked like the team's own (`data_policy: local_only` takes only `local: true` ones). `crew mcp` labels them "from the kds-studio plugin" and `crew config` marks them `plugin kds-studio`. Runs keep the servers they started with; enabling or changing a plugin affects runs started afterwards.
+- **No silent replacement.** A plugin server named like one of the team's own servers, or like another enabled plugin's, is an error: the team does not load until you rename its server or turn a plugin off. A plugin's server does replace a server for every project (global.yaml) of the same name, and Tools says so.
+- **Secrets.** A `secret` setting holds the *name* of the environment variable with the secret, never the secret: crew stores it as `${NAME}` and resolves it only when it starts the plugin's server or health check, refuses a value that looks like a secret without repeating it, and `crew keys` lists the variable as one the team needs (`crew keys set NAME` saves it).
+- **Skills** are attached to each run as documents that only the agents of the kinds the plugin names see: in full on their first turn, and with `read_document("<plugin id>/<path>")` afterwards. An Agent Skill is a folder: the other text files beside a listed `SKILL.md` (its `references/`, `examples/`) come with it, listed by name and read when the skill points to them (`read_document("references/editorial.md")` finds the skill's own).
+- **Health.** `crew doctor` runs the health check of each plugin the team enables and lists its servers and skills; a failing check, a missing setting or a team that enables a plugin this computer does not have fails the setup. Outside a project it checks every installed plugin with its defaults.
+- **Publishing and approvals stay yours.** A plugin adds tools under the policy you saw; it gets no way to approve its own calls or to publish.
+
+### Writing a manifest
+
+```yaml
+schema_version: 1
+id: kds-studio                  # 1-32 lowercase letters, digits and hyphens
+name: KDS Studio
+version: 0.3.0
+description: Narrated whiteboard explainer videos from declarative storyboards.
+docs: README.md                 # a file in the plugin folder
+settings:
+  workspace: {label: Studio workspace folder, type: path, default: "${plugin_dir}", required: true}
+  command:   {label: kds-studio command, type: command, default: kds-studio,
+              description: The kds-studio program, by name on PATH or by its full path.}
+doctor:
+  command: "${settings.command}"
+  args: [--json, doctor]
+  env: {KDS_WORKSPACE: "${settings.workspace}"}
+  timeout_seconds: 60           # optional; 1-600, default 60
+skills:
+  - path: skills/kds-video-production/SKILL.md
+    agents: [supervisor, worker, reviewer]
+mcp_servers:
+  studio-dev:
+    command: "${settings.command}"
+    args: [mcp, --transport, stdio, --role, developer]
+    env: {KDS_WORKSPACE: "${settings.workspace}", KDS_CLIENT_ID: crew-developer}
+    agents: [worker]
+    local: true
+    allow: [studio_save_storyboard, studio_submit_job, studio_cancel_job, studio_request_approval]
+    timeout_seconds: 120
+```
+
+| Part | Rules |
+| --- | --- |
+| Placeholders | `${plugin_dir}` (the plugin folder), `${settings.<key>}`, and `${ENV_VAR}`, which crew expands from its environment when it starts the program. Anything else is an error. A setting's default may use `${plugin_dir}` and `${ENV_VAR}`, not other settings. |
+| Settings | `label` and `type` are required; `default`, `required` and `description` are optional. Types: `path` (made absolute: a team's value against the team file's folder, a default against the plugin folder; `~` is the home folder), `command` (a name looked up on PATH, or a path), `string`, and `secret` (the name of an environment variable in capitals; its default must be such a name). |
+| `mcp_servers` | The same fields and checks as a team file's `mcp_servers`. `agents` names roles (`supervisor`, `researcher`, `worker`, `reviewer`; `planner` and `developer` read as `supervisor` and `worker`), since a plugin cannot know a team's agent names. |
+| `doctor` | Passes when it exits with 0 and, if it prints a JSON object with an `ok` field, that is true; the object's `problems` (strings) are shown as the reasons. It runs in the plugin folder without crew's secret-looking variables (its `env` passes what it needs); `command: crew` is this crew. |
+| `skills` | Text files inside the plugin folder, at most 512 KB each, each listed once, with the roles that get it (none: every agent). When the file is a `SKILL.md` in a folder of its own, the other text files in that folder and below it come with it for the same roles (hidden files, binaries and files over 512 KB left out; at most 100 files, 4 MB in all). |
+
+Unknown fields are refused, and `crew plugins add` lists every problem at once with the field it is in. A plugin must offer servers, skills or both.
 
 ## Proxmox VE
 

@@ -156,6 +156,7 @@ func cmdDoctor(args []string) error {
 		return err
 	}
 	var t *config.Team
+	var pluginProblems error
 	path := *team
 	if path == "" {
 		if _, err := os.Stat(defaultTeamFile()); err == nil {
@@ -181,6 +182,9 @@ func cmdDoctor(args []string) error {
 			}
 			return &exitErr{code: exitUsage}
 		}
+		// A plugin with a problem shows as a failed check below; the rest
+		// of the team is still checked.
+		pluginErr := addPlugins(loaded, path)
 		if err := addGlobal(loaded); err != nil {
 			if !*asJSON {
 				fmt.Printf("✗ configuration\n%v\n\n", err)
@@ -188,10 +192,12 @@ func cmdDoctor(args []string) error {
 			return &exitErr{code: exitUsage}
 		}
 		t = loaded
+		pluginProblems = pluginErr
 	}
 	state, done := doctorState()
 	rep := doctor.Run(context.Background(), state, t, *online)
 	done()
+	checkPlugins(context.Background(), rep, t, path, pluginProblems)
 	if *asJSON {
 		printJSON(rep)
 	} else {

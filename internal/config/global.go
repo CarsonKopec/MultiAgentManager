@@ -21,6 +21,10 @@ import (
 // leaves some or all out.
 type Global struct {
 	MCPServers map[string]*MCPServer `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
+	// Plugins are the folders of the add-ons installed on this computer,
+	// each holding a crew-plugin.yaml. Installing one grants nothing: a
+	// team uses a plugin only once its team file enables it.
+	Plugins []string `yaml:"plugins,omitempty" json:"plugins,omitempty"`
 
 	// Path is the file the servers came from.
 	Path string `yaml:"-" json:"path"`
@@ -68,10 +72,33 @@ func ParseGlobal(data []byte, path string) (*Global, error) {
 	t.defaultMCP()
 	var p []string
 	t.validateMCP(func(format string, args ...any) { p = append(p, fmt.Sprintf(format, args...)) })
+	seen := map[string]bool{}
+	for i, dir := range g.Plugins {
+		switch key := PathKey(dir); {
+		case strings.TrimSpace(dir) == "":
+			p = append(p, fmt.Sprintf("plugins[%d]: empty folder", i))
+		case !filepath.IsAbs(dir):
+			p = append(p, fmt.Sprintf("plugins[%d]: %q is not an absolute path to a plugin folder", i, dir))
+		case seen[key]:
+			p = append(p, fmt.Sprintf("plugins[%d]: %s is listed twice", i, dir))
+		default:
+			seen[key] = true
+		}
+	}
 	if len(p) > 0 {
 		return g, &Error{Problems: p}
 	}
 	return g, nil
+}
+
+// PathKey normalizes a folder path for comparison: cleaned, and on Windows
+// in one case with one kind of slash.
+func PathKey(dir string) string {
+	dir = filepath.Clean(dir)
+	if filepath.Separator == '\\' {
+		dir = strings.ToLower(strings.ReplaceAll(dir, "/", `\`))
+	}
+	return dir
 }
 
 // GlobalUse says, for each server for every project, why the team does not
@@ -87,6 +114,8 @@ func (t *Team) GlobalUse(g *Global) map[string]string {
 		switch {
 		case s == nil:
 			continue
+		case own != nil && t.PluginOf(name) != "":
+			out[name] = "the " + t.PluginOf(name) + " plugin this team enables has its own " + name + " server"
 		case own != nil && !strings.HasPrefix(t.Sources["mcp_servers."+name], GlobalSource):
 			out[name] = "this team has its own " + name + " server"
 		case contains(t.SkipGlobalMCP, name) || contains(t.SkipGlobalMCP, "*"):
@@ -115,6 +144,33 @@ func (t *Team) globalSource(key string) string {
 	}
 	return ""
 }
+
+// pluginSource labels a key of a server the team got from a plugin ("" for
+// any other key).
+func (t *Team) pluginSource(key string) string {
+	if rest, ok := strings.CutPrefix(key, "skills."); ok {
+		id, _, _ := strings.Cut(rest, "/")
+		return "plugin " + id
+	}
+	if rest, ok := strings.CutPrefix(key, "plugins."); ok {
+		if id, ok := strings.CutSuffix(rest, ".mcp_servers"); ok {
+			return "plugin " + id
+		}
+		return ""
+	}
+	rest, ok := strings.CutPrefix(key, "mcp_servers.")
+	if !ok {
+		return ""
+	}
+	name, _, _ := strings.Cut(rest, ".")
+	if id := t.PluginOf(name); id != "" {
+		return "plugin " + id
+	}
+	return ""
+}
+
+// Clone copies a server, its lists and maps included.
+func (s *MCPServer) Clone() *MCPServer { return s.clone() }
 
 // clone copies a server, its lists and maps included.
 func (s *MCPServer) clone() *MCPServer {

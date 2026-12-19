@@ -94,6 +94,8 @@ const globalHeader = `# MCP servers every project's team can use, as in a team f
 # leaves some or all out with skip_global_mcp_servers: [name] (or [*]).
 # Edit them in the app (a project's Team settings, Tools, Edit servers for
 # every project) or here; runs started afterwards get them.
+# plugins lists the plugin folders installed on this computer (crew plugins
+# add <folder>); a team uses one only once it enables it (crew plugins enable).
 `
 
 // readGlobalTools describes global.yaml for a settings editor, as readTeam

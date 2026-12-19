@@ -94,6 +94,7 @@ export class ProjectView implements View {
   actions(): Node[] {
     return [
       h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "doctor", repo: this.repo }) }, icon("stethoscope"), "Check setup"),
+      h("button", { class: "btn ghost small", onclick: () => this.ctx.nav({ view: "plugins", repo: this.repo }) }, icon("sparkles"), "Plugins"),
       h("button", { class: "btn ghost small", title: this.repo, onclick: () => void guard(() => app().OpenFolder(this.repo)) }, icon("folder"), "Open folder"),
     ];
   }

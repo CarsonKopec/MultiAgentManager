@@ -128,6 +128,8 @@ func keyList(repo, team string) (*keyListResult, error) {
 				// the team it could read alongside the problems.
 				t, perr := config.Parse(data, path)
 				if t != nil {
+					// The plugins it enables read keys too (secret settings).
+					_ = addPlugins(t, path)
 					return teamEnv(t, path), nil
 				}
 				if perr != nil {

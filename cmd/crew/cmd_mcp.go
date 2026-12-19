@@ -83,17 +83,25 @@ func cmdMCP(args []string) error {
 			ReadOnly bool   `json:"read_only"`
 		}
 		type server struct {
-			Name    string   `json:"name"`
-			Server  string   `json:"server,omitempty"`
-			Error   string   `json:"error,omitempty"`
-			Agents  []string `json:"agents,omitempty"`
-			Tools   []tool   `json:"tools"`
-			Hidden  []string `json:"hidden,omitempty"`
-			Skipped []string `json:"skipped,omitempty"`
+			Name   string   `json:"name"`
+			Server string   `json:"server,omitempty"`
+			Error  string   `json:"error,omitempty"`
+			Agents []string `json:"agents,omitempty"`
+			// Plugin names the plugin the server came from.
+			Plugin   string   `json:"plugin,omitempty"`
+			Allow    []string `json:"allow,omitempty"`
+			Approve  []string `json:"approve,omitempty"`
+			Deny     []string `json:"deny,omitempty"`
+			ReadOnly bool     `json:"read_only,omitempty"`
+			Tools    []tool   `json:"tools"`
+			Hidden   []string `json:"hidden,omitempty"`
+			Skipped  []string `json:"skipped,omitempty"`
 		}
 		var out []server
 		for _, st := range statuses {
-			s := server{Name: st.Name, Server: st.Server, Error: st.Err, Agents: selected[st.Name].Agents, Hidden: st.Hidden, Skipped: st.Skipped, Tools: []tool{}}
+			cfg := selected[st.Name]
+			s := server{Name: st.Name, Server: st.Server, Error: st.Err, Agents: cfg.Agents, Plugin: t.PluginOf(st.Name),
+				Allow: cfg.Allow, Approve: cfg.Approve, Deny: cfg.Deny, ReadOnly: cfg.ReadOnly, Hidden: st.Hidden, Skipped: st.Skipped, Tools: []tool{}}
 			for _, x := range st.Tools {
 				s.Tools = append(s.Tools, tool{Name: x.Name, Exposed: x.Exposed, Policy: x.Mode.String(), ReadOnly: x.ReadOnly})
 			}
@@ -110,10 +118,26 @@ func cmdMCP(args []string) error {
 			if a := selected[st.Name].Agents; len(a) > 0 {
 				agents = strings.Join(a, ", ")
 			}
+			if id := t.PluginOf(st.Name); id != "" {
+				agents += "; from the " + id + " plugin"
+			}
 			fmt.Printf("%s  %s %s  (%s)\n", sBoldText(st.Name), st.Transport, st.Target, agents)
 			if st.Err != "" {
 				failed = true
 				fmt.Printf("  ✗ %s\n", st.Err)
+				// The policy still says what agents would get once it connects.
+				cfg := selected[st.Name]
+				for _, g := range []struct {
+					what  string
+					globs []string
+				}{{"run", cfg.Allow}, {"ask", cfg.Approve}, {"hide", cfg.Deny}} {
+					if len(g.globs) > 0 {
+						fmt.Printf("  %-4s %s\n", g.what, strings.Join(g.globs, ", "))
+					}
+				}
+				if len(cfg.Allow)+len(cfg.Approve)+len(cfg.Deny) > 0 {
+					fmt.Printf("  %s\n", otherTools(cfg))
+				}
 				continue
 			}
 			fmt.Printf("  %s\n", doctor.Summary(st))

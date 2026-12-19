@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -128,6 +129,9 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 					return err
 				}
 			}
+			if err := attachSkills(tx, dir, runID, opt.Team.Skills); err != nil {
+				return err
+			}
 			if opt.InTx != nil {
 				return opt.InTx(tx, run)
 			}
@@ -170,6 +174,9 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 				return err
 			}
 		}
+		if err := attachSkills(tx, dir, runID, opt.Team.Skills); err != nil {
+			return err
+		}
 		if opt.InTx != nil {
 			return opt.InTx(tx, run)
 		}
@@ -185,6 +192,58 @@ func CreateRun(ctx context.Context, st *store.Store, home string, opt CreateOpti
 		return nil, err
 	}
 	return &Created{Run: run, Warnings: prep.Warnings}, nil
+}
+
+// attachSkills saves the Agent Skill files of the team's plugins with the
+// run, as it saves documents, so the agents each skill names read the text
+// the team was loaded with for the whole run.
+func attachSkills(tx *store.Tx, dir, runID string, skills []*config.Skill) error {
+	red := redact.New()
+	now := time.Now().UTC()
+	for _, s := range skills {
+		if s == nil || s.Content == "" {
+			continue
+		}
+		a, err := coord.WriteArtifact(dir, runID, "", coord.SkillKind, s.Name, "", red.Bytes([]byte(s.Content)))
+		if err != nil {
+			return err
+		}
+		if err := tx.InsertArtifact(a); err != nil {
+			return err
+		}
+		if s.Resource {
+			continue // counted with its skill
+		}
+		who := "every agent"
+		if len(s.Agents) > 0 {
+			who = strings.Join(s.Agents, ", ")
+		}
+		files := ""
+		switch n := skillFileCount(skills, s); {
+		case n == 1:
+			files = ", with 1 file it refers to"
+		case n > 1:
+			files = fmt.Sprintf(", with %d files it refers to", n)
+		}
+		payload, _ := json.Marshal(map[string]any{"artifact": a.ID, "name": s.Name, "size": a.Size, "plugin": s.Plugin, "agents": s.Agents})
+		if err := tx.InsertEvent(&model.Event{RunID: runID, Type: model.EvDocument, Actor: "coordinator",
+			Summary: fmt.Sprintf("skill %s from the %s plugin attached for %s (%s%s)", s.Name, s.Plugin, who, docref.Size(int(a.Size)), files), Payload: payload, CreatedAt: now}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// skillFileCount counts the files that come with a skill: those in its folder.
+func skillFileCount(skills []*config.Skill, skill *config.Skill) int {
+	dir := path.Dir(skill.Name) + "/"
+	n := 0
+	for _, s := range skills {
+		if s != nil && s.Resource && s.Plugin == skill.Plugin && strings.HasPrefix(s.Name, dir) {
+			n++
+		}
+	}
+	return n
 }
 
 func sourceNote(source string) string {

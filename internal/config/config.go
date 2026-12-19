@@ -117,6 +117,13 @@ type Team struct {
 	SkipGlobalMCP []string `yaml:"skip_global_mcp_servers,omitempty" json:"skip_global_mcp_servers,omitempty"`
 	// Automations are named recurring jobs started by `crew automate`.
 	Automations map[string]*Automation `yaml:"automations,omitempty" json:"automations,omitempty"`
+	// Plugins are the add-ons installed on this computer that the team
+	// uses, by id, with their settings (see package plugin).
+	Plugins map[string]*PluginUse `yaml:"plugins,omitempty" json:"plugins,omitempty"`
+
+	// Skills are the Agent Skill files of the plugins the team enables,
+	// added when the team is loaded with them.
+	Skills []*Skill `yaml:"-" json:"skills,omitempty"`
 
 	// AgentOrder keeps the file order of agents for stable display.
 	AgentOrder []string `yaml:"-" json:"agent_order"`
@@ -906,6 +913,7 @@ func (t *Team) Validate() error {
 	}
 	t.validateMCP(add)
 	t.validateSkipGlobal(add)
+	t.validatePlugins(add)
 
 	if t.DataPolicy == PolicyLocalOnly {
 		for _, name := range t.AgentOrder {
@@ -1119,6 +1127,9 @@ func (t *Team) Effective() string {
 			src = t.globalSource(key)
 		}
 		if src == "" {
+			src = t.pluginSource(key)
+		}
+		if src == "" {
 			src = "file"
 		}
 		fmt.Fprintf(&b, "  %-52s %-28v (%s)\n", key, fmt.Sprint(val), src)
@@ -1215,6 +1226,7 @@ func (t *Team) Effective() string {
 	line("inference.max_concurrent_requests_per_ollama_endpoint", t.Inference.MaxConcurrentPerOllama)
 	line("publish.remote", t.Publish.Remote)
 	t.effectiveMCP(line)
+	t.effectivePlugins(line)
 	for _, n := range t.AutomationNames() {
 		if j := t.Automations[n]; j != nil {
 			p := "automations." + n

@@ -63,6 +63,26 @@ const apiVersion = 1
 //	                          efforts, params, quant, disk, tools, fit, default, note}],
 //	                          source, fetched_at, problem}}. Lists are cached for 6
 //	                          hours; refresh lists every backend again.
+//	plugins {repo?, path?}    the plugins installed on this computer and, for the
+//	                          repository's team file, which it enables: {global, team,
+//	                          team_exists, team_hash, plugins: [{id, name, version,
+//	                          description, dir, docs, settings, servers (with their
+//	                          tool policy), skills, has_doctor, listed, enabled,
+//	                          problems}], broken, missing}
+//	add_plugin {dir}          install the plugin in a folder (grants nothing)
+//	remove_plugin {id}        uninstall it: {dir, teams (team files that enable it)}
+//	enable_plugin {repo, id, settings?, if_hash?}
+//	disable_plugin {repo, id, if_hash?}
+//	set_plugin_settings {repo, id, settings, if_hash?}
+//	                          change the team file's plugins section; settings replace the
+//	                          plugin's settings ("" leaves one at its default). Refused when
+//	                          the result would not load. Answers like plugins.
+//	plugin_doctor {repo?, id} run the plugin's health check with the team's settings:
+//	                          {plugin, status (ok, fail, none), summary, problems, command,
+//	                          exit_code, output, report, seconds}
+//	plugin_tools {repo?, id}  start its MCP servers and list their tools with the policy
+//	                          agents would get: [{name, server, error, tools: [{name,
+//	                          exposed, policy (run, ask, hidden), read_only, description}]}]
 //	<method> {run, …}         forwarded to the run's runner: snapshot, timeline, events,
 //	                          diff, artifact, create_task, message, reply, decide, pause,
 //	                          resume, cancel, retry, reassign, extend, config, export.
@@ -183,6 +203,24 @@ func (s *apiServer) handle(method string, params json.RawMessage) (any, error) {
 		return s.globalTools(params)
 	case "set_global_tools":
 		return s.setGlobalTools(params)
+	case "plugins":
+		return s.plugins(params)
+	case "add_plugin":
+		return s.addPlugin(params)
+	case "remove_plugin":
+		return s.removePlugin(params)
+	case "enable_plugin":
+		on := true
+		return s.setPlugin(params, &on)
+	case "disable_plugin":
+		off := false
+		return s.setPlugin(params, &off)
+	case "set_plugin_settings":
+		return s.setPlugin(params, nil)
+	case "plugin_doctor":
+		return s.pluginDoctor(params)
+	case "plugin_tools":
+		return s.pluginTools(params)
 	case "keys":
 		return s.keys(params)
 	case "models":

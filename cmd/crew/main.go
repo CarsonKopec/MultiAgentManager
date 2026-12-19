@@ -114,6 +114,8 @@ func run(args []string) int {
 		err = cmdModels(rest)
 	case "mcp":
 		err = cmdMCP(rest)
+	case "plugins", "plugin":
+		err = cmdPlugins(rest)
 	case "proxmox":
 		err = cmdProxmox(rest)
 	case "api":
@@ -279,6 +281,18 @@ Set up
   crew proxmox mcp                      crew's Proxmox server, for a team's mcp_servers (command: crew,
                                         args: [proxmox, mcp]): container_exec, and with an API token
                                         the Proxmox API's tools, which it runs in Docker
+  crew plugins [list] [--team team.yaml] [--json]
+                                        add-ons installed on this computer (each a folder with a
+                                        crew-plugin.yaml): their MCP servers with the tool policy,
+                                        skills, settings, and whether the team enables them
+  crew plugins add FOLDER | remove ID   install or uninstall one; installing grants nothing
+  crew plugins enable ID [--set KEY=VALUE]... [--team team.yaml] [--yes]
+                                        show what the plugin gives the team, ask for its settings,
+                                        then turn it on in the team file (run again to change them)
+  crew plugins disable ID [--team team.yaml]
+                                        turn it off for the team; its settings stay in the file
+  crew plugins doctor [ID...] [--team team.yaml] [--json]
+                                        run each plugin's health check with the team's settings
   crew api                              JSON-lines API on stdin/stdout for editor integrations
   crew version
 
@@ -333,6 +347,11 @@ func loadTeam(path string, sets []string) (*config.Team, error) {
 		if err := team.Override(k, v); err != nil {
 			return nil, err
 		}
+	}
+	// A plugin's servers are the team's own: they come before the servers
+	// for every project, and replace a global one of the same name.
+	if err := addPlugins(team, path); err != nil {
+		return nil, err
 	}
 	if err := addGlobal(team); err != nil {
 		return nil, err

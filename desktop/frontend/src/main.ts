@@ -18,6 +18,7 @@ import { Updates } from "./updates";
 import { fill, guard, h, icon, quickOpen, toast, toastArea, wordmark } from "./ui";
 import { DocView } from "./views/doc";
 import { DoctorView } from "./views/doctor";
+import { PluginsView } from "./views/plugins";
 import { ProjectView } from "./views/project";
 import { RunView } from "./views/run";
 import { SETTINGS_SECTIONS, SettingsView } from "./views/settings";
@@ -190,6 +191,9 @@ class Shell implements Ctx {
       case "doctor":
         this.view = new DoctorView(this, route.repo);
         break;
+      case "plugins":
+        this.view = new PluginsView(this, route.repo);
+        break;
       case "settings":
         this.view = new SettingsView(this, route.section);
         break;
@@ -302,6 +306,7 @@ class Shell implements Ctx {
       { label: "Add a repository", detail: "Action", value: () => this.pickProject() },
       { label: "Color theme", detail: "Appearance", value: () => pickTheme(this) },
       { label: "Check setup", detail: "Action", value: () => this.nav({ view: "doctor", repo: this.currentRepo() }) },
+      { label: "Plugins", detail: "Add-ons for your teams", value: () => this.nav({ view: "plugins", repo: this.currentRepo() }) },
       { label: "Settings", detail: "App", value: () => this.nav({ view: "settings" }) },
       ...SETTINGS_SECTIONS.map((sec) => ({ label: sec.title, detail: "Settings", value: () => this.nav({ view: "settings", section: sec.id }) })),
     ];

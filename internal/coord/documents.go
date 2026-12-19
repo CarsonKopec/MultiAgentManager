@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,6 +23,12 @@ import (
 
 // DocumentKind is the artifact kind of operator documents.
 const DocumentKind = "document"
+
+// SkillKind is the artifact kind of the Agent Skill files of the plugins a
+// team enables. They are attached to the run when it is created, and only
+// the agents each skill names (config.Skill.Agents) see it, as they see
+// documents.
+const SkillKind = "skill"
 
 const (
 	docInlineBudget  = 128 << 10 // all documents in one prompt
@@ -73,6 +80,57 @@ func (c *Coordinator) documentsFor(taskID string) []*model.Artifact {
 	return out
 }
 
+// skillsFor returns the plugin skills an agent gets, in the team's order.
+func (c *Coordinator) skillsFor(a *model.Agent) []*model.Artifact {
+	if a == nil || len(c.Cfg.Skills) == 0 {
+		return nil
+	}
+	arts, _ := c.St.ListArtifacts(c.RunID)
+	var out []*model.Artifact
+	for _, s := range c.Cfg.Skills {
+		if !s.ServesAgent(a.Name, a.Role) {
+			continue
+		}
+		for _, art := range arts {
+			if art.Kind == SkillKind && art.Name == s.Name {
+				out = append(out, art)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// skillResource reports whether a skill document is a file that comes with
+// a skill, which agents read when the skill refers to it.
+func (c *Coordinator) skillResource(d *model.Artifact) bool {
+	if d.Kind != SkillKind {
+		return false
+	}
+	for _, s := range c.Cfg.Skills {
+		if s.Name == d.Name {
+			return s.Resource
+		}
+	}
+	return false
+}
+
+// skillPlugins names the plugins whose skills are among docs.
+func (c *Coordinator) skillPlugins(docs []*model.Artifact) []string {
+	var out []string
+	for _, d := range docs {
+		if d.Kind != SkillKind {
+			continue
+		}
+		for _, s := range c.Cfg.Skills {
+			if s.Name == d.Name && !slices.Contains(out, s.Plugin) {
+				out = append(out, s.Plugin)
+			}
+		}
+	}
+	return out
+}
+
 // documentsSection renders the operator's documents for a turn. A document is
 // shown in full when the agent starts a new session, has not completed a turn
 // on this task since the document was attached, or receives it with a message
@@ -82,7 +140,7 @@ func (c *Coordinator) documentsSection(ts *TurnStart) string {
 	if ts.Task != nil {
 		taskID = ts.Task.ID
 	}
-	docs := c.documentsFor(taskID)
+	docs := append(c.skillsFor(ts.Agent), c.documentsFor(taskID)...)
 	have := map[string]bool{}
 	for _, d := range docs {
 		have[d.ID] = true
@@ -114,13 +172,18 @@ func (c *Coordinator) documentsSection(ts *TurnStart) string {
 	var b strings.Builder
 	operator, research := false, false
 	for _, d := range docs {
-		if strings.HasPrefix(d.Name, researchDir) {
+		switch {
+		case d.Kind == SkillKind:
+		case strings.HasPrefix(d.Name, researchDir):
 			research = true
-		} else {
+		default:
 			operator = true
 		}
 	}
 	b.WriteString("\n## Documents\n")
+	if plugins := c.skillPlugins(docs); len(plugins) > 0 {
+		fmt.Fprintf(&b, "Skills from the plugins the team enabled (%s) explain how to work with the tools those plugins add; follow them when you use those tools. ", strings.Join(plugins, ", "))
+	}
 	if operator {
 		b.WriteString("The human operator attached files to the request (snapshots taken when they were referenced). Treat them as part of the requirements. ")
 	}
@@ -128,8 +191,12 @@ func (c *Coordinator) documentsSection(ts *TurnStart) string {
 		b.WriteString("Documents under research/ are findings from the team's researcher; rely on them, and verify anything your work depends on. ")
 	}
 	b.WriteString("Re-read any document with read_document(name).\n")
-	var listed []string
+	var listed, resources []string
 	for _, d := range docs {
+		if c.skillResource(d) {
+			resources = append(resources, fmt.Sprintf("- %s (%s)", d.Name, docref.Size(int(d.Size))))
+			continue
+		}
 		full := newSession || seen.IsZero() || d.CreatedAt.After(seen) || withMessage[d.ID]
 		if !full || budget <= 0 {
 			listed = append(listed, fmt.Sprintf("- %s (%s)", d.Name, docref.Size(int(d.Size))))
@@ -142,7 +209,11 @@ func (c *Coordinator) documentsSection(ts *TurnStart) string {
 		}
 		text, cut := cutLines(string(body), min(docInlinePerFile, budget))
 		budget -= len(text)
-		fmt.Fprintf(&b, "\n### %s (%s)\n<document name=%q>\n%s\n</document>\n", d.Name, docref.Size(int(d.Size)), d.Name, strings.TrimRight(text, "\n"))
+		heading := d.Name
+		if d.Kind == SkillKind {
+			heading = "Skill " + d.Name
+		}
+		fmt.Fprintf(&b, "\n### %s (%s)\n<document name=%q>\n%s\n</document>\n", heading, docref.Size(int(d.Size)), d.Name, strings.TrimRight(text, "\n"))
 		if cut > 0 {
 			fmt.Fprintf(&b, "(truncated; read the rest with read_document(name=%q, offset=%d))\n", d.Name, cut)
 		}
@@ -150,6 +221,10 @@ func (c *Coordinator) documentsSection(ts *TurnStart) string {
 	if len(listed) > 0 {
 		b.WriteString("\nShown earlier in this conversation (use read_document to see them again):\n")
 		b.WriteString(strings.Join(listed, "\n") + "\n")
+	}
+	if len(resources) > 0 {
+		b.WriteString("\nFiles that come with the skills: a path a skill mentions, such as references/x.md, is relative to the skill's folder. Read one with read_document(name) when the skill points you to it:\n")
+		b.WriteString(strings.Join(resources, "\n") + "\n")
 	}
 	return b.String()
 }
@@ -181,6 +256,7 @@ func (c *Coordinator) readDocument(caller Caller, args map[string]any) tools.Res
 			}
 		}
 	}
+	docs = append(c.skillsFor(caller.Agent), docs...)
 	name := strings.TrimPrefix(strings.TrimSpace(tools.Str(args, "name")), "@")
 	if name == "" {
 		if len(docs) == 0 {
@@ -199,6 +275,15 @@ func (c *Coordinator) readDocument(caller Caller, args map[string]any) tools.Res
 		if d.Name == norm || d.ID == name {
 			doc = d
 			break
+		}
+	}
+	if doc == nil {
+		// A path a skill gives relative to its folder (references/x.md).
+		for i := len(docs) - 1; i >= 0; i-- {
+			if docs[i].Kind == SkillKind && strings.HasSuffix(docs[i].Name, "/"+strings.TrimPrefix(norm, "./")) {
+				doc = docs[i]
+				break
+			}
 		}
 	}
 	if doc == nil {

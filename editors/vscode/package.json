@@ -96,6 +96,7 @@
       { "command": "crew.extend", "title": "Extend Limits…", "category": "crew" },
       { "command": "crew.copyId", "title": "Copy ID", "category": "crew" },
       { "command": "crew.doctor", "title": "Check Setup (crew doctor)", "category": "crew" },
+      { "command": "crew.plugins", "title": "List Plugins (crew plugins list)", "category": "crew" },
       { "command": "crew.init", "title": "Create team.yaml (crew init)", "category": "crew" },
       { "command": "crew.buildTeam", "title": "Build a Team…", "category": "crew" },
       { "command": "crew.showLog", "title": "Show Extension Log", "category": "crew" },

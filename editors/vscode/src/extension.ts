@@ -839,6 +839,17 @@ export function activate(ctx: vscode.ExtensionContext): void {
     }
   });
 
+  reg("crew.plugins", async () => {
+    const folder = folderFor();
+    output.show(true);
+    log("crew plugins list");
+    const res = await runCrew(["plugins", "list"], folder?.uri.fsPath);
+    output.appendLine(res.out);
+    if (res.code !== 0) {
+      void vscode.window.showWarningMessage("crew plugins list failed; see the crew output.");
+    }
+  });
+
   reg("crew.buildTeam", async () => {
     const folder = folderFor();
     if (!folder) {

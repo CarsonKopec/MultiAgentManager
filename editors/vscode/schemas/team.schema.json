@@ -103,6 +103,12 @@
       "description": "Servers for every project (crew's global.yaml) this team does without; * skips them all. A team's own server of the same name replaces the global one anyway.",
       "items": { "type": "string", "pattern": "^(\\*|[a-z][a-z0-9-]{0,15})$" }
     },
+    "plugins": {
+      "type": "object",
+      "description": "Plugins this team enables: add-ons installed on this computer with `crew plugins add <folder>`. An enabled plugin adds its MCP servers (under its own tool policy, which this section can only tighten) and gives its skills to the agents it names. Enable one with `crew plugins enable <id>` or the desktop app's Plugins page, which show its servers and policy first.",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+      "additionalProperties": { "$ref": "#/$defs/plugin" }
+    },
     "automations": {
       "type": "object",
       "description": "Recurring jobs. `crew automate once|watch` starts one run per job when it is due, and never more than one unfinished run per job.",
@@ -151,6 +157,33 @@
         "read_only": { "type": "boolean", "default": false, "description": "Hide every tool that would need approval." },
         "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600, "default": 60 },
         "local": { "type": "boolean", "default": false, "description": "The server and everything it reaches stay on this machine (required under local_only)." }
+      }
+    },
+    "plugin": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": true, "description": "false keeps the plugin's settings here but leaves its servers and skills out." },
+        "settings": {
+          "type": "object",
+          "description": "Values for the plugin's settings (see crew plugins list). A secret setting names the environment variable that holds the secret, never the secret itself.",
+          "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,31}$" },
+          "additionalProperties": { "type": "string" }
+        },
+        "servers": {
+          "type": "object",
+          "description": "Tighten the policy of the plugin's MCP servers: these add to the plugin's own lists and never loosen them.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "agents": { "type": "array", "items": { "type": "string" }, "description": "Only these of the agents the plugin names may use the server." },
+              "approve": { "type": "array", "items": { "type": "string" }, "description": "More tool-name globs that always ask the human." },
+              "deny": { "type": "array", "items": { "type": "string" }, "description": "More tool-name globs that are hidden." },
+              "read_only": { "type": "boolean", "description": "Hide every tool that would need approval." }
+            }
+          }
+        }
       }
     },
     "agent": {

@@ -2398,3 +2398,147 @@ pre.output.small {
 .presets-head + .muted {
   margin: 0;
 }
+
+/* The Plugins page: each installed add-on, what it gives a team, its health. */
+.plugins {
+  display: grid;
+  gap: 14px;
+}
+.plugin-project .row {
+  margin: 0;
+  flex-wrap: wrap;
+}
+.plugin-project select {
+  width: auto;
+  min-width: 220px;
+}
+.plugin h3 {
+  margin: 18px 0 8px;
+  font-size: 13px;
+  font-weight: 620;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.plugin-desc {
+  margin: 0 0 4px;
+  line-height: 1.5;
+}
+.plugin-health {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 12px 0 0;
+  color: var(--tone, inherit);
+}
+.plugin-health .sym {
+  display: inline-block;
+  width: 1.1em;
+  font-weight: 700;
+}
+.plugin-health .muted {
+  color: var(--muted);
+}
+.plugin-server {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--sunken);
+}
+.plugin-server > p {
+  margin: 4px 0 0;
+}
+.plugin-server-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.plugin-policy {
+  display: grid;
+  gap: 3px;
+  margin: 8px 0 0;
+  font-size: 12.5px;
+}
+.plugin-policy > div {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 10px;
+}
+.plugin-policy dt {
+  color: var(--tone, var(--muted));
+  font-weight: 600;
+}
+.plugin-policy dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-tools {
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+.plugin-tools > summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.plugin-tools ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+}
+.plugin-tools li {
+  display: grid;
+  grid-template-columns: 62px minmax(160px, auto) 1fr;
+  align-items: baseline;
+  gap: 8px;
+}
+.plugin-tools li .pill {
+  justify-self: start;
+}
+.plugin-tools li .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+.plugin-settings {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: 13px;
+}
+.plugin-settings > div {
+  display: grid;
+  grid-template-columns: 180px 1fr;
+  gap: 10px;
+}
+.plugin-settings dt {
+  color: var(--muted);
+}
+.plugin-settings dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.plugin-review {
+  max-height: 42vh;
+  overflow: auto;
+  margin: 10px 0 16px;
+}
+.plugin-review .plugin-server:first-child {
+  margin-top: 0;
+}
+.row.tight {
+  margin: 0;
+  gap: 6px;
+}
+.row.tight input {
+  flex: 1;
+}

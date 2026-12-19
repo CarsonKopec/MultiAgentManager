@@ -1,0 +1,41 @@
+schema_version: 1
+id: kds-studio
+name: KDS Studio
+version: 0.3.0
+description: Narrated whiteboard explainer videos from declarative storyboards.
+docs: README.md
+settings:
+  workspace: {label: Studio workspace folder, type: path, default: "${plugin_dir}", required: true}
+  command:   {label: kds-studio command, type: command, default: kds-studio}
+doctor:
+  command: "${settings.command}"
+  args: [doctor, --json]
+  env: {KDS_WORKSPACE: "${settings.workspace}"}
+skills:
+  - path: skills/kds-video-production/SKILL.md
+    agents: [supervisor, worker, reviewer]
+mcp_servers:
+  studio-plan:
+    command: "${settings.command}"
+    args: [mcp, --transport, stdio, --role, planner]
+    env: {KDS_WORKSPACE: "${settings.workspace}", KDS_CLIENT_ID: crew-planner}
+    agents: [supervisor]
+    local: true
+    allow: [studio_create_project, studio_save_research, studio_save_storyboard, studio_request_approval]
+    timeout_seconds: 120
+  studio-dev:
+    command: "${settings.command}"
+    args: [mcp, --transport, stdio, --role, developer]
+    env: {KDS_WORKSPACE: "${settings.workspace}", KDS_CLIENT_ID: crew-developer}
+    agents: [worker]
+    local: true
+    allow: [studio_save_storyboard, studio_submit_job, studio_cancel_job, studio_request_approval]
+    timeout_seconds: 120
+  studio-review:
+    command: "${settings.command}"
+    args: [mcp, --transport, stdio, --role, reviewer]
+    env: {KDS_WORKSPACE: "${settings.workspace}", KDS_CLIENT_ID: crew-reviewer}
+    agents: [reviewer]
+    local: true
+    allow: [studio_submit_review, studio_request_approval]
+    timeout_seconds: 120

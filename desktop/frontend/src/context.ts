@@ -17,6 +17,7 @@ export type Route =
   | { view: "build"; repo: string; preset?: string }
   | { view: "doc"; run: string; kind: DocKind; id?: string }
   | { view: "doctor"; repo?: string }
+  | { view: "plugins"; repo?: string }
   | { view: "settings"; section?: string };
 
 export interface Settings {
@@ -100,6 +101,8 @@ export function routeKey(r: Route): string {
       return `doc:${r.run}:${r.kind}:${r.id ?? ""}`;
     case "doctor":
       return `doctor:${r.repo ?? ""}`;
+    case "plugins":
+      return `plugins:${r.repo ?? ""}`;
     case "settings":
       return "settings";
   }

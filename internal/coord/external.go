@@ -124,7 +124,7 @@ func (c *Coordinator) runExternal(ctx context.Context, caller Caller, t integrat
 		_ = c.St.SetExternalStatus(x.ID, "in_progress", "calling")
 	}
 	start := time.Now()
-	res, err := c.Ext.Call(ctx, t, args)
+	res, err := c.Ext.Call(ctx, t, args, caller.Images)
 	data := map[string]any{"server": t.Server, "tool": t.Name, "mode": t.Mode.String(), "read_only": t.ReadOnly,
 		"turn_id": caller.TurnID, "args": clip(c.Red.String(string(args)), 2000), "ms": time.Since(start).Milliseconds()}
 	record := func(status, result string) {
@@ -154,7 +154,8 @@ func (c *Coordinator) runExternal(ctx context.Context, caller Caller, t integrat
 	} else {
 		record("succeeded", res.Text)
 	}
-	return tools.Result{Text: res.Text, IsError: res.IsError}
+	// The record keeps only the text, whose markers name the images.
+	return tools.Result{Text: res.Text, IsError: res.IsError, Images: res.Images}
 }
 
 // objectArgs checks that arguments are a JSON object and compacts them so

@@ -36,6 +36,10 @@ const (
 	retryAfter     = 30 * time.Second
 	// MaxResultBytes caps the text an agent receives from one call.
 	MaxResultBytes = 64 << 10
+	// MaxImageBytes caps one image an agent receives (5 MiB is also the
+	// Claude API's limit), and MaxImagesBytes all images of one call.
+	MaxImageBytes  = 5 << 20
+	MaxImagesBytes = 10 << 20
 	maxDescription = 2000
 	// maxExposedName keeps <server>__<tool> within the 64-character tool
 	// name limit of model APIs after a "mcp__crew__" prefix.
@@ -202,7 +206,8 @@ func (m *Manager) ServesAgent(t Tool, agent, role string) bool {
 // Result is a completed call.
 type Result struct {
 	Text    string
-	IsError bool // the server reported a tool error
+	IsError bool          // the server reported a tool error
+	Images  []tools.Image // only when the call asked for images
 }
 
 // notSent marks failures that happened before the request reached the server.
@@ -218,8 +223,10 @@ func Uncertain(err error) bool {
 	return err != nil && !errors.As(err, &ns) && !errors.As(err, &wire)
 }
 
-// Call runs a tool with the server's timeout.
-func (m *Manager) Call(ctx context.Context, t Tool, args json.RawMessage) (Result, error) {
+// Call runs a tool with the server's timeout. With images set, the result
+// carries the images the tool returned (see render); without, each image
+// is a text placeholder.
+func (m *Manager) Call(ctx context.Context, t Tool, args json.RawMessage, images bool) (Result, error) {
 	s := m.servers[t.Server]
 	if s == nil {
 		return Result{}, notSent{fmt.Errorf("no MCP server named %q", t.Server)}
@@ -249,7 +256,8 @@ func (m *Manager) Call(ctx context.Context, t Tool, args json.RawMessage) (Resul
 	if res.NeedsInput() {
 		return Result{Text: "the server asked for interactive input, which crew does not support", IsError: true}, nil
 	}
-	return Result{Text: m.red.String(render(res)), IsError: res.IsError}, nil
+	text, imgs := render(res, images)
+	return Result{Text: m.red.String(text), IsError: res.IsError, Images: imgs}, nil
 }
 
 // Status connects to every server and reports what agents would see.
@@ -566,15 +574,39 @@ func schemaOf(v any) json.RawMessage {
 	return b
 }
 
-// render turns a tool result into text for the agent.
-func render(res *mcp.CallToolResult) string {
+// imageTypes are the formats passed on as images: Claude, OpenAI and Gemini
+// models all read them.
+var imageTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/webp": true}
+
+// render turns a tool result into text for the agent. With images set, the
+// PNG, JPEG and WebP images within the size limits come back beside the
+// text, which marks where each one was; other images, and every image
+// without images set, become a placeholder. Audio is always a placeholder.
+func render(res *mcp.CallToolResult, images bool) (string, []tools.Image) {
 	var parts []string
+	var imgs []tools.Image
+	total := 0
 	for _, c := range res.Content {
 		switch v := c.(type) {
 		case *mcp.TextContent:
 			parts = append(parts, v.Text)
 		case *mcp.ImageContent:
-			parts = append(parts, fmt.Sprintf("[image %s, %d bytes, not shown]", v.MIMEType, len(v.Data)))
+			// The bytes decide the type: a server's label can be wrong, and a
+			// model API that cannot read an image fails the whole request.
+			kind := http.DetectContentType(v.Data)
+			switch {
+			case !images:
+				parts = append(parts, fmt.Sprintf("[image %s, %d bytes, not shown]", v.MIMEType, len(v.Data)))
+			case !imageTypes[kind]:
+				parts = append(parts, fmt.Sprintf("[image %s, %d bytes, not shown: only PNG, JPEG and WebP images are passed on]", v.MIMEType, len(v.Data)))
+			case len(v.Data) > MaxImageBytes || total+len(v.Data) > MaxImagesBytes:
+				parts = append(parts, fmt.Sprintf("[image %s, %d bytes, not shown: over the size limit of %d MiB an image and %d MiB a call; ask for a smaller image]",
+					v.MIMEType, len(v.Data), MaxImageBytes>>20, MaxImagesBytes>>20))
+			default:
+				total += len(v.Data)
+				imgs = append(imgs, tools.Image{MIMEType: kind, Data: base64.StdEncoding.EncodeToString(v.Data)})
+				parts = append(parts, fmt.Sprintf("[image %d: %s, %d bytes, attached after this text]", len(imgs), kind, len(v.Data)))
+			}
 		case *mcp.AudioContent:
 			parts = append(parts, fmt.Sprintf("[audio %s, %d bytes, not shown]", v.MIMEType, len(v.Data)))
 		case *mcp.ResourceLink:
@@ -606,7 +638,7 @@ func render(res *mcp.CallToolResult) string {
 		cut := len(text) - MaxResultBytes
 		text = text[:MaxResultBytes] + fmt.Sprintf("\n… [%d more bytes cut; ask for less, e.g. with filters or paging]", cut)
 	}
-	return text
+	return text, imgs
 }
 
 // headerTransport adds fixed headers to every request, and explains a

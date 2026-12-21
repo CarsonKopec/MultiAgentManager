@@ -38,7 +38,10 @@ func (c *Codex) Name() string { return config.BackendCodex }
 
 func (c *Codex) Capabilities() adapter.Capabilities {
 	return adapter.Capabilities{SessionResume: true, Usage: true, Cost: false, Streaming: true, ApprovalRouting: true,
-		Steering: false, ToolInterface: "mcp", Location: "cloud"}
+		Steering: false, ToolInterface: "mcp", Location: "cloud",
+		// Codex puts MCP images in the function output for models that take
+		// image input and says "image content omitted" to the others.
+		ToolImages: true}
 }
 
 // Resolve locates the Codex binary. npm installs a .cmd/.ps1 shim on

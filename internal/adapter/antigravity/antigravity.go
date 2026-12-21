@@ -36,7 +36,9 @@ func (a *Antigravity) Name() string { return config.BackendAntigravity }
 
 func (a *Antigravity) Capabilities() adapter.Capabilities {
 	return adapter.Capabilities{SessionResume: true, Usage: true, Cost: false, Streaming: true, ApprovalRouting: true,
-		ToolInterface: "mcp", Location: "cloud"}
+		// agy shows MCP images to its model; its stream reports them as
+		// "Resource offloaded to file", but the model does not read that file.
+		ToolInterface: "mcp", Location: "cloud", ToolImages: true}
 }
 
 // Bin locates the agy binary: $CREW_AGY_BIN, PATH, then the default

@@ -129,11 +129,19 @@ func handle(client *rpc.Client, m message) (any, *rpcError) {
 		var res struct {
 			Text    string `json:"text"`
 			IsError bool   `json:"is_error"`
+			Images  []struct {
+				MIMEType string `json:"mime_type"`
+				Data     string `json:"data"`
+			} `json:"images"`
 		}
 		if err := client.Call("tools/call", map[string]any{"name": p.Name, "arguments": p.Arguments}, &res); err != nil {
 			return map[string]any{"content": []map[string]any{{"type": "text", "text": "crew runner error: " + err.Error()}}, "isError": true}, nil
 		}
-		return map[string]any{"content": []map[string]any{{"type": "text", "text": res.Text}}, "isError": res.IsError}, nil
+		content := []map[string]any{{"type": "text", "text": res.Text}}
+		for _, im := range res.Images {
+			content = append(content, map[string]any{"type": "image", "data": im.Data, "mimeType": im.MIMEType})
+		}
+		return map[string]any{"content": content, "isError": res.IsError}, nil
 	case "resources/list":
 		return map[string]any{"resources": []any{}}, nil
 	case "prompts/list":

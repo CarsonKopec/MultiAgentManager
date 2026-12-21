@@ -33,7 +33,7 @@ func (c *Claude) Name() string { return config.BackendClaude }
 
 func (c *Claude) Capabilities() adapter.Capabilities {
 	return adapter.Capabilities{SessionResume: true, Usage: true, Cost: true, Streaming: true, ApprovalRouting: true,
-		ToolInterface: "mcp", Location: "cloud"}
+		ToolInterface: "mcp", Location: "cloud", ToolImages: true}
 }
 
 func bin() string {

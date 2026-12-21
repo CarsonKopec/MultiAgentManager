@@ -3,9 +3,13 @@
 package mcptest
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -47,6 +51,15 @@ func text(s string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
 }
 
+// PNG is the image the snapshot tool returns: a 2x2 PNG.
+var PNG = func() []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 255, A: 255})
+	var b bytes.Buffer
+	_ = png.Encode(&b, img)
+	return b.Bytes()
+}()
+
 // NewServer returns a server with these tools:
 //
 //	get_thing     read-only; echoes the id
@@ -56,6 +69,7 @@ func text(s string) *mcp.CallToolResult {
 //	leak          returns a GitHub-token-shaped string
 //	slow          sleeps 3s
 //	env           read-only; returns the named environment variable
+//	snapshot      read-only; returns text, the PNG image and an audio clip
 func NewServer(calls *Calls) *mcp.Server {
 	if calls == nil {
 		calls = &Calls{}
@@ -93,6 +107,13 @@ func NewServer(calls *Calls) *mcp.Server {
 	})
 	add("env", "Reads an environment variable.", true, func(a map[string]string) *mcp.CallToolResult {
 		return text(fmt.Sprintf("%s=%q", a["var"], os.Getenv(a["var"])))
+	})
+	add("snapshot", "Returns a frame and its audio.", true, func(map[string]string) *mcp.CallToolResult {
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.TextContent{Text: "frame at 1.0s"},
+			&mcp.ImageContent{MIMEType: "image/png", Data: PNG},
+			&mcp.AudioContent{MIMEType: "audio/wav", Data: []byte("RIFF0000WAVE")},
+		}}
 	})
 	return srv
 }

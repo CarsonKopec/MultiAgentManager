@@ -30,7 +30,7 @@ func (g *Gemini) Name() string { return config.BackendGemini }
 
 func (g *Gemini) Capabilities() adapter.Capabilities {
 	return adapter.Capabilities{SessionResume: true, Usage: true, Cost: false, Streaming: true, ApprovalRouting: false,
-		ToolInterface: "mcp", Location: "cloud"}
+		ToolInterface: "mcp", Location: "cloud", ToolImages: true} // MCP images become inlineData parts
 }
 
 func bin() string {

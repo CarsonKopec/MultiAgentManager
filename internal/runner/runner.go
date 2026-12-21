@@ -475,6 +475,14 @@ func (r *Runner) workdirFor(ctx context.Context, ts *coord.TurnStart) (string, b
 	return p, false, err
 }
 
+// toolImages reports whether a backend's model sees the images external MCP
+// tools return. Only CLI backends get them, through the crew MCP bridge;
+// the managed loop and in-process backends carry text only.
+func toolImages(ad adapter.Adapter) bool {
+	c := ad.Capabilities()
+	return c.ToolInterface == "mcp" && c.ToolImages
+}
+
 // turnMinutes is an agent's turn time limit.
 func (r *Runner) turnMinutes(agentID string) config.Limit {
 	if a := r.Cfg.Agents[r.C.AgentName(agentID)]; a != nil && a.MaxTurnMinutes != 0 {
@@ -507,7 +515,8 @@ func (r *Runner) startTurn(ctx context.Context, cand coord.Schedulable) error {
 		return r.C.EndTurn(ts, coord.TurnOutcome{Err: fmt.Errorf("workspace: %w", err), FailureKind: coord.FailOther})
 	}
 	native := ad.Capabilities().ToolInterface == "mcp"
-	caller := coord.Caller{Agent: ts.Agent, TurnID: ts.Turn.ID, TaskID: cand.TaskID, Workdir: workdir, Writable: writable, Native: native}
+	caller := coord.Caller{Agent: ts.Agent, TurnID: ts.Turn.ID, TaskID: cand.TaskID, Workdir: workdir, Writable: writable, Native: native,
+		Images: toolImages(ad)}
 	var tctx context.Context
 	var cancel context.CancelFunc
 	if minutes.Unlimited() {

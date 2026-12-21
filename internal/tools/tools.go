@@ -60,6 +60,15 @@ type Def struct {
 type Result struct {
 	Text    string `json:"text"`
 	IsError bool   `json:"is_error,omitempty"`
+	// Images follow the text; only backends whose models see images in
+	// tool results get any (see coord.Caller.Images).
+	Images []Image `json:"images,omitempty"`
+}
+
+// Image is an image a tool returned, base64-encoded.
+type Image struct {
+	MIMEType string `json:"mime_type"`
+	Data     string `json:"data"`
 }
 
 func Errorf(format string, args ...any) Result {

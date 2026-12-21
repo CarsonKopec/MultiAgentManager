@@ -33,6 +33,10 @@ type Capabilities struct {
 	Steering        bool   `json:"steering"`
 	ToolInterface   string `json:"tool_interface"` // mcp | function-calling | in-process
 	Location        string `json:"location"`       // cloud | local | endpoint
+	// ToolImages: the backend hands images in MCP tool results to its
+	// model, so external servers' images reach the agent instead of a
+	// placeholder.
+	ToolImages bool `json:"tool_images"`
 }
 
 // EventKind enumerates common turn events.

@@ -31,6 +31,9 @@ type Caller struct {
 	Writable bool
 	// Native is true for CLI backends that use their own file tools.
 	Native bool
+	// Images is true when the backend shows images in tool results to its
+	// model; the others get a text placeholder for each image.
+	Images bool
 }
 
 func sha(b []byte) string {

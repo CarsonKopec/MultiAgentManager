@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -103,7 +104,7 @@ func TestHTTPServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := m.Call(ctx, tool, json.RawMessage(`{"id":"42"}`))
+	res, err := m.Call(ctx, tool, json.RawMessage(`{"id":"42"}`), false)
 	if err != nil || res.Text != "thing 42" || res.IsError {
 		t.Fatalf("call: %+v %v", res, err)
 	}
@@ -116,11 +117,11 @@ func TestHTTPServer(t *testing.T) {
 
 	// Tool errors and secret-looking output.
 	fail, _ := m.Tool(ctx, "ci__fail")
-	if res, err := m.Call(ctx, fail, nil); err != nil || !res.IsError || res.Text != "it broke" {
+	if res, err := m.Call(ctx, fail, nil, false); err != nil || !res.IsError || res.Text != "it broke" {
 		t.Fatalf("fail: %+v %v", res, err)
 	}
 	leak, _ := m.Tool(ctx, "ci__leak")
-	if res, _ := m.Call(ctx, leak, nil); strings.Contains(res.Text, "ghp_") || !strings.Contains(res.Text, redact.Mask) {
+	if res, _ := m.Call(ctx, leak, nil, false); strings.Contains(res.Text, "ghp_") || !strings.Contains(res.Text, redact.Mask) {
 		t.Fatalf("leak not redacted: %q", res.Text)
 	}
 	// The credentials are registered with the redactor.
@@ -132,7 +133,7 @@ func TestHTTPServer(t *testing.T) {
 	}
 
 	st := m.Status(ctx)
-	if len(st) != 1 || st[0].Err != "" || st[0].Server != "fake-ci 1.2.3" || len(st[0].Hidden) != 1 || len(st[0].Tools) != 6 {
+	if len(st) != 1 || st[0].Err != "" || st[0].Server != "fake-ci 1.2.3" || len(st[0].Hidden) != 1 || len(st[0].Tools) != 7 {
 		t.Fatalf("status %+v", st)
 	}
 }
@@ -157,7 +158,7 @@ func TestHTTPServerErrors(t *testing.T) {
 		t.Fatal("broken servers contribute no tools")
 	}
 	// A call to an unreachable server is known not to have happened.
-	_, err := m.Call(context.Background(), Tool{Server: "ci", Name: "create_thing", Exposed: "ci__create_thing"}, nil)
+	_, err := m.Call(context.Background(), Tool{Server: "ci", Name: "create_thing", Exposed: "ci__create_thing"}, nil, false)
 	if err == nil || Uncertain(err) {
 		t.Fatalf("expected a not-sent error, got %v", err)
 	}
@@ -182,23 +183,23 @@ func TestStdioServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := m.Call(ctx, env, json.RawMessage(`{"var":"CREW_TEST_INHERITED_TOKEN"}`))
+	res, err := m.Call(ctx, env, json.RawMessage(`{"var":"CREW_TEST_INHERITED_TOKEN"}`), false)
 	if err != nil || res.Text != `CREW_TEST_INHERITED_TOKEN=""` {
 		t.Fatalf("secret-looking variables must not be inherited: %+v %v", res, err)
 	}
-	res, _ = m.Call(ctx, env, json.RawMessage(`{"var":"PASSED_TOKEN"}`))
+	res, _ = m.Call(ctx, env, json.RawMessage(`{"var":"PASSED_TOKEN"}`), false)
 	if !strings.Contains(res.Text, redact.Mask) || strings.Contains(res.Text, "handed-over") {
 		t.Fatalf("a passed token reaches the server but is masked in output: %q", res.Text)
 	}
 
 	slow, _ := m.Tool(ctx, "fake__slow")
-	_, err = m.Call(ctx, slow, nil)
+	_, err = m.Call(ctx, slow, nil, false)
 	if err == nil || !strings.Contains(err.Error(), "no answer within 1s") || !Uncertain(err) {
 		t.Fatalf("timeout: %v", err)
 	}
 	// The session survives a timeout.
 	get, _ := m.Tool(ctx, "fake__get_thing")
-	if res, err := m.Call(ctx, get, json.RawMessage(`{"id":"7"}`)); err != nil || res.Text != "thing 7" {
+	if res, err := m.Call(ctx, get, json.RawMessage(`{"id":"7"}`), false); err != nil || res.Text != "thing 7" {
 		t.Fatalf("after timeout: %+v %v", res, err)
 	}
 }
@@ -216,7 +217,7 @@ func TestCrewCommandIsThisBinary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res, err := m.Call(ctx, get, json.RawMessage(`{"id":"7"}`)); err != nil || res.Text != "thing 7" {
+	if res, err := m.Call(ctx, get, json.RawMessage(`{"id":"7"}`), false); err != nil || res.Text != "thing 7" {
 		t.Fatalf("%+v %v", res, err)
 	}
 }
@@ -277,5 +278,79 @@ func TestOffsiteRedirects(t *testing.T) {
 	defer m.Close()
 	if st := m.Status(context.Background())[0]; st.Err != "" || len(st.Tools) == 0 {
 		t.Fatalf("same-site redirect: %+v", st)
+	}
+}
+
+// A call that asks for images gets the server's image beside the text, which
+// marks where it was; without, the image is a placeholder. Audio is always a
+// placeholder.
+func TestCallImages(t *testing.T) {
+	srv := mcptest.ServeHTTP(nil, nil)
+	defer srv.Close()
+	m := New(map[string]*config.MCPServer{"studio": {URL: srv.URL, TimeoutSeconds: 10}}, t.TempDir(), nil, t.Logf)
+	defer m.Close()
+	ctx := context.Background()
+	snap, err := m.Tool(ctx, "studio__snapshot")
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio := "[audio audio/wav, 12 bytes, not shown]"
+
+	res, err := m.Call(ctx, snap, nil, true)
+	if err != nil || res.IsError {
+		t.Fatalf("call: %+v %v", res, err)
+	}
+	want := fmt.Sprintf("frame at 1.0s\n[image 1: image/png, %d bytes, attached after this text]\n%s", len(mcptest.PNG), audio)
+	if res.Text != want {
+		t.Fatalf("text %q, want %q", res.Text, want)
+	}
+	if len(res.Images) != 1 || res.Images[0].MIMEType != "image/png" || res.Images[0].Data != base64.StdEncoding.EncodeToString(mcptest.PNG) {
+		t.Fatalf("images %+v", res.Images)
+	}
+
+	res, err = m.Call(ctx, snap, nil, false)
+	want = fmt.Sprintf("frame at 1.0s\n[image image/png, %d bytes, not shown]\n%s", len(mcptest.PNG), audio)
+	if err != nil || res.Text != want || res.Images != nil {
+		t.Fatalf("without images: %+v %v", res, err)
+	}
+}
+
+// Only PNG, JPEG and WebP bytes within the size limits are passed on, under
+// the type their bytes show; the rest stay placeholders.
+func TestRenderImageLimits(t *testing.T) {
+	img := func(mime string, data []byte) mcp.Content { return &mcp.ImageContent{MIMEType: mime, Data: data} }
+	padded := func(n int) []byte {
+		return append(append([]byte{}, mcptest.PNG...), make([]byte, n-len(mcptest.PNG))...)
+	}
+	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, make([]byte, 60)...)
+
+	text, imgs := render(&mcp.CallToolResult{Content: []mcp.Content{
+		img("image/jpg", jpeg),                          // a wrong label: the bytes decide
+		img("image/png", []byte("not an image at all")), // would fail the model request
+		img("image/svg+xml", []byte("<svg/>")),
+		img("image/png", padded(MaxImageBytes+1)),
+	}}, true)
+	if len(imgs) != 1 || imgs[0].MIMEType != "image/jpeg" {
+		t.Fatalf("images %+v", imgs)
+	}
+	for _, w := range []string{"[image 1: image/jpeg, 64 bytes, attached after this text]",
+		"[image image/png, 19 bytes, not shown: only PNG, JPEG and WebP images are passed on]",
+		"[image image/svg+xml, 6 bytes, not shown: only PNG",
+		fmt.Sprintf("[image image/png, %d bytes, not shown: over the size limit", MaxImageBytes+1)} {
+		if !strings.Contains(text, w) {
+			t.Errorf("missing %q in:\n%s", w, text)
+		}
+	}
+
+	// The images of one call share a budget.
+	four := padded(4 << 20)
+	text, imgs = render(&mcp.CallToolResult{Content: []mcp.Content{img("image/png", four), img("image/png", four), img("image/png", four)}}, true)
+	if len(imgs) != 2 || !strings.Contains(text, "[image 2: image/png") || !strings.Contains(text, "not shown: over the size limit") {
+		t.Fatalf("budget: %d images\n%s", len(imgs), text)
+	}
+
+	// An image alone is not "(no output)".
+	if text, imgs := render(&mcp.CallToolResult{Content: []mcp.Content{img("image/png", mcptest.PNG)}}, true); len(imgs) != 1 || !strings.HasPrefix(text, "[image 1: image/png") {
+		t.Fatalf("image only: %q %d", text, len(imgs))
 	}
 }

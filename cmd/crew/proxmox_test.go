@@ -210,7 +210,7 @@ mcp_servers:
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := m.Call(ctx, tl, json.RawMessage(`{"vmid":107,"command":"ping -c 4 google.com"}`))
+	res, err := m.Call(ctx, tl, json.RawMessage(`{"vmid":107,"command":"ping -c 4 google.com"}`), false)
 	if err != nil || !res.IsError || !strings.Contains(res.Text, "crew proxmox setup root@pve.lan") {
 		t.Fatalf("before setup: %+v %v", res, err)
 	}
